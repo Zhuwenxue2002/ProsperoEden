@@ -3046,7 +3046,6 @@ void Initialize() {
     add_executable(eden-headless "${EDEN_PORT_DIR}/main.cpp" "${PORT_ROOT}/src/aligned_alloc.c"
         "${EDEN_PORT_DIR}/heap_pages.cpp" "${EDEN_PORT_DIR}/performance.cpp"
         "${EDEN_PORT_DIR}/crash_report.cpp" "${EDEN_PORT_DIR}/stop_limit.cpp"
-        "${EDEN_PORT_DIR}/elevation/elevation.cpp"
         "${eden_app_crt}" "${PORT_ROOT}/src/lifecycle.c" "${PORT_ROOT}/src/direct_memory.c"
         "${PORT_BUILD_DIR}/app_heap.c")
     target_compile_definitions(eden-headless PRIVATE PS5_NATIVE=1)
@@ -3345,7 +3344,7 @@ endif()
                 "${EDEN_PORT_DIR}/update_check/self_update_sha256.c"
                 "${EDEN_PORT_DIR}/remote/http.c")
             target_include_directories(update-check PRIVATE "${OPENSSL_INCLUDE_DIR}" "${EDEN_PORT_DIR}/update_check")
-            # The kit's paths are the app's own: after elevation /app0 and /download0 are gone
+            # The kit uses ProsperoEden's application storage paths
             # (update_notice.cpp gives them).
             target_compile_definitions(update-check PRIVATE CURL_STATICLIB=1
                 "SELF_UPDATE_HELPER_PATH=eden_self_update_path(0)"

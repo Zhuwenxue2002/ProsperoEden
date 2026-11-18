@@ -13,7 +13,6 @@
 #include "jit_list.h"
 #include "boot_trace.h"
 #ifdef PS5_NATIVE
-#include "elevation/elevation.hpp"
 #include <cerrno>
 #include <cstring>
 #include <sys/stat.h>
@@ -295,32 +294,19 @@ int main(int argc, char** argv) {
         // The PS5 keyboard's module, for a game's text entry: asked for before anything else
         // changes what the app may load (system_keyboard.h).
         Eden::BootTrace::Line("PS5 keyboard module: %#x", static_cast<unsigned>(Eden::PrepareSystemKeyboard()));
-        Eden::BootTrace::Line("requesting filesystem access");
-        // Filesystem access beyond the sandbox, first: every path below depends on it
-        // (assets_dir.h). A resident upstream Lapy service gets the first opportunity; otherwise
-        // the packaged exact-title upstream helper is sent to the local elfldr. ProsperoEden
-        // contains no locally implemented kernel mutation code. If neither path works, the app
-        // keeps its sandbox paths.
+        // ShadowMountPlus mounts the app's data volume before launch.
+        std::error_code data_error;
+        std::filesystem::create_directory(Eden::kDataDir, data_error);
+        Eden::FilesystemAccessStatus() = data_error.value();
+        if (!data_error && access(Eden::kDataDir, R_OK | W_OK | X_OK) != 0)
+            Eden::FilesystemAccessStatus() = errno;
 #if defined(EDEN_DEV_PROFILE)
-        // Development: a start without access, to see what the launcher says then.
-        if (access("/app0/no-filesystem-access.txt", F_OK) == 0) Eden::FilesystemAccessStatus() = 99;
-        else
-#endif
-        Eden::FilesystemAccessStatus() = static_cast<int>(elevation::request(elevation::Capability::filesystem));
-        Eden::BootTrace::Line("filesystem access returned status=%d, uid %d/%d gid %d/%d", Eden::FilesystemAccessStatus(),
-                              static_cast<int>(getuid()), static_cast<int>(geteuid()), static_cast<int>(getgid()),
-                              static_cast<int>(getegid()));
-#if defined(EDEN_DEV_PROFILE)
-        // Upstream Lapy deliberately accepts only a single-threaded target. Keep every
-        // development worker behind the completed elevation exchange.
+        // Let the diagnostic launcher exercise the missing-mount path.
+        if (access("/app0/no-filesystem-access.txt", F_OK) == 0)
+            Eden::FilesystemAccessStatus() = 99;
         Eden::Stall::Start();
 #endif
-        // Elevation leaves the effective group (1) apart from the real one (0), and Mesa turns
-        // RADV's disk cache off for a process whose real and effective ids differ, so no
-        // compiled shader was ever kept between sessions. Match them; the effective user is
-        // root, which may set its group.
-        if (getegid() != getgid() && setegid(getgid()) != 0)
-            Eden::Report("filesystem access", "Could not match the effective group; RADV's disk cache stays off");
+        Eden::BootTrace::Line("filesystem access status=%d", Eden::FilesystemAccessStatus());
         if (Eden::FilesystemAccess()) {
             MigrateSandboxData();
             MoveGameFilesOutOfTheApp();
@@ -384,7 +370,6 @@ int main(int argc, char** argv) {
             // The ids too: Mesa's disk cache turned itself off when the effective and real ids differed
             // (no longer: tools/patch-radv-disk-cache.py).
             const std::string access = "status=" + std::to_string(Eden::FilesystemAccessStatus()) +
-                " elevation=" + elevation::path() +
                 " app=" + Eden::AppDir() + " data=" + Eden::UserDir() + " game_files=" + Eden::AssetsDir() +
                 " uid=" + std::to_string(getuid()) + "/" + std::to_string(geteuid()) +
                 " gid=" + std::to_string(getgid()) + "/" + std::to_string(getegid());

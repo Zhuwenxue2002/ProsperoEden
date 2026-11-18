@@ -3,8 +3,7 @@
 //
 // Each line goes to the kernel log at once (prefix "[ProsperoEden diag]") and is kept in memory.
 // Before filesystem access exists, the lines are also written to /download0/boot-trace.txt with a
-// plain synchronous write: no thread is started there, because the elevation helper accepts only a
-// single-threaded process. Once the logs folder exists (Ready), the whole trace so far is written to
+// plain synchronous write. Once the logs folder exists (Ready), the whole trace is written to
 // <logs>/boot-trace.txt and every later line is appended and synced, so a crash leaves the last step
 // on disk; the previous run's /download0 trace is kept beside it as boot-trace.sandbox-prev.txt.
 // A fatal signal before the crash handler is installed is written to the trace too.
