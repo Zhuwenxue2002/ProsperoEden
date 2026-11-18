@@ -335,7 +335,8 @@ The rule used for this queue:
    files in `tools/eden-patches`, the 30 `headless/*.inc` files that are included into Eden's
    sources, the seven `headless/*.cmake` files that rewrite source text, and the driver's own
    `tools/patch-radv-*.py` and `tools/radv-*.inc`. That is a branch with its own cloud build and
-   its own console round, so small and often beats one large jump.
+   its own console round, so small and often beats one large jump:
+   [UPSTREAM_BUMP_PLAN.md](UPSTREAM_BUMP_PLAN.md) is that bump, layer by layer.
 
 ## How a ported fix is checked
 

@@ -1,0 +1,228 @@
+# Full upgrade, layer by layer
+
+How to take ProsperoEden from its 2026-10-08 inputs to the newest of everything: the plan, the
+order, what each layer breaks, and what "done" means for each. Written to be executed, on a
+branch, one layer at a time — not read as a wish list. The bugs worth taking without a bump are in
+[UPSTREAM_FIX_QUEUE.md](UPSTREAM_FIX_QUEUE.md); this file is about moving the pins.
+
+## What is actually being upgraded
+
+Only four inputs move. The rest are already at their newest, and saying so up front keeps the job
+from looking bigger than it is.
+
+| Input | Now | Newest | Note |
+|---|---|---|---|
+| Eden (the emulator core) | `67bada77` 2026-10-08 | `d85bad892` 2026-11-16 | 99 commits, two of them dependency swaps |
+| PS5_Mesa (RADV) | `7b59ef27` 2026-10-04 | `75238ae4` 2026-11-17 | 13 PS5 fixes |
+| PS5_Vulkan (build recipe) | `5b5e4fc2` 2026-10-06 | `7f492b4c` 2026-11-10 | recipe changes, mostly Wine work |
+| PS5_PayloadSDK | `b83202be` 2026-09-28 | `88d6e41e` 2026-11-17 | 24 commits, incl. upstream v0.45 |
+
+Already newest, nothing to do: ps5-opengl (v1.0.2), PS5_MihawkGen, ps5-native-app-boilerplate (our
+pin is newer than the fork's head), ShadowMountPlus (we require its latest release, 1.7beta12).
+ps5-homebrew-ui is one commit ahead and we only take three theme files from it.
+
+## Ground rules
+
+1. **One layer per commit.** A layer is one input (or one tightly bound pair) moving. If a layer
+   cannot be made to work, it is dropped whole, not partly.
+2. **Every layer ends green or it ends.** Green means: the cloud build produces a ZIP *and* the
+   console starts it and plays the test game. A layer that does not reach both is reverted, not
+   carried into the next one.
+3. **Tag each green layer** (`bump/L0-probe`, `bump/L1-driver`, …). Rolling back is
+   `git reset --hard bump/<last-green>` and nothing else.
+4. **Nothing on `main` moves.** Releases keep coming from the current pins until the whole chain is
+   green, at which point the branch merges.
+5. **The port's glue is the thing being protected, not the version number.** The 4 patches, 30
+   `headless/*.inc` files, 7 `headless/*.cmake` files that rewrite source text and the driver's
+   `tools/patch-radv-*.py` are what a bump endangers. A bump that costs a feature is worse than an
+   old pin.
+6. **Write down the failure, not just fix it.** Each layer's section below gets a line saying what
+   actually broke, so the next bump is cheaper than this one.
+
+## Pre-flight
+
+Before the first layer:
+
+- The branch builds today: run the Release build workflow once on it (Actions → Release build →
+  Run workflow) so a red result later is known to be the bump and not the branch. Note the
+  artifact name it produces.
+- `gh auth status` works; the workflow is dispatched by hand.
+- A console reachable over the network, and its FTP server running if you will use
+  `make install PS5_HOST=<address>`.
+- One game that exercises 3D, one 2D game, one with a video cutscene (VP9), and one whose details
+  screen you can open. These are the smoke tests; the longer list is at the end.
+- Roughly: each layer is a cloud build plus a console round. The first build after a pin moves is
+  much slower than the ones before it, because ccache and the "Restore the RADV driver" cache are
+  keyed on the pins and both start cold.
+
+## Layer 0 — the probe (half a day, reversible)
+
+**Question it answers:** can the newest Eden compile at all in this port's build, and if not, is
+the wall a thin one (formatting) or a thick one (compiler and standard library)?
+
+Only Eden moves here. No logic changes, no fixes, no cleanup: the aim is a build log.
+
+1. Move the Eden pin (`Pin sweep` below, all six places) to `d85bad892`.
+2. Leave `tools/eden-patches/*.diff` exactly as they are. `prepare-build.sh` will fail on the first
+   one that no longer applies; that failure is data, not a problem to solve yet.
+3. Dispatch the Release build on the branch.
+
+Outcomes and what each one means:
+
+| What the log says | Verdict |
+|---|---|
+| It compiles | The thick wall does not exist. Go to Layer 1, and come back to Layer 2/3 with a real budget. |
+| A handful of patches do not apply, and after they are updated the errors are all `std::format`/`fmt` in the same shape | Thin wall: a compatibility header over the still-vendored `fmt` is viable (see `If std::format is not there`). |
+| Errors all over the tree: C++26 syntax, concepts, newer library facilities | Thick wall: the console toolchain is the limit. Layer 3 is out of reach until the SDK moves; Layers 1 and 2 still are not. |
+| The build never gets far enough to say | Record the first error and try the SDK (Layer 1) before judging. |
+
+**Do not** spend Layer 0 fixing things. Its whole value is a cheap, honest answer to "is the top
+of this ladder reachable".
+
+## Layer 1 — the driver stack
+
+Mesa, its build recipe and the SDK are one layer because they are built into each other: the SDK
+compiles Mesa, PS5_Vulkan says how, and Eden links the result. Moving one without the others
+leaves a driver nobody built from matching sources.
+
+1. Move the three pins in `tools/deps.json` (`ps5-mesa`, `ps5-vulkan-tools`,
+   `ps5-payload-sdk-fork`). `deps.py` **never moves an existing checkout** — it only reports a
+   mismatch — so move the sibling trees by hand:
+   `git -C ../mihawk-mesa-review fetch && git -C ../mihawk-mesa-review checkout <new sha>`, and
+   the same for `../mihawk-vulkan-review` and `../mihawk-sdk-review`. `make deps-status` is how you
+   confirm all three agree with the file.
+2. Expect the port's own driver patches to need work. These rewrite specific lines of Mesa's
+   source, so every one has to be re-read against the new tree:
+   `tools/patch-radv-wsi.py` (the display's lifetime and the 120 Hz output),
+   `tools/patch-radv-gs-compute.py`, `tools/patch-radv-transfer-split.py`,
+   `tools/patch-radv-disk-cache.py`, plus `tools/radv-host-memory.inc`,
+   `tools/radv-videoout-lifecycle.inc` and `tools/radv-link-eden.sh`.
+3. The SDK fork now merges upstream v0.45 while the boilerplate pins v0.42. If the build complains
+   about the SDK, that is the seam: the boilerplate's `tools/setup-native-dependencies.sh` is what
+   installs it, and it is pinned separately (`boilerplate`, `dd44bbdc`). Moving the boilerplate is
+   allowed in this layer only if the SDK will not work otherwise — note it in the commit.
+4. `make prepare` rebuilds RADV from the new revision; the isolated driver and its cache go with
+   it.
+
+Green means: cloud build green, console starts, the test 3D game runs, and the driver reports the
+same display behaviour as before (resolution change, 120 Hz when the game asks, exit back to the
+library).
+
+## Layer 2 — Eden to `8e81d8478` (2026-11-08)
+
+72 of the 99 commits, and **none of the two dependency swaps**. This is where most of the value of
+moving Eden lives, and it is the last rung that does not need the standard-library question
+answered.
+
+What moves: the six Eden pin places, and then whatever the glue needs.
+
+1. Re-check the four patches in `tools/eden-patches/`, in name order. One that reverses cleanly or
+   applies cleanly is fine; one that does neither is a patch to rewrite, and the files it touches
+   have to be re-read, not guessed at.
+2. Re-check the injection points, because they are included into Eden's own files:
+   - 30 `headless/*.inc` files — the ones that include into a file this bump changed;
+   - 7 `headless/*.cmake` files that rewrite source text: `checked-fastmem`, `jit-alias`,
+     `jit-page-table`, `macro_recovery`, `multiplayer_packets`, `scalar-memory`,
+     `slot_vector_recovery`;
+   - `headless/multiplayer_packets.cmake` rewrites `bsd.cpp` as text and matches it by string: a
+     bump that changes that file's shape breaks the multiplayer build, and the error looks like
+     nothing to do with multiplayer.
+3. Re-check the version-sensitive assumptions written into the frontend. There is at least one
+   honest example: `headless/CMakeLists.txt:2267` notes that since `67bada77` the NPad registers
+   its controller callbacks in its constructor. A bump is exactly when such a note stops being
+   true.
+4. Expect **feature collisions**, not just compile errors. Upstream moved on: cheat groups and
+   runtime toggles (we ship our own Cheats list), the multiplayer room/auth rewrite (our
+   multiplayer is its own layer), the auto-updater rework (ours has its own update notice),
+   NSZ/XCZ and Ounce loading, and a revert of the asynchronous shader building the port builds on.
+   Each one is a decision — *keep ours, take theirs, or take theirs and delete ours* — and the
+   decision is cheaper to make before the build is green than after.
+
+Green means: cloud build green, console starts, the four smoke games behave no worse than before,
+saves and settings load from `/data/prosperoeden` (the ShadowMountPlus mounts still resolve), and
+multiplayer still builds.
+
+## Layer 3 — Eden to the newest
+
+The last 27 commits, and the two dependency swaps. Only worth starting once Layer 0 answered the
+`std::format` question and Layer 2 is green.
+
+1. `nlohmann`→`jacinth`, `httplib`→`hydrocarbon` (`83fde0738`): 62 files, none of ours. Cheap
+   unless the `web_service` code we build is affected.
+2. `fmt`→`std::format` (`d3ee883e5`): 309 files, and the one that costs. It removes `fmt` as a
+   dependency. Concretely, in this repository:
+   - `src/common/fs/file.cpp` and `src/core/file_sys/savedata_factory.cpp` are rewritten by the
+     commit *and* touched by `tools/eden-patches/01-fast-file-reads.diff` and
+     `02-cache-storage-title-id.diff` — those two patches have to be rebuilt on the new text;
+   - `headless/main.cpp`, `headless/crash_site.h` and `headless/watch.h` use `fmt`;
+   - the `fmt` input in `tools/deps.json` (pinned for the startup checks) becomes unnecessary —
+     unless the compatibility route below keeps it on purpose.
+3. Re-do Layer 2's checks (patches, 30 includes, 7 cmake rewriting files), because this layer
+   rewrites the files the glue lives next to.
+
+Green means: everything Layer 2 required, plus the same frame rate within noise on the test game —
+this layer is a build-system change, so a performance change is a red flag, not a bonus.
+
+### If `std::format` is not there
+
+Three routes, in the order worth trying:
+
+1. **Stay below it.** Layer 2's pin is a perfectly good place to live; the queue's ten patches sit
+   on top of it. Nothing is lost except the last three weeks of upstream commits.
+2. **A compatibility header.** Keep the vendored `fmt` and give the console build `std::format`
+   spelled in terms of it, behind one header the port includes. It works, it is a maintained
+   liability, and it is the right answer only if upstream's newest features are needed soon.
+3. **Move the SDK.** If the console toolchain's standard library has `std::format` behind a newer
+   SDK, this is the clean fix — folded into Layer 1, not done here.
+
+## The pin sweep, so nothing is missed
+
+A git input's pin lives in six places in this repository, and `make deps-status` only knows about
+one of them. For Eden, moving the pin means all six, or the build fetches one revision and
+describes another:
+
+| File | What to change |
+|---|---|
+| `tools/deps.json` | `url` (the archive for that commit), `sha256`, `save`, `extract`, `creates` |
+| `UPSTREAM.json` | `eden_commit`, and the archive's name and digest under `archives` |
+| `tools/prepare-build.sh` | `eden_archive=eden-<short>.tar.gz`, and the commit written to `GIT-COMMIT` |
+| `tools/build-headless-host.sh` | the archive name in its staleness check and its extract, `GIT-COMMIT`, and the `mirror-<full sha>` path its ffmpeg step reads |
+| `tools/check-native-queue-probe.py` | the `-I …/.deps/mirror-<full sha>/src` include path |
+| `tools/ci/build-release.sh` | the `eden-<short>.tar.gz` glob in the dev-checkout reuse list |
+
+Plus prose that names the commit and should not go stale: `docs/BUILDING.md`,
+`docs/MULTIPLAYER_IMPLEMENTATION.md`.
+
+For the driver inputs (Mesa, PS5_Vulkan, PS5_PayloadSDK) the pin is the `commit` field in
+`tools/deps.json` plus the sibling checkout at `../mihawk-*-review`, which you move by hand; for
+the boilerplate it is the `commit` field and `../ps5-native-app-boilerplate`.
+
+## Console smoke test, per layer
+
+The same short list every layer, so a regression is attributed to the layer that caused it:
+
+1. Start the app: the launcher comes up, no crash report.
+2. Settings, saves and the game folder are read (this is the ShadowMountPlus mount path).
+3. The 3D test game boots, reaches gameplay, and holds its usual frame rate for five minutes.
+4. The 2D test game draws correctly (this is what the viewport fixes touch).
+5. A cutscene with video plays to its end.
+6. Quit a game with Touchpad + L1 and return to the library.
+7. A game's details screen opens (banner, cover, update version, DLC count).
+8. One multiplayer room is created, or a local-wireless session starts.
+
+Anything that fails here is a layer failure, not a detail to fix "later in the same layer".
+
+## When to stop
+
+- Layer 0 shows the thick wall **and** Layer 1's SDK move does not remove it: stop at Layer 2, and
+  put "track upstream's toolchain requirements" on the roadmap instead of forcing Layer 3.
+- A layer needs more than its own commit's worth of feature decisions (Layer 2's collisions
+  turning into redesigns): stop, land what is green, and split the rest into its own plan.
+- Two console rounds in a row fail the same smoke test with no explanation: revert to the last
+  green tag. An old pin that works beats a new one that half works.
+
+## Recording it
+
+Each green layer: a commit that names the pins it moved, and a line in this file under its layer
+saying what actually broke and what the cost was. A release that ships the chain: one changelog
+section, written for players (what got better), not as a list of commit hashes.
