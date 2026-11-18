@@ -320,8 +320,15 @@ The rule used for this queue:
    item 1, because they build on the same texture-handle and rasterizer code.
 5. **The SDK pin**, which also means the boilerplate's SDK setup.
 6. **The Eden pin itself.** Not worth doing before item 1, and not as one jump either. Two
-   commits in that range rewrite nearly every file the port touches: `nlohmann`→`jacinth` with
-   `httplib`→`hydrocarbon` (`83fde0738`, 11-08) and `fmt`→`std::format` (`d3ee883e5`, 11-09).
+   commits in that range are dependency swaps rather than emulator changes, and both land on two
+   consecutive days: `nlohmann`→`jacinth` with `httplib`→`hydrocarbon` (`83fde0738`, 11-08,
+   62 files, none of them ours) and `fmt`→`std::format` (`d3ee883e5`, 11-09, 309 files). The
+   second is the one that costs us: it drops `fmt` as a dependency altogether, it rewrites two
+   files the port patches (`src/common/fs/file.cpp`, `src/core/file_sys/savedata_factory.cpp`),
+   and three of the port's own files use `fmt` (`headless/main.cpp`, `crash_site.h`, `watch.h`)
+   as does the pinned `fmt` input that `tools/deps.json` fetches for the startup checks. Whether
+   the SDK's standard library gives the console build `std::format` at all is an open question
+   that has to be answered before a bump past 11-09, not after.
    The snapshot just before both is `8e81d8478` (11-08), 72 commits after the pin: a bump to it
    carries items 1, 3, 4, 5, 6, 8 and 9 of the table above, and leaves 2, 7, 10 and the
    contributed item as patches. A bump also means re-checking, not just re-applying: the four
