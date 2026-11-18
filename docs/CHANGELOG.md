@@ -2,6 +2,12 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## Unreleased
+
+- **ProsperoEden reaches its data through the ShadowMountPlus mount.** The app folder, `/data/prosperoeden` and your game files come from the storage volumes ShadowMountPlus mounts into the app's sandbox, so it now needs [ShadowMountPlus 1.7beta12](https://github.com/drakmor/ShadowMountPlus/releases/tag/1.7beta12) or newer. On a console where the app runs without that mount, the home screen says that it could not get access to the console's storage, so it cannot read your settings, saves and games, and no game starts; the logs stay in `/download0`. Nothing in `/data/prosperoeden` is moved or rewritten by this.
+- **The bundled Lapy helper is gone.** ProsperoEden no longer builds, carries or sends a one-shot [Lapy](https://github.com/ArkSama/PS5-Lapy-JB-Daemon) elevation helper: the app asks for no filesystem elevation of its own, and the package no longer contains `lapy.elf`, `lapy-manifest.json` and `licenses/Lapy-MIT.txt`. Updates from the menu still go through the console's local ELF loader on TCP port 9021, as they did before, and your settings, saves and game files are not touched.
+- **Build inputs come from their own repositories.** The ps5-opengl SDK, ps5-homebrew-ui and the native app boilerplate are fetched from [darkxex](https://github.com/darkxex/ps5-opengl), [leolobato](https://github.com/leolobato/ps5-homebrew-ui) and [drakmor](https://github.com/drakmor/ps5-native-app-boilerplate) at the same pinned SHA-256 digests as before, so the program those inputs build is the same. The Lapy helper's three build inputs, the elevation client check and its test left the build with it.
+
 ## v1.005.000
 
 This alpha keeps each game in a folder of its own with everything that belongs to it, gives cheats their own list, adds a speed limit and a second frame generation method, and fixes a lost graphics device and black boxes that spread over the picture. Performance and compatibility still vary by game.
