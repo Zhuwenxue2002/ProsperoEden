@@ -17,8 +17,7 @@
 #include <fstream>
 #endif
 
-// The kit's paths, the app's own (update_check/eden_paths.h): after elevation /app0 and /download0
-// are gone, so they follow storage_paths.h.
+// Resolve updater paths through the same storage layout as the launcher.
 extern "C" const char* eden_self_update_path(int which) {
     static const std::string helper = Eden::AppFile("self-updater.elf");
     static const std::string param = Eden::AppFile("sce_sys/param.json");

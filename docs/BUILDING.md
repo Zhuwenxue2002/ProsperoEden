@@ -12,22 +12,7 @@ Eden for the PS5, and writes the release files to `dist/`:
 - `ProsperoEden-vX.Y.Z.zip`: the `PPSA99008` folder to copy to `/data/homebrew/PPSA99008`;
 - `SHA256SUMS` (the ZIP's checksum) and `release-notes.md`.
 
-The app package includes an exact-title one-shot helper built from the pinned upstream
-[PS5-Lapy-JB-Daemon](https://github.com/blackbearreloaded/PS5-Lapy-JB-Daemon) source. Its generated
-manifest, ELF hash, protocol hash, title and required retry feature are checked before packaging.
-At runtime a resident Lapy service gets the first bounded opportunity; otherwise ProsperoEden
-sends the packaged helper to the local ELF loader on TCP port 9021. Without that loader or a
-resident service, ProsperoEden has no access to its data and says so; it keeps no second copy of it in its sandbox.
-
-The pinned commit includes the donor-release and firmware 13.60 corrections merged in
-[PS5-Lapy-JB-Daemon PR #48](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/48) and
-[PR #49](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/49), plus the guarded
-target-lifetime and fail-closed accounting changes from
-[PR #50](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/50).
-The previous `54a095c` pin passed five automated launch/elevate/close cycles on both firmware 6.02
-and 12.70 with root `/data` access and balanced donors. The pinned `57fcc19` helper completed the
-target-exit stress and a full one-shot elevation on firmware 12.70; it still requires an attended
-ProsperoEden qualification run on firmware 6.02.
+The package uses the storage mounts provided by ShadowMountPlus 1.7beta12 or newer.
 
 The first build takes a while (RADV and Eden are large). Later builds reuse everything that
 already exists: the dependencies, this checkout's build cache in
@@ -89,10 +74,6 @@ Inside this repository, in `.deps/`:
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
 - **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **fmt 12.1.0** headers.
-- **PS5-Lapy-JB-Daemon** at its pinned compatibility-fork commit, its pinned **ps5log** build input,
-  and the official **PS5 Payload SDK v0.42** used only to build the exact-title one-shot helper.
-  Eden itself continues to use the boilerplate's Payload SDK v0.42.
-
 Next to this repository (`../`), as git checkouts:
 
 - **ps5-native-app-boilerplate**: the PS5 Payload SDK v0.42, the runtime `libc.prx` and the

@@ -43,11 +43,8 @@ stub_flags+=(--stub "$root/build/stubs/libSceCommonDialog.so")
     --companion-sdk 0x08050001 --file-name eboot.elf
 "$builder" self --sign --in "$out/eboot.elf" --out "$app/eboot.bin" --magic 0x1D3D154F
 cp "$template/runtime/libc.prx" "$app/sce_module/libc.prx"
-rm -f "$app/sandbox-elevator.elf"
-cp "$root/build/lapy-owned-helper/lapy.elf" "$app/lapy.elf"
-cp "$root/build/lapy-owned-helper/lapy-manifest.json" "$app/lapy-manifest.json"
-mkdir -p "$app/licenses"
-cp "$root/build/lapy-owned-helper/LICENSE.Lapy" "$app/licenses/Lapy-MIT.txt"
+# Drop obsolete files when packaging over an older staging directory.
+rm -f "$app/sandbox-elevator.elf" "$app/lapy.elf" "$app/lapy-manifest.json" "$app/licenses/Lapy-MIT.txt"
 # What the console's home screen shows for the title is in sce_sys/, as it goes into the package
 # (the source pictures beside it stay in the repository).
 # The self-update helper (headless/self_update_helper, the boilerplate's) is an ordinary payload:
@@ -72,7 +69,6 @@ fi
 if [[ ${EDEN_DEV_PROFILE:-} == ON && -f "$root/headless/dev-settings.txt" ]]; then
     cp "$root/headless/dev-settings.txt" "$app/dev-settings.txt"
 fi
-# The exact-title upstream Lapy helper is verified before it reaches this package.
 python3 - "$root" "$scratch" "$app" "${1:-}" <<'PY'
 import json, pathlib, re, runpy, shutil, sys
 root, scratch, app = map(pathlib.Path, sys.argv[1:4])

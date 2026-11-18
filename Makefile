@@ -55,7 +55,6 @@ toolchain: ## Check the host tools the build needs
 	@bash tools/check-toolchain.sh
 
 test: deps ## Host (Linux) build of the emulator and its test suites (ROMM_CHECK=1: also against RomM servers in Docker)
-	bash tools/check-elevation-client.sh
 	bash tools/build-headless-host.sh
 
 install: ## Copy build/release/PPSA99008 to a console over FTP (PS5_HOST=<address>)

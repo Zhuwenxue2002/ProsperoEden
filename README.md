@@ -23,11 +23,11 @@ Local-wireless multiplayer through Eden rooms is new in v1.000.110 and experimen
 ## Project foundation
 
 > [!IMPORTANT]
-> **Built on the [PS5 Native App Boilerplate](https://github.com/blackbearreloaded/ps5-native-app-boilerplate), the same native foundation used by ProsperoLight.**
+> **Built on the [PS5 Native App Boilerplate](https://github.com/drakmor/ps5-native-app-boilerplate), the same native foundation used by ProsperoLight.**
 > It provides the native PS5 application structure, runtime, packaging, and homebrew deployment foundation.
 
 > [!IMPORTANT]
-> **Graphics are powered by [ps5-opengl](https://github.com/blackbearreloaded/ps5-opengl).**
+> **Graphics are powered by [ps5-opengl](https://github.com/darkxex/ps5-opengl).**
 > This OpenGL implementation provides the native PS5 rendering layer used by the Eden graphics backend.
 
 > [!IMPORTANT]
@@ -77,11 +77,11 @@ Local-wireless multiplayer through Eden rooms is new in v1.000.110 and experimen
 ## Install
 
 > [!TIP]
-> **Use [ShadowMountPlus 1.7beta4](https://github.com/drakmor/ShadowMountPlus/releases/tag/1.7beta4) or newer.** It mounts ProsperoEden from the folder (or drive) you copy it to, and it also mounts `/data` and USB and extended storage drives into the app's sandbox, so ProsperoEden reaches its data and your game files with nothing else to load. With an older ShadowMountPlus, ProsperoEden falls back to its bundled [Lapy](https://github.com/blackbearreloaded/PS5-Lapy-JB-Daemon) helper (see [Elevation credits](#elevation-credits)).
+> **Use [ShadowMountPlus 1.7beta12](https://github.com/drakmor/ShadowMountPlus/releases/tag/1.7beta12) or newer.** It mounts the app and provides access to the data and game storage volumes.
 
 1. Download and extract the release ZIP.
 2. Copy the included `PPSA99008` folder to `/data/homebrew/PPSA99008` on the PS5 (or to another folder ShadowMountPlus scans, such as `/mnt/usb0/homebrew/PPSA99008`).
-3. Make sure your jailbreak environment's local ELF loader is listening on TCP port 9021 (most setups have it). [Updates from the menu](docs/INSTALL.md#updating) use it, and with a ShadowMountPlus older than 1.7beta4 ProsperoEden sends its bundled Lapy helper through it.
+3. [Updates from the menu](docs/INSTALL.md#updating) require the local ELF loader. You can also update the app manually.
 4. Put your own legally dumped keys, firmware, and games in a **game files folder** ([its layout](docs/INSTALL.md#game-files-folder)). It can be anywhere the PS5 can read: internal storage, an M.2 or external drive, or a USB device.
 5. Launch **ProsperoEden**, open **Settings > Game files**, browse to that folder and select it. The default is `/data/prosperoeden`.
 6. Close and reopen ProsperoEden, then open **Library**. Setup is checked when the app opens, so reopen it after changing the folder or adding keys or firmware.
@@ -129,24 +129,6 @@ A report that can be acted on has:
 - for a problem at a certain spot in a game, your save data from just before it, attached as a ZIP: Triangle on the game in the Library, **Save data**, **Export a copy**, then zip the folder it writes in `/data/prosperoeden/save-export`. With it the spot can be reached without playing the game up to there.
 
 **No piracy.** ProsperoEden is for games you own and dumped yourself. Do not ask for, post or link to game files, keys or firmware, here or in any of the project's channels, and do not ask where to find them. Such posts are removed.
-
-## Elevation credits
-
-Filesystem elevation uses [PS5-Lapy-JB-Daemon](https://github.com/ArkSama/PS5-Lapy-JB-Daemon),
-created by ArkSama. ProsperoEden follows the cooperative owned-root design and implementation
-from [ProsperoEden's Lapy fork](https://github.com/blackbearreloaded/PS5-Lapy-JB-Daemon), based on
-[mpereiraesaa's cooperative helper](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon). The build
-pins that source, builds its exact-title one-shot helper without local payload changes,
-verifies the upstream-generated manifest, and includes the resulting ELF in the release.
-The donor-release and firmware 13.60 fixes pinned here were merged upstream in
-[PS5-Lapy-JB-Daemon PR #48](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/48) and
-[PR #49](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/49).
-The pinned `57fcc19` helper also includes the guarded target-lifetime and fail-closed accounting
-changes from [PR #50](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon/pull/50). The previous
-`54a095c` helper passed five automated launch/elevate/close cycles on firmware 6.02 and five on
-12.70 with root access and balanced donor references. The pinned helper completed the target-exit
-stress and a full one-shot elevation on firmware 12.70; it still requires an attended
-ProsperoEden qualification run on firmware 6.02.
 
 ## Thanks
 

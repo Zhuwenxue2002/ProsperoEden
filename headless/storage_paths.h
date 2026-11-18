@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Where ProsperoEden keeps things. With filesystem access (elevation/elevation.hpp, requested
-// first thing in main) the app uses real console paths:
-//   app folder     the install location, normally /data/homebrew/PPSA99008
-//   data           /data/prosperoeden: config/ (prosperoeden.json), logs/, covers/, user/,
-//                  wallpapers/ (docs/WALLPAPERS.md)
-// Without it (no resident service or local elfldr, or the request failed) the app has no data:
-// it reads the app folder as /app0, keeps only its logs in /download0, and the launcher says
-// that it has no access. It used to keep a second set of settings and saves in /download0
-// then, and a console where access came and went showed one set or the other: saves and
-// settings seemed to be gone.
+// ShadowMountPlus mounts the data volume used for settings, saves and game files.
+// If that mount is unavailable, keep diagnostic logs in /download0.
 #pragma once
 #include <cstdio>
 #include <string>
@@ -20,8 +12,7 @@ inline constexpr const char* kDataDir = "/data/prosperoeden";
 inline constexpr const char* kDefaultAssetsDir = "/data/prosperoeden";
 inline constexpr const char* kInstallDir = "/data/homebrew/PPSA99008";
 
-// Filesystem access requested at startup: -1 not requested, 0 granted, otherwise the
-// elevation::Status that refused it.
+// Mount check at startup: -1 before the check, 0 when the data directory is usable.
 inline int& FilesystemAccessStatus() {
     static int status = -1;
     return status;
