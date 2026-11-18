@@ -287,6 +287,27 @@ release, because the port now depends on its mount behaviour:
 - **ps5-opengl**: pin is the head of `main` and the v1.0.2 tag. Nothing to take.
 - **PS5_MihawkGen**: pin is the head of `main`. Nothing to take.
 
+## Patch or bump?
+
+Both ways of taking an upstream fix are legitimate; they cost in different places.
+
+| | Patch (`tools/eden-patches/*.diff`) | Bump (a new pin) |
+|---|---|---|
+| What moves | A few lines in a few files | The whole emulator core |
+| Cost up front | Minutes: regenerate, `git apply --check`, review | Days: new archive digest, the port's own injections re-checked, a cloud build, a console round |
+| Cost later | The port drifts further from upstream, and a fix that depends on another one cannot be taken alone | Everything upstream has, including the fixes nobody filed as a bug |
+| Risk | Low and local: a patch that does not compile fails loudly in the one file it touches | Wide: a refactor like `std::format` can break every file the port patches, at once |
+| When it stops working | When the fix has grown roots in code the pin does not have — `3d3ed4b7d` and `cf654052c` are already there | Never; it is the only way back in step |
+
+The rule used for this queue:
+
+- A fix that is **three files or fewer and still applies** is a patch. That is most of the ten
+  above, and each one is cheap enough to be its own decision.
+- **Several fixes in the same subsystem**, or a fix that touches a file the port already rewrites,
+  is a bump: patching them one by one reproduces the bump badly.
+- **A backlog past about thirty commits** is a bump, taken at the nearest point before an upstream
+  refactor, not at the tip. Eden is at 99 now, and `8e81d8478` is that point for this range.
+
 ## The queue
 
 1. **The ten verified patches** above, as `tools/eden-patches/05…13`. No pin moves, so the blast
@@ -298,11 +319,16 @@ release, because the port now depends on its mount behaviour:
 4. **The game-specific Vulkan fixes** (`3d3ed4b7d`, `cf654052c`, `6a767ac43`), hand-merged after
    item 1, because they build on the same texture-handle and rasterizer code.
 5. **The SDK pin**, which also means the boilerplate's SDK setup.
-6. **The Eden pin itself.** Not worth doing before item 1: a jump to `d85bad892` brings
-   `fmt`→`std::format` (77) and `nlohmann`→`jacinth` (73), which rewrites every file the port
-   patches. If a bump is wanted before those two land in something the port can absorb, the last
-   commit before them is `6647b49cc` (11-15) — but by then most of the value above is already in
-   the ten patches.
+6. **The Eden pin itself.** Not worth doing before item 1, and not as one jump either. Two
+   commits in that range rewrite nearly every file the port touches: `nlohmann`→`jacinth` with
+   `httplib`→`hydrocarbon` (`83fde0738`, 11-08) and `fmt`→`std::format` (`d3ee883e5`, 11-09).
+   The snapshot just before both is `8e81d8478` (11-08), 72 commits after the pin: a bump to it
+   carries items 1, 3, 4, 5, 6, 8 and 9 of the table above, and leaves 2, 7, 10 and the
+   contributed item as patches. A bump also means re-checking, not just re-applying: the four
+   files in `tools/eden-patches`, the 30 `headless/*.inc` files that are included into Eden's
+   sources, the seven `headless/*.cmake` files that rewrite source text, and the driver's own
+   `tools/patch-radv-*.py` and `tools/radv-*.inc`. That is a branch with its own cloud build and
+   its own console round, so small and often beats one large jump.
 
 ## How a ported fix is checked
 
