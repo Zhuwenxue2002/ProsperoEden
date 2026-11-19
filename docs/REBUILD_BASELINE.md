@@ -85,6 +85,22 @@
     `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
     `eden-update-files-check` 均 PASS
 
+#### PR #3 第三轮复审修复（2026-11-19）
+
+- `8b279e7` Linux 宿主 mmap 读取的两处 P2（PS5 路径不变，未重跑真机用例）
+  - `RealVfsFile::Read` 在进入 1 MiB 块缓存前判断 `IOFile::IsMappedFile()`；已映射文件直接
+    用 `ReadAt` 读到调用方缓冲区，小文件头不再分配 1 MiB 块；PS5 的非映射文件继续使用块缓存
+  - fd 0 用例接受 `close(STDIN_FILENO)` 返回 0 或 `-1/EBADF`（测试启动前标准输入已关闭），
+    其他错误仍失败；保留文件映射、大小、读取和描述符释放断言
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - `eden-iofile-check` 标准输入打开：PASS（`IOFile: mmap short reads, sequential offsets, mapped VFS reads and descriptor 0 PASS`）
+  - 标准输入已关闭（`exec 0<&-`）：PASS，输出同上
+  - 反向验证：临时去掉 `RealVfsFile::Read` 的 `IsMappedFile()` 分支后，用例在
+    `allocated_bytes` 的块缓存分配断言处失败，确认它确实覆盖 1 MiB 分配路径
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
