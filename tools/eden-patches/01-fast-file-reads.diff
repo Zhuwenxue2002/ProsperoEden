@@ -29,7 +29,16 @@
          }
          return IsOpen() ? std::fread(data.data(), sizeof(T), data.size(), file) : 0;
      }
-@@ -301,6 +312,14 @@
+@@ -294,13 +305,21 @@
+     [[nodiscard]] size_t WriteSpan(std::span<const T> data) const {
+         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
+         if (IsMappedFile()) {
+-            std::memcpy(mmap_base + mmap_offset, data.data(), sizeof(T) * data.size());
+-            return data.size();
++            // The mapping is read-only; writing through it would fault.
++            return 0;
+         }
+         return IsOpen() ? std::fwrite(data.data(), sizeof(T), data.size(), file) : 0;
      }
  
      /**
@@ -56,18 +65,96 @@
  #ifdef _WIN32
              return bool(sizeof(T));
  #else
+@@ -351,12 +374,8 @@
+         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
+         static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
+         if (IsMappedFile()) {
+-            std::memcpy(mmap_base + mmap_offset, &object, sizeof(T));
+-#ifdef _WIN32
+-            return sizeof(T) != 0;
+-#else
+-            return sizeof(T);
+-#endif
++            // The mapping is read-only; writing through it would fault.
++            return false;
+         }
+         return IsOpen() ? std::fwrite(&object, sizeof(T), 1, file) == 1 : false;
+     }
 --- a/src/common/fs/file.cpp
 +++ b/src/common/fs/file.cpp
-@@ -4,6 +4,8 @@
+@@ -4,6 +4,9 @@
  // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
  // SPDX-License-Identifier: GPL-2.0-or-later
  
 +#include <algorithm>
 +#include <cstring>
++#include <utility>
  #include <vector>
  
  #include "common/assert.h"
-@@ -254,7 +256,7 @@
+@@ -225,17 +228,53 @@
+ }
+ 
+ IOFile::IOFile(IOFile&& other) noexcept {
+-    std::swap(file_path, other.file_path);
+-    std::swap(file_access_mode, other.file_access_mode);
+-    std::swap(file_type, other.file_type);
+-    std::swap(file, other.file);
++    file_path = std::move(other.file_path);
++    file_access_mode = other.file_access_mode;
++    file_type = other.file_type;
++    file = other.file;
++    other.file = nullptr;
++#ifdef _WIN32
++    mapping_handle = other.mapping_handle;
++    other.mapping_handle = nullptr;
++    file_handle = other.file_handle;
++    other.file_handle = nullptr;
++#else
++    mmap_fd = other.mmap_fd;
++    other.mmap_fd = -1;
++#endif
++    mmap_base = other.mmap_base;
++    other.mmap_base = nullptr;
++    mmap_size = other.mmap_size;
++    other.mmap_size = 0;
++    mmap_offset = other.mmap_offset;
++    other.mmap_offset = 0;
+ }
+ 
+ IOFile& IOFile::operator=(IOFile&& other) noexcept {
+-    std::swap(file_path, other.file_path);
+-    std::swap(file_access_mode, other.file_access_mode);
+-    std::swap(file_type, other.file_type);
+-    std::swap(file, other.file);
++    if (this == &other) {
++        return *this;
++    }
++    Close();
++    file_path = std::move(other.file_path);
++    file_access_mode = other.file_access_mode;
++    file_type = other.file_type;
++    file = other.file;
++    other.file = nullptr;
++#ifdef _WIN32
++    mapping_handle = other.mapping_handle;
++    other.mapping_handle = nullptr;
++    file_handle = other.file_handle;
++    other.file_handle = nullptr;
++#else
++    mmap_fd = other.mmap_fd;
++    other.mmap_fd = -1;
++#endif
++    mmap_base = other.mmap_base;
++    other.mmap_base = nullptr;
++    mmap_size = other.mmap_size;
++    other.mmap_size = 0;
++    mmap_offset = other.mmap_offset;
++    other.mmap_offset = 0;
+     return *this;
+ }
+ 
+@@ -254,7 +293,7 @@
  #if defined(__unix__)
  static int PlatformMapReadOnly(IOFile& io, const char* path) {
      io.mmap_fd = open(path, O_RDONLY);
@@ -76,7 +163,15 @@
          struct stat st;
          fstat(io.mmap_fd, &st);
          io.mmap_size = st.st_size;
-@@ -395,11 +397,13 @@
+@@ -356,6 +395,7 @@
+ 
+ void IOFile::Open(const fs::path& path, FileAccessMode mode, FileType type, FileShareFlag flag) {
+     Close();
++    mmap_offset = 0;
+     file_path = path;
+     file_access_mode = mode;
+     file_type = type;
+@@ -395,11 +435,13 @@
  #elif defined(__HAIKU__) || defined(__managarm__) || defined(__OPENORBIS__) || defined(__APPLE__)
      file = std::fopen(path.c_str(), AccessModeToStr(mode, type));
  #elif defined(__unix__)
@@ -90,7 +185,7 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -537,6 +541,42 @@
+@@ -537,6 +579,42 @@
      return 0;
  }
  

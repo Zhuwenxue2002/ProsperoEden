@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <optional>
 #include <unistd.h>
 
 #include "common/fs/file.h"
@@ -102,6 +103,14 @@ int main() {
         assert(out.write(reinterpret_cast<const char*>(records.data()), sizeof(records)));
     }
 
+    const std::filesystem::path short_file = std::filesystem::path(folder) / "short.dat";
+    const std::array<unsigned char, 8> short_bytes{0x5A, 0xA5, 0x11, 0x22,
+                                                   0x33, 0x44, 0x55, 0x66};
+    {
+        std::ofstream out(short_file, std::ios::binary | std::ios::trunc);
+        assert(out.write(reinterpret_cast<const char*>(short_bytes.data()), short_bytes.size()));
+    }
+
     {
         IOFile input(records_file, FileAccessMode::Read, FileType::BinaryFile);
         assert(input.IsOpen());
@@ -173,6 +182,113 @@ int main() {
         assert(input.Tell() == 0xFE);
     }
 
+    // Reopening the same IOFile on another file starts at the new mapping's beginning.
+    {
+        IOFile input(file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(input.IsMappedFile());
+        std::array<unsigned char, 0x10> first{};
+        assert(input.ReadObject(first));
+        assert(input.Tell() == 0x10);
+
+        input.Open(short_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(input.IsOpen());
+        assert(input.IsMappedFile());
+        assert(input.GetSize() == short_bytes.size());
+        assert(input.Tell() == 0);
+
+        unsigned char first_byte{};
+        assert(input.ReadObject(first_byte));
+        assert(first_byte == short_bytes[0]);
+    }
+
+    // Moving a mapped IOFile transfers the mapping and its cursor. Destroy the source before
+    // reading from the moved-to object.
+    {
+        std::optional<IOFile> moved;
+        {
+            IOFile source(file, FileAccessMode::Read, FileType::BinaryFile);
+            assert(source.IsMappedFile());
+            std::array<unsigned char, 0x10> first{};
+            assert(source.ReadObject(first));
+            assert(std::memcmp(first.data(), bytes.data(), first.size()) == 0);
+            assert(source.Tell() == 0x10);
+
+            const int source_fd = source.mmap_fd;
+            const auto* source_base = source.mmap_base;
+            const auto source_size = source.mmap_size;
+            moved.emplace(std::move(source));
+            assert(moved->mmap_fd == source_fd);
+            assert(moved->mmap_base == source_base);
+            assert(moved->mmap_size == source_size);
+            assert(!source.IsMappedFile());
+            assert(source.mmap_fd == -1);
+        }
+        assert(moved->IsOpen());
+        assert(moved->IsMappedFile());
+        assert(moved->Tell() == 0x10);
+
+        std::array<unsigned char, 0x10> second{};
+        assert(moved->ReadObject(second));
+        assert(std::memcmp(second.data(), bytes.data() + 0x10, second.size()) == 0);
+        assert(moved->Tell() == 0x20);
+    }
+
+    // Move assignment must release the target's old mapping and take the source's mapping and
+    // cursor.
+    {
+        IOFile target(file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(target.IsMappedFile());
+        std::array<unsigned char, 0x10> old{};
+        assert(target.ReadObject(old));
+        const int old_fd = target.mmap_fd;
+        assert(old_fd >= 0);
+
+        IOFile source(short_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(source.IsMappedFile());
+        std::array<unsigned char, 4> first{};
+        assert(source.ReadObject(first));
+        assert(source.Tell() == 4);
+        const int source_fd = source.mmap_fd;
+        const auto* source_base = source.mmap_base;
+        const auto source_size = source.mmap_size;
+        const auto source_offset = source.Tell();
+
+        target = std::move(source);
+        assert(target.IsOpen());
+        assert(target.IsMappedFile());
+        assert(target.mmap_fd == source_fd);
+        assert(target.mmap_base == source_base);
+        assert(target.mmap_size == source_size);
+        assert(target.Tell() == source_offset);
+        assert(!source.IsMappedFile());
+        assert(source.mmap_fd == -1);
+
+        errno = 0;
+        assert(::fcntl(old_fd, F_GETFD) == -1 && errno == EBADF);
+
+        std::array<unsigned char, 4> rest{};
+        assert(target.ReadObject(rest));
+        assert(std::memcmp(rest.data(), short_bytes.data() + 4, rest.size()) == 0);
+        assert(target.Tell() == 8);
+    }
+
+    // A READ/PROT_READ mapping is not writable: both write paths must fail without touching the
+    // file or the cursor.
+    {
+        IOFile input(file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(input.IsMappedFile());
+        const std::array<unsigned char, 4> attempted{0xDE, 0xAD, 0xBE, 0xEF};
+        assert(input.WriteSpan<unsigned char>(attempted) == 0);
+        const std::uint64_t object = 0x0123456789ABCDEFULL;
+        assert(!input.WriteObject(object));
+        assert(input.Tell() == 0);
+
+        std::array<unsigned char, 0x100> after{};
+        std::ifstream in(file, std::ios::binary);
+        assert(in.read(reinterpret_cast<char*>(after.data()), after.size()));
+        assert(after == bytes);
+    }
+
     // A mapped file is read straight into the caller's buffer. The block cache would allocate
     // 1 MiB for this 16-byte read; the mapped path must not allocate anything.
     {
@@ -210,6 +326,6 @@ int main() {
     }
 
     std::filesystem::remove_all(folder);
-    std::puts("IOFile: mmap short reads, sequential offsets, mapped VFS reads and descriptor 0 PASS");
+    std::puts("IOFile: mmap short reads, sequential offsets, reopen/move/write guards, mapped VFS reads and descriptor 0 PASS");
     return 0;
 }
