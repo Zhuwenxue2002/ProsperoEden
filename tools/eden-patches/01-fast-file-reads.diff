@@ -1,14 +1,16 @@
 --- a/src/common/fs/file.h
 +++ b/src/common/fs/file.h
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,9 @@
  
  #pragma once
  
 +#include <algorithm>
++#include <cstddef>
++#include <memory>
  #include <cstdio>
  #include <cstring>
  #include <filesystem>
-@@ -269,8 +270,25 @@
+@@ -269,8 +271,29 @@
          requires std::is_trivially_copyable_v<T>
      [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
          if (IsMappedFile()) {
@@ -28,9 +30,13 @@
 +            if (count == 0) {
 +                return 0;
 +            }
-+            // Read whole elements only: a short read must not overwrite the partial element.
-+            const auto bytes_read = ReadAt(data.data(), count * sizeof(T), offset);
++            // GetSize() and the read are two steps, and another handle can truncate the file
++            // between them. Read into scratch storage so the bytes of a partial element never
++            // reach the caller's span.
++            std::unique_ptr<std::byte[]> buffer(new std::byte[count * sizeof(T)]);
++            const auto bytes_read = ReadAt(buffer.get(), count * sizeof(T), offset);
 +            const auto elements_read = bytes_read / sizeof(T);
++            std::memcpy(data.data(), buffer.get(), elements_read * sizeof(T));
 +            mmap_offset += static_cast<s64>(elements_read * sizeof(T));
 +            return elements_read;
          }

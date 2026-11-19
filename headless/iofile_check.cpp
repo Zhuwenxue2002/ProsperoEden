@@ -16,6 +16,7 @@
 #include <fstream>
 #include <new>
 #include <optional>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "common/fs/file.h"
@@ -46,6 +47,27 @@ void operator delete[](void* p) noexcept {
 }
 void operator delete[](void* p, std::size_t) noexcept {
     ::operator delete(p);
+}
+
+// Make the "GetSize() says 8 bytes, pread returns 6" race deterministic. The first pread on the
+// armed descriptor returns six bytes; every later one reports end-of-file, as a file truncated
+// to six bytes between GetSize() and the read would.
+namespace {
+int short_pread_fd = -1;
+bool short_pread_armed = false;
+} // namespace
+
+extern "C" ssize_t pread64(int fd, void* buffer, std::size_t count, off64_t offset) {
+    if (fd == short_pread_fd) {
+        if (short_pread_armed) {
+            short_pread_armed = false;
+            const std::size_t short_count = count < 6 ? count : 6;
+            return static_cast<ssize_t>(
+                ::syscall(SYS_pread64, fd, buffer, short_count, offset));
+        }
+        return 0;
+    }
+    return static_cast<ssize_t>(::syscall(SYS_pread64, fd, buffer, count, offset));
 }
 
 int main() {
@@ -197,6 +219,28 @@ int main() {
         assert(tail[0] == expected_tail);
         assert(tail[1] == 0xA5A5A5A5U);
         assert(input.Tell() == 0xFE);
+    }
+
+    // Another handle can truncate the file between GetSize() and the descriptor read. Asking for
+    // two uint32_t then must return one, advance by one element, and leave the second element's
+    // sentinel untouched instead of writing the first bytes of the partial element into it.
+    {
+        IOFile input(short_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(input.IsOpen());
+        assert(input.IsMappedFile());
+        assert(input.GetSize() == short_bytes.size());
+
+        std::array<std::uint32_t, 2> pair{0xA5A5A5A5U, 0x5A5A5A5AU};
+        short_pread_fd = input.mmap_fd;
+        short_pread_armed = true;
+        assert(input.ReadSpan<std::uint32_t>(pair) == 1);
+        short_pread_fd = -1;
+
+        std::uint32_t expected{};
+        std::memcpy(&expected, short_bytes.data(), sizeof(expected));
+        assert(pair[0] == expected);
+        assert(pair[1] == 0x5A5A5A5AU);
+        assert(input.Tell() == static_cast<s64>(sizeof(std::uint32_t)));
     }
 
     // Reopening the same IOFile on another file starts at the new mapping's beginning.
@@ -433,6 +477,6 @@ int main() {
     }
 
     std::filesystem::remove_all(folder);
-    std::puts("IOFile: mmap short reads, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS");
+    std::puts("IOFile: mmap short reads, concurrent short pread, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS");
     return 0;
 }
