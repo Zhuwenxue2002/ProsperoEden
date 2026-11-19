@@ -111,6 +111,13 @@ int main() {
         assert(out.write(reinterpret_cast<const char*>(short_bytes.data()), short_bytes.size()));
     }
 
+    const std::filesystem::path truncated_file = std::filesystem::path(folder) / "truncated.dat";
+    const std::filesystem::path rebuilt_file = std::filesystem::path(folder) / "rebuilt.dat";
+    for (const auto& path : {truncated_file, rebuilt_file}) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        assert(out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    }
+
     {
         IOFile input(records_file, FileAccessMode::Read, FileType::BinaryFile);
         assert(input.IsOpen());
@@ -289,6 +296,42 @@ int main() {
         assert(after == bytes);
     }
 
+    // A read handle may outlive an in-place rebuild of its path. The old mapping's file is now
+    // empty; ReadAt must report zero from pread rather than copy a stale mapped page (SIGBUS).
+    {
+        IOFile old(truncated_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(old.IsOpen());
+        assert(old.IsMappedFile());
+        std::array<unsigned char, 0x10> before{};
+        assert(old.ReadAt(before.data(), before.size(), 0) == before.size());
+
+        {
+            IOFile rebuilt(truncated_file, FileAccessMode::Write, FileType::BinaryFile);
+            assert(rebuilt.IsOpen());
+        }
+
+        std::array<unsigned char, 0x10> after{};
+        assert(old.ReadAt(after.data(), after.size(), 0) == 0);
+    }
+
+    // The same through RealVfsFilesystem::CreateFile, which truncates the existing file in place
+    // while the old VirtualFile still holds its read-only mapping.
+    {
+        FileSys::RealVfsFilesystem vfs;
+        auto old = vfs.OpenFile(rebuilt_file.string(), FileSys::OpenMode::Read);
+        assert(old);
+        assert(old->GetSize() == bytes.size());
+        std::array<unsigned char, 0x10> before{};
+        assert(old->Read(before.data(), before.size(), 0) == before.size());
+
+        auto rebuilt = vfs.CreateFile(rebuilt_file.string(), FileSys::OpenMode::Read);
+        assert(rebuilt);
+        assert(rebuilt->GetSize() == 0);
+
+        std::array<unsigned char, 0x10> after{};
+        assert(old->Read(after.data(), after.size(), 0) == 0);
+    }
+
     // A mapped file is read straight into the caller's buffer. The block cache would allocate
     // 1 MiB for this 16-byte read; the mapped path must not allocate anything.
     {
@@ -326,6 +369,6 @@ int main() {
     }
 
     std::filesystem::remove_all(folder);
-    std::puts("IOFile: mmap short reads, sequential offsets, reopen/move/write guards, mapped VFS reads and descriptor 0 PASS");
+    std::puts("IOFile: mmap short reads, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS");
     return 0;
 }

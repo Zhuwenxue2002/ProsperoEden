@@ -185,7 +185,7 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -537,6 +579,42 @@
+@@ -537,6 +579,47 @@
      return 0;
  }
  
@@ -193,6 +193,7 @@
 +    if (!IsOpen()) {
 +        return 0;
 +    }
++#ifdef _WIN32
 +    if (IsMappedFile()) {
 +        if (offset < 0 || static_cast<u64>(offset) >= mmap_size) {
 +            return 0;
@@ -202,13 +203,17 @@
 +        std::memcpy(data, mmap_base + offset, count);
 +        return count;
 +    }
-+#ifdef _WIN32
 +    if (fseeko(file, offset, SEEK_SET) != 0) {
 +        return 0;
 +    }
 +    return std::fread(data, 1, length, file);
 +#else
-+    const int fd = fileno(file);
++    // A read-only mapping can be truncated in place by CreateFile. mmap_size is from the old
++    // file, and touching a page beyond the new EOF raises SIGBUS. pread reports what remains.
++    const int fd = IsMappedFile() ? mmap_fd : fileno(file);
++    if (fd < 0) {
++        return 0;
++    }
 +    size_t done = 0;
 +    while (done < length) {
 +        const auto got = pread(fd, static_cast<u8*>(data) + done, length - done,
