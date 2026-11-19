@@ -18,6 +18,17 @@ cd "$root"
 bash tools/build-core-fixture.sh
 scratch=$(cat .local/headless-cache)
 [[ "$scratch" == "${XDG_CACHE_HOME:-$HOME/.cache}"/ps5-eden-headless.* && "$(cat "$scratch/owner")" == "$root" ]]
+eden_archive=$(cat "$scratch/source/.unpacked-from" 2>/dev/null || true)
+[[ -n $eden_archive ]] || { echo 'Eden source is not prepared; run make prepare first.' >&2; exit 1; }
+# A native build directory belongs to the Eden archive it was configured from. prepare-build.sh
+# replaces the source tree when the pin changes, but archives keep the sources' original
+# timestamps: Ninja can then treat the old objects as newer than the new sources and keep them.
+native="$scratch/native-local"
+if [[ $(cat "$native/.eden-archive" 2>/dev/null) != "$eden_archive" ]]; then
+    rm -rf "$native"
+fi
+mkdir -p "$native"
+printf '%s\n' "$eden_archive" > "$native/.eden-archive"
 # Cache the read-only native dependency trees beside the upstream sources.
 # Repeated header checks across /mnt/c took minutes before compilation began.
 if [[ ! -f "$scratch/sdk/.complete" ]]; then
@@ -39,7 +50,7 @@ cdeps="$EDEN_NATIVE_C_DEPS"
 test -f "$cdeps/lib/libcrypto.a"
 ffmpeg="$scratch/ffmpeg-native/install"
 test -f "$ffmpeg/lib/libavcodec.a" || { echo 'Run tools/build-headless-ffmpeg.sh first.' >&2; exit 1; }
-cmake -S "$scratch/source" -B "$scratch/native-local" -G Ninja \
+cmake -S "$scratch/source" -B "$native" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$root/headless/ps5.cmake" -DPS5_NATIVE=ON -DEDEN_DEVICE_FRONTEND="$devices" \
     -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF \
     -DEDEN_PS5_VULKAN="${EDEN_PS5_VULKAN:-OFF}" \
@@ -63,16 +74,16 @@ cmake -S "$scratch/source" -B "$scratch/native-local" -G Ninja \
     -DDYNARMIC_ENABLE_NO_EXECUTE_SUPPORT=ON -DDYNARMIC_IGNORE_ASSERTS=OFF \
     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF
 python3 -B "$root/headless/check_slab_lifetime.py" \
-    "$scratch/native-local/headless/include/core/hle/kernel/slab_helpers.h" \
+    "$native/headless/include/core/hle/kernel/slab_helpers.h" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"
 echo "Building Eden with $jobs parallel jobs"
-cmake --build "$scratch/native-local" --target eden-headless core -j "$jobs"
+cmake --build "$native" --target eden-headless core -j "$jobs"
 # In every build: an object that saw Eden's own table header would write a table the rest keeps sparse.
-python3 -B "$root/tools/check-sparse-header.py" "$scratch/native-local"
-python3 -B "$root/tools/check-multiplayer-headers.py" "$scratch/native-local"
+python3 -B "$root/tools/check-sparse-header.py" "$native"
+python3 -B "$root/tools/check-multiplayer-headers.py" "$native"
 # Source checks of the release configuration (development builds opt out: EDEN_SKIP_SOURCE_CHECKS=1).
 [[ ${EDEN_SKIP_SOURCE_CHECKS:-0} == 1 ]] && exit 0
-python3 -B "$root/headless/check_audio_shutdown.py" "$scratch/native-local/headless/core.cpp" "$scratch/source/src/core/core.cpp"
+python3 -B "$root/headless/check_audio_shutdown.py" "$native/headless/core.cpp" "$scratch/source/src/core/core.cpp"
 python3 -B "$root/tools/check-load-failure.py"
 python3 -B "$root/tools/check-nso-memory.py"
 python3 -B "$root/tools/check-performance.py"

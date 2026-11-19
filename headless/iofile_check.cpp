@@ -18,6 +18,7 @@
 #include <optional>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <vector>
 
 #include "common/fs/file.h"
 #include "core/file_sys/vfs/vfs_real.h"
@@ -145,6 +146,16 @@ int main() {
         std::ofstream out(growth_file, std::ios::binary | std::ios::trunc);
         assert(out.is_open());
     }
+    const std::filesystem::path large_file = std::filesystem::path(folder) / "large.dat";
+    constexpr std::size_t large_size = 1 << 20;
+    {
+        std::vector<char> contents(large_size);
+        for (std::size_t i = 0; i < contents.size(); ++i) {
+            contents[i] = static_cast<char>(i * 31);
+        }
+        std::ofstream out(large_file, std::ios::binary | std::ios::trunc);
+        assert(out.write(contents.data(), static_cast<std::streamsize>(contents.size())));
+    }
 
     {
         IOFile input(records_file, FileAccessMode::Read, FileType::BinaryFile);
@@ -241,6 +252,29 @@ int main() {
         assert(pair[0] == expected);
         assert(pair[1] == 0x5A5A5A5AU);
         assert(input.Tell() == static_cast<s64>(sizeof(std::uint32_t)));
+    }
+
+    // A byte span is all whole elements: it must read straight into the caller's array instead
+    // of allocating another buffer as large as the request. The wide span checks that the
+    // bounded chunk buffer is stack storage too.
+    {
+        IOFile input(large_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(input.IsOpen());
+        assert(input.IsMappedFile());
+
+        std::vector<char> bytes(large_size);
+        auto before = allocated_bytes.load(std::memory_order_relaxed);
+        assert(input.ReadSpan<char>(bytes) == large_size);
+        assert(allocated_bytes.load(std::memory_order_relaxed) == before);
+        assert(bytes.front() == static_cast<char>(0));
+        assert(bytes.back() == static_cast<char>((large_size - 1) * 31));
+
+        assert(input.Seek(0));
+        std::vector<std::uint32_t> words(large_size / sizeof(std::uint32_t));
+        before = allocated_bytes.load(std::memory_order_relaxed);
+        assert(input.ReadSpan<std::uint32_t>(words) == words.size());
+        assert(allocated_bytes.load(std::memory_order_relaxed) == before);
+        assert(input.Tell() == static_cast<s64>(large_size));
     }
 
     // Reopening the same IOFile on another file starts at the new mapping's beginning.
@@ -477,6 +511,6 @@ int main() {
     }
 
     std::filesystem::remove_all(folder);
-    std::puts("IOFile: mmap short reads, concurrent short pread, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS");
+    std::puts("IOFile: mmap short reads, concurrent short pread, bounded spans, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS");
     return 0;
 }

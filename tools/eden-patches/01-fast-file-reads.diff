@@ -5,12 +5,12 @@
  #pragma once
  
 +#include <algorithm>
++#include <array>
 +#include <cstddef>
-+#include <memory>
  #include <cstdio>
  #include <cstring>
  #include <filesystem>
-@@ -269,8 +271,29 @@
+@@ -269,8 +271,47 @@
          requires std::is_trivially_copyable_v<T>
      [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
          if (IsMappedFile()) {
@@ -30,13 +30,31 @@
 +            if (count == 0) {
 +                return 0;
 +            }
-+            // GetSize() and the read are two steps, and another handle can truncate the file
-+            // between them. Read into scratch storage so the bytes of a partial element never
-+            // reach the caller's span.
-+            std::unique_ptr<std::byte[]> buffer(new std::byte[count * sizeof(T)]);
-+            const auto bytes_read = ReadAt(buffer.get(), count * sizeof(T), offset);
-+            const auto elements_read = bytes_read / sizeof(T);
-+            std::memcpy(data.data(), buffer.get(), elements_read * sizeof(T));
++            // A short read must not copy the bytes of a partial element. Byte elements are
++            // always whole elements, so read them straight into the caller's storage; wider
++            // ones go through a bounded buffer one chunk at a time.
++            if constexpr (sizeof(T) == 1) {
++                const auto bytes_read = ReadAt(data.data(), count, offset);
++                mmap_offset += static_cast<s64>(bytes_read);
++                return bytes_read;
++            }
++            constexpr std::size_t ChunkBytes = 4096;
++            std::array<std::byte, (ChunkBytes > sizeof(T) ? ChunkBytes : sizeof(T))> buffer;
++            const std::size_t elements_per_chunk = buffer.size() / sizeof(T);
++            std::size_t elements_read = 0;
++            while (elements_read < count) {
++                const auto batch = std::min(count - elements_read, elements_per_chunk);
++                const auto bytes_read = ReadAt(buffer.data(), batch * sizeof(T),
++                                               offset + static_cast<s64>(elements_read * sizeof(T)));
++                const auto whole = bytes_read / sizeof(T);
++                if (whole != 0) {
++                    std::memcpy(data.data() + elements_read, buffer.data(), whole * sizeof(T));
++                }
++                elements_read += whole;
++                if (whole != batch) {
++                    break;
++                }
++            }
 +            mmap_offset += static_cast<s64>(elements_read * sizeof(T));
 +            return elements_read;
          }
