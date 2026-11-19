@@ -15,6 +15,16 @@
      * Reads a T object from a file sequentially.
      * This function reads from the current position of the file pointer and
      * advances it by the sizeof(T) bytes successfully read.
+@@ -321,6 +329,9 @@
+         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
+         static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
+         if (IsMappedFile()) {
++            if (mmap_offset < 0 || static_cast<u64>(mmap_offset) + sizeof(T) > mmap_size) {
++                return false;
++            }
+             std::memcpy(&object, mmap_base + mmap_offset, sizeof(T));
+ #ifdef _WIN32
+             return bool(sizeof(T));
 --- a/src/common/fs/file.cpp
 +++ b/src/common/fs/file.cpp
 @@ -4,6 +4,8 @@

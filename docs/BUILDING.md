@@ -36,6 +36,10 @@ already exists: the dependencies, this checkout's build cache in
 
 `JOBS=<n>` sets the number of parallel compile jobs (default: all cores).
 
+`make prepare` and `make test` both unpack Eden and then call `tools/apply-eden-patches.sh`, so a
+clean host build cache gets the same `tools/eden-patches/` fixes as the PS5 build; the helper
+recognizes patches that are already in the tree and skips them.
+
 The download sources and the save sync can be checked against real RomM servers and
 ftpsrv, the console's FTP server, in Docker (`ROMM_CHECK=1 tools/check-romm.py`, or `ROMM_CHECK=1 make
 test`; it is not part of a plain `make test`, since it pulls several server images and, while it
