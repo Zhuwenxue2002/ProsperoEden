@@ -136,6 +136,24 @@
     `eden-save-sync-check`、`eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、
     `eden-update-check`、`eden-update-files-check` 均 PASS
 
+#### PR #3 第六轮复审修复（2026-11-19）
+
+- `f9465d5` Linux 宿主 mmap 的 P1/P2（PS5 路径不变，未重跑真机用例）
+  - `ReadSpan`/`ReadObject` 的映射分支改经 `ReadAt`（POSIX 下为 `pread`），按实际读到的
+    字节数返回并推进 `mmap_offset`；不再按打开时的 `mmap_size` 从映射区 `memcpy`，
+    文件被另一句柄截短后不会触发 SIGBUS
+  - `GetSize()` 的 POSIX 映射分支改用 `fstat(mmap_fd)` 查询当前文件长度，不再返回打开时
+    缓存的 `mmap_size`
+  - 扩展现有文件重建用例：旧读句柄保持存活、同路径文件清空后，`ReadSpan` 返回 0、
+    `ReadObject` 返回 false、`GetSize()` 返回 0，且 `Tell()` 不因零字节读取推进
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - `eden-iofile-check` PASS：
+    `IOFile: mmap short reads, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS`
+  - 标准输入打开和已关闭（`exec 0<&-`）两种跑法均 PASS
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
