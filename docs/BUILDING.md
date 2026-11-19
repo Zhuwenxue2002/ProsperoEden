@@ -68,8 +68,10 @@ Inside this repository, in `.deps/`:
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
   (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,
-  bounds-checked shader local memory, and CPU reads of GPU-cached pages without reactive
-  flushing. Game-file reads follow upstream's mmap() path.
+  bounds-checked shader local memory, CPU reads of GPU-cached pages without reactive
+  flushing, and the PS5 file-read path. Upstream's mmap() prefaults whole files (the
+  launcher's game scan exhausted the console's finite memory), so read-only files use the
+  port's 1 MiB block cache and pread() instead.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
