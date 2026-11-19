@@ -1,6 +1,35 @@
 --- a/src/common/fs/file.h
 +++ b/src/common/fs/file.h
-@@ -301,6 +301,14 @@
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+@@ -269,8 +270,18 @@
+         requires std::is_trivially_copyable_v<T>
+     [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
+         if (IsMappedFile()) {
+-            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * data.size());
+-            return data.size();
++            if (mmap_offset < 0 || static_cast<u64>(mmap_offset) >= mmap_size) {
++                return 0;
++            }
++            const u64 remaining = mmap_size - static_cast<u64>(mmap_offset);
++            const auto count =
++                static_cast<size_t>(std::min<u64>(data.size(), remaining / sizeof(T)));
++            if (count == 0) {
++                return 0;
++            }
++            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * count);
++            mmap_offset += static_cast<s64>(sizeof(T) * count);
++            return count;
+         }
+         return IsOpen() ? std::fread(data.data(), sizeof(T), data.size(), file) : 0;
+     }
+@@ -301,6 +312,14 @@
      }
  
      /**
@@ -15,7 +44,7 @@
      * Reads a T object from a file sequentially.
      * This function reads from the current position of the file pointer and
      * advances it by the sizeof(T) bytes successfully read.
-@@ -321,6 +329,9 @@
+@@ -321,7 +340,11 @@
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
          if (IsMappedFile()) {
@@ -23,8 +52,10 @@
 +                return false;
 +            }
              std::memcpy(&object, mmap_base + mmap_offset, sizeof(T));
++            mmap_offset += static_cast<s64>(sizeof(T));
  #ifdef _WIN32
              return bool(sizeof(T));
+ #else
 --- a/src/common/fs/file.cpp
 +++ b/src/common/fs/file.cpp
 @@ -4,6 +4,8 @@
@@ -36,6 +67,15 @@
  #include <vector>
  
  #include "common/assert.h"
+@@ -254,7 +256,7 @@
+ #if defined(__unix__)
+ static int PlatformMapReadOnly(IOFile& io, const char* path) {
+     io.mmap_fd = open(path, O_RDONLY);
+-    if (io.mmap_fd > 0) {
++    if (io.mmap_fd >= 0) {
+         struct stat st;
+         fstat(io.mmap_fd, &st);
+         io.mmap_size = st.st_size;
 @@ -395,11 +397,13 @@
  #elif defined(__HAIKU__) || defined(__managarm__) || defined(__OPENORBIS__) || defined(__APPLE__)
      file = std::fopen(path.c_str(), AccessModeToStr(mode, type));
@@ -50,12 +90,10 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -535,6 +539,42 @@
-         return file_size;
-     }
+@@ -537,6 +541,42 @@
      return 0;
-+}
-+
+ }
+ 
 +size_t IOFile::ReadAt(void* data, size_t length, s64 offset) const {
 +    if (!IsOpen()) {
 +        return 0;
@@ -90,9 +128,11 @@
 +    }
 +    return done;
 +#endif
- }
- 
++}
++
  bool IOFile::Seek(s64 offset, SeekOrigin origin) const {
+     if (IsMappedFile()) {
+         // fuck you to whoever made this method const
 --- a/src/core/file_sys/vfs/vfs_real.h
 +++ b/src/core/file_sys/vfs/vfs_real.h
 @@ -10,6 +10,7 @@
