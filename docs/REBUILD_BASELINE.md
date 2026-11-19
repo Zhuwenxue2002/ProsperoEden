@@ -171,6 +171,43 @@
     `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
     `eden-update-files-check` 均 PASS
 
+#### PR #3 第八轮复审修复（2026-11-19）
+
+- `136e730` P1 Linux 宿主构建不再复用旧 Eden 版本的目标文件（PS5 路径不变）
+  - `tools/build-headless-host.sh` 在 `$scratch/build/.eden-archive` 记录本次构建的归档；
+    源码被重新解包（`source_changed=1`）或记录与当前 `$eden_archive` 不一致时，先删除
+    整个构建目录再配置；同一归档的后续构建仍保留增量缓存
+  - FFmpeg 派生 Makefile 和后续检查都改用同一个 `$build` 路径，不再分散引用 `$scratch/build`
+- `136e730` P2 `ReadSpan` 只复制完整元素（PS5 路径不变，未重跑真机用例）
+  - mmap 分支先按 `GetSize()` 限定的完整元素数把字节读入临时缓冲区，再按 `pread` 实际
+    返回的 `bytes_read / sizeof(T)` 复制完整元素；并发截短时部分元素的字节不会写进调用方
+    span
+  - `headless/iofile_check.cpp` 新增确定性用例：拦截测试进程的 `pread64`，让 `GetSize()`
+    仍报 8 字节而第一次读取只返回 6 字节；断言 `ReadSpan<uint32_t>(2)` 返回 1、
+    `Tell() == 4`、第二个 `uint32_t` 的哨兵仍为 `0x5A5A5A5A`
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18；日志 `.local/l2-round8-host.log`、
+  `.local/l2-round8-switch.log`）：
+  - 版本切换：先以 `8e81d8478` 源码构建旧版本（`game_settings.cpp.o` 时间
+    `2026-11-19 10:53:42`）；再换入一份源码时间戳为 `2025-01-01`、带唯一字符串的测试归档
+    （只用它模拟归档切换；`d85bad892` 需要 clang 19，当前宿主不能构建）。用旧构建直接
+    `ninja` 新源码不会编译 `game_settings.cpp`（对象时间不变，二进制仍是旧字符串），复现
+    了 P1 的条件；重新跑 `make -o deps test` 后日志在 `[814/1515]` 重新编译
+    `game_settings.cpp.o`，二进制包含 `[archive probe 8e81-test]`，旧目标文件没有复用
+  - 宿主构建 1515/1515 目标链接通过；`check-sparse-header.py` 与
+    `check-multiplayer-headers.py` PASS
+  - `eden-iofile-check` PASS（标准输入打开与 `exec 0<&-` 两种跑法）：
+    `IOFile: mmap short reads, concurrent short pread, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS`；
+    反向把 `ReadSpan` 临时改回直接写调用方缓冲区，用例在第二个元素的哨兵断言处失败，
+    确认用例覆盖该问题
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check`、`eden-mods-check`、`eden-shader-cache-check`、
+    `eden-devices-check` 均 PASS
+  - `make -o deps test`（`deps` 会拉取与本轮无关的 PS5 原生工具链，宿主依赖已在缓存，
+    故跳过该前置）的 `check-heap-growth.py` 在 TSAN 子用例被 SIGKILL（`exit -9`）；改动前
+    同一环境（`.local/l2-mmap-round2-host.log`）同样如此，宿主机可用内存约 6 GB，
+    与本轮改动无关。其余检查已单独跑完，全部 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
