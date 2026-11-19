@@ -3,26 +3,18 @@
 `docs/REBUILD_STRATEGY.md` 的「建立基线」一步。L1–L3 每层都用同一台 PS5、同一组场景，与这里
 的数字对比；基线里已经有的问题，不算某一层引入的回归。
 
-## 代码与构建
+## 锚点
 
 | 项 | 值 |
 |---|---|
 | 基线代码 | `cc1370d`（`main`，2026-11-18） |
-| 最近一次云端 Release build | run [44226340796](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44226340796)，2026-11-18 02:52Z 起，04:43Z 完成，`success` |
-| 该次构建的代码 | `2c117d8`（分支 `fix/build-dependencies`），比 `main` 少 4 个提交 |
-| 产物 | `ProsperoEden` 42,169,798 B；`ProsperoEden-symbols` 79,327,446 B（Actions 保留 7 天） |
-| 真机验证 | 项目负责人报告 `main` 编译通过并在真机运行成功（2026-11-18） |
+| 基线状态 | 项目负责人确认：该提交已编译通过，并在真机运行成功（2026-11-19 确认） |
+| 对照产物 | 以 `main` 自己构建的 Release ZIP 为准 |
+| 记录口径 | 项目负责人决定不再补录 ZIP 哈希、固件版本、基线帧率等数字；回归判断以「同一台 PS5、同一存档、同一场景」的现场对比为准 |
 
-> 该 run 的产物**不是** `main` 的 ZIP：`main` 比它多了存储挂载相关改动（`57f8792`、
-> `cc1370d`）。作为对照用的基线 ZIP 必须是 `main` 自己构建的那一份。
-
-### 待补录
-
-- [ ] `main` 基线 ZIP 的文件名、SHA256、构建日期（谁构建、在哪构建）
-- [ ] 该 ZIP 在真机上运行成功的时间与方式（FTP 安装 / ShadowMountPlus）
-- [ ] PS5 固件版本、ShadowMountPlus 版本
-- [ ] 基线的帧率范围（同一 3D 存档连续游玩五分钟）
-- [ ] 基线已知问题清单：本来就有、不要算到某一层头上的现象
+参考：`2c117d8`（`main` 之前 4 个提交）的云端构建 run
+[44226340796](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44226340796) 为 `success`，
+产物 `ProsperoEden` 42,169,798 B。它只作旁证，**不代替** `main` 的基线 ZIP。
 
 ## 真机验收项（每层同一组）
 
