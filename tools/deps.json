@@ -109,7 +109,7 @@
       "about": "Mihawk's PS5_Vulkan: the RADV build and link recipes",
       "kind": "git",
       "url": "https://github.com/mihawk-99/PS5_Vulkan.git",
-      "commit": "5b5e4fc2d80fdb67a4f61ba9e6a8a424026bb8a5",
+      "commit": "7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc",
       "path": "../mihawk-vulkan-review"
     },
     {
@@ -117,7 +117,7 @@
       "about": "Mihawk's PS5 Mesa (RADV) source",
       "kind": "git",
       "url": "https://github.com/mihawk-99/PS5_Mesa.git",
-      "commit": "7b59ef27c1b09b9671bc4153c41940c3155c3af2",
+      "commit": "75238ae4db3249803df3deeba47340f6de27962e",
       "path": "../mihawk-mesa-review"
     },
     {
