@@ -63,13 +63,13 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `67bada77f8a43a90da2e94e89b8e7da73c256989` (GitHub mirror archive), with
+- **Eden** at commit `8e81d847811111e07d9f1c0f4425cd452c64af18` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
-  (`tools/eden-patches/*.diff`, in name order, each applied once): faster reads of game files,
-  per-game cache storage, bounds-checked shader local memory, and CPU reads of GPU-cached
-  pages without reactive flushing.
+  (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,
+  bounds-checked shader local memory, and CPU reads of GPU-cached pages without reactive
+  flushing. Game-file reads follow upstream's mmap() path.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
