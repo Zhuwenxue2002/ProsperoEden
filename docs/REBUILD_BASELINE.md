@@ -39,3 +39,15 @@
 - 与基线差异：帧率、画面、启动时间
 - 结论：通过 / 回退到 <tag>
 ```
+
+### L1 驱动栈 — `8f07e7e`
+
+- 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
+- 依赖变化：PS5_Mesa `7b59ef27` → `75238ae4`；PS5_Vulkan `5b5e4fc2` → `7f492b4c`；
+  PS5_PayloadSDK 保持 `b83202be`（PS5_Vulkan 的配方按名字钉住这一版）
+- 驱动：日志确认 `built RADV (release) at 75238ae4db32`，即包里的驱动就是本仓库钉的 Mesa
+- 产物：`ProsperoEden-v1.005.000.zip`，sha256 `37a418a64e0d81af513a11efbae067442026de491034ad0b63a12b76ec6f06af`
+  （Actions artifact `ProsperoEden`，42,165,169 B）
+- 真机：**待测**（按上面 8 项）
+- 与基线差异：待测
+- 结论：云端通过，等待真机
