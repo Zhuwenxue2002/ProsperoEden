@@ -40,6 +40,32 @@
 - 结论：通过 / 回退到 <tag>
 ```
 
+#### PR #3 复审修复（2026-11-19）
+
+- `9363426` P1/P2：Linux 宿主构建在解包后调用与 `make prepare` 相同的
+  `tools/apply-eden-patches.sh`；`IOFile::ReadObject` 的 mmap 分支在复制前检查
+  `mmap_offset + sizeof(T) <= mmap_size`，短文件返回失败。新增 `eden-iofile-check`
+- `51a10de` P3：`draw_lock_wait` 的结束点移到取得 `buffer_cache.mutex` 与
+  `texture_cache.mutex` 之后、`CollectAttributeHandleRuns` 之前；`check-performance.py`
+  增加生成源码的顺序检查
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - 干净缓存直接跑 `tools/build-headless-host.sh`：日志依次应用补丁 01–04；
+    `eden-iofile-check` PASS：`profiles.dat` 只有 0x100 字节而记录为 0x650 时
+    `ReadObject` 返回失败（进入 `profile_manager.cpp` 的 “smaller than expected” 恢复分支）；
+    `ReadAt` 在偏移 0xF8 读 16 字节只返回 8，在文件末尾返回 0
+  - 先由 `tools/apply-eden-patches.sh` 应用补丁（即 `make prepare` 的路径）再跑同一宿主
+    构建：补丁步骤无重复应用，`eden-iofile-check` 同样 PASS
+  - 最终 release 构建：[run 44511653151](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44511653151)，
+    `success`，产物 sha256 `7cb5e7dbcd5ee30e680d2a671235e1379329c65d94f08d7165c4657795736e34`
+    （42,645,557 B）；`check-performance.py` 在 native 构建中报告
+    `draw lock wait ends at the locks` PASS
+  - P3 开发包真机采样：**待 CI 恢复后补测**。临时 dev 构建（run 44521558712）在
+    `Install the build tools` 阶段遇到 GitHub-hosted runner 的 Ubuntu 镜像连续 `503 Service
+    Unavailable`，dev 包未能产出；生成源码的锁/标记/句柄收集顺序已由 release 构建的
+    `check-performance.py` 验证通过。P3 只是性能计时位置，不改变渲染路径
+- 最终 release 包已重新安装到 `/data/homebrew/PPSA99008` 并冷启动到 launcher：
+  `build 01.005.000 (Nov 19 2026 11:16:24)`，pid 136，未再出现黑屏或 FMEM 耗尽
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
