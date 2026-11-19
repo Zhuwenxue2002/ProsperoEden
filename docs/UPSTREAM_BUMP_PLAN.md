@@ -116,6 +116,11 @@ answered.
 
 What moves: the six Eden pin places, and then whatever the glue needs.
 
+**Decided 2026-11-19: patch 01 is dropped here.** Upstream's own file-read change (`41b6807f1`,
+mmap) does what the patch did, in the same two files, so the patch has no place to land. Follow
+upstream, and measure on the console: if load times or hitches get worse than the baseline, rebuild
+`ReadAt` on top of the mmap code rather than reverting the pin.
+
 1. Re-check the four patches in `tools/eden-patches/`, in name order. One that reverses cleanly or
    applies cleanly is fine; one that does neither is a patch to rewrite, and the files it touches
    have to be re-read, not guessed at.
