@@ -193,6 +193,14 @@ describes another:
 Plus prose that names the commit and should not go stale: `docs/BUILDING.md`,
 `docs/MULTIPLAYER_IMPLEMENTATION.md`.
 
+**Take the digest from the URL the manifest pins, byte for byte.** The same commit served as
+`https://github.com/…/archive/<sha>.tar.gz` and as
+`https://codeload.github.com/…/tar.gz/<sha>` is two different files — for `d85bad892`, 12,171,085
+bytes and `7491f0d7…` against 12,163,439 bytes and `33187f12…`. Both unpack to the same tree, so
+the mistake only shows up as `deps: sha256 … does not match the pinned …` in the first build.
+`tools/deps.py fetch eden` with `PROSPEROEDEN_DEPS_CACHE` pointed at a writable directory checks
+the digest in a minute, without spending a build.
+
 For the driver inputs (Mesa, PS5_Vulkan, PS5_PayloadSDK) the pin is the `commit` field in
 `tools/deps.json` plus the sibling checkout at `../mihawk-*-review`, which you move by hand; for
 the boilerplate it is the `commit` field and `../ps5-native-app-boilerplate`.
