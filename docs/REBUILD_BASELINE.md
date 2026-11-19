@@ -120,6 +120,22 @@
     `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
     `eden-update-files-check` 均 PASS
 
+#### PR #3 第五轮复审修复（2026-11-19）
+
+- `1acf8d7` Linux 宿主 mmap P1（PS5 路径不变，未重跑真机用例）
+  - `IOFile::ReadAt` 的 POSIX 映射分支改用 `pread(mmap_fd)`，按实际读到的字节数返回；
+    不再按建立映射时的 `mmap_size` 做 `memcpy`，`RealVfsFilesystem::CreateFile` 原地截断后
+    旧读句柄读取返回 0，不会访问失去文件支持的映射页触发 SIGBUS
+  - 回归用例覆盖直接 `IOFile` 和 `RealVfsFilesystem::CreateFile` 两条路径：旧读句柄保持存活、
+    同路径文件被重建为空后读取返回 0，进程正常继续
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - `eden-iofile-check` PASS：
+    `IOFile: mmap short reads, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS`
+  - 标准输入打开和已关闭（`exec 0<&-`）两种跑法均 PASS
+  - 宿主测试目标全部构建通过；同批定向回归：`eden-profiles-check`、`eden-settings-check`、
+    `eden-save-sync-check`、`eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、
+    `eden-update-check`、`eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
