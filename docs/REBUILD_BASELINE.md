@@ -208,6 +208,42 @@
     同一环境（`.local/l2-mmap-round2-host.log`）同样如此，宿主机可用内存约 6 GB，
     与本轮改动无关。其余检查已单独跑完，全部 PASS
 
+#### PR #3 第九轮复审修复（2026-11-19）
+
+- `d240303` P1 原生构建目录按 Eden 归档隔离
+  - `tools/build-headless-native.sh` 从 `$scratch/source/.unpacked-from` 读取当前归档，在
+    `$scratch/native-local/.eden-archive` 记录；记录不一致时删除整个 `native-local` 后再
+    配置。这样 `make test` 先解包新源码、随后 `make package` 走原生构建时，也不会把
+    L1 的目标文件链接进 L2 包
+- `d240303` P2 `ReadSpan` 限制临时内存
+  - 单字节元素直接读入调用方数组，不再申请与请求等大的临时缓冲区；多字节元素用 4 KiB
+    栈缓冲分块读取，每块只复制 `bytes_read / sizeof(T)` 个完整元素
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - 原生缓存定向验证：在 `$scratch/native-local` 放入 L1 归档标识和 `OLD-OBJECT`，把
+    source `.unpacked-from` 切到 `8e81d8478`，运行 `tools/build-headless-native.sh` 的
+    原生入口（用 stub `cmake`/`ninja` 只验证缓存目录的选择，不伪造 PS5 产物）；旧对象被
+    删除、`cmake` 重新 configure、`.eden-archive` 写成 `8e81d8478.tar.gz`（日志
+    `.local/l2-round9-native-cache.log`）
+  - 实际打包：云端 [run 44557450206](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44557450206)，
+    `success`，head `d240303`；`ProsperoEden-v1.005.000.zip` 42,645,742 B，sha256
+    `826abd4b7492d1ccd26c9f416f9bf6767dda68300f6aa20b586c26e4a8f293e6`，
+    `Check the ZIP and its checksum` 步骤通过。该次云端构建恢复的是 ccache/RADV 缓存，
+    不是本地 L1 `native-local` 缓存；旧 native 缓存路径由上一条定向验证覆盖
+  - `eden-iofile-check` PASS（标准输入打开和 `exec 0<&-` 两种跑法）：
+    `IOFile: mmap short reads, concurrent short pread, bounded spans, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS`；
+    新增 1 MiB `char` 读取断言 `allocated_bytes` 不增加，1 MiB `uint32_t` 分块读取也不
+    产生临时分配；短读用例仍返回 1、`Tell() == 4`、第二个 `uint32_t` 的哨兵保持
+    `0x5A5A5A5A`
+  - 反向验证：把 `ReadSpan` 临时改回旧的等大临时分配后，1 MiB `char` 用例在
+    `allocated_bytes == before` 断言处失败，确认用例覆盖 P2
+  - 同批宿主定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check`、`eden-mods-check`、`eden-shader-cache-check` 均 PASS；
+    `check-sparse-header.py` 与 `check-multiplayer-headers.py` PASS
+  - 真机说明：本轮新包**未安装到 PS5**，只做了云端打包和宿主验证；`ReadSpan` 的 mmap 分支
+    只在宿主使用（`PS5_NATIVE` 下 mmap 关闭），原生构建改动只影响构建目录选择。现有 L2
+    真机记录仍对应 `c1ef7f8`，不能当作 `d240303` 新包的真机结果
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
