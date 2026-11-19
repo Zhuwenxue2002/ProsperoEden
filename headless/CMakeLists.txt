@@ -3079,7 +3079,7 @@ else()
     # A short profiles.dat must fail IOFile::ReadObject instead of reading past the mapping.
     add_executable(eden-iofile-check "${EDEN_PORT_DIR}/iofile_check.cpp")
     target_include_directories(eden-iofile-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-iofile-check PRIVATE common)
+    target_link_libraries(eden-iofile-check PRIVATE core)
     target_compile_options(eden-iofile-check PRIVATE -UNDEBUG)
     # The player profiles (profiles.h): Eden's profile file and the choice in the settings file.
     add_executable(eden-profiles-check "${EDEN_PORT_DIR}/profiles_check.cpp")

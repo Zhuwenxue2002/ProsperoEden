@@ -173,7 +173,7 @@
  #include "common/fs/file.h"
  #include "common/fs/fs.h"
  #include "common/fs/path_util.h"
-@@ -331,12 +333,60 @@
+@@ -331,12 +333,65 @@
      return True(perms & OpenMode::Read);
  }
  
@@ -197,6 +197,11 @@
 +            return 0;
 +        }
 +        return reference->file->ReadSpan(std::span{data, length});
++    }
++    if (reference->file->IsMappedFile()) {
++        // The mapping already has the file's pages; a block cache would allocate 1 MiB even for a
++        // read of a few hundred bytes.
++        return reference->file->ReadAt(data, length, static_cast<s64>(offset));
 +    }
 +    if (length >= ReadBlockSize) {
 +        return reference->file->ReadAt(data, length, static_cast<s64>(offset));

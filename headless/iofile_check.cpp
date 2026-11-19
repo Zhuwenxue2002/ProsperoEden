@@ -1,19 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host check of the file-read path: a short profiles.dat must fail ReadObject instead of reading
 // past the mapping, ReadSpan must return only the complete elements that are actually there,
-// sequential reads must advance the mmap cursor, and a mapping must still be made when open()
-// returns descriptor 0.
+// sequential reads must advance the mmap cursor, a mapping must still be made when open() returns
+// descriptor 0, and RealVfsFile must not allocate its block cache for a mapped file.
 #include <array>
+#include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <fcntl.h>
+#include <new>
 #include <unistd.h>
 
 #include "common/fs/file.h"
+#include "core/file_sys/vfs/vfs_real.h"
+
+// Count the bytes requested through C++ allocation while the mapped read runs. The block cache
+// would ask for 1 MiB even when the caller reads a few bytes.
+static std::atomic<std::size_t> allocated_bytes{};
+
+void* operator new(std::size_t size) {
+    if (auto* p = std::malloc(size ? size : 1)) {
+        allocated_bytes.fetch_add(size, std::memory_order_relaxed);
+        return p;
+    }
+    throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+void operator delete[](void* p) noexcept {
+    ::operator delete(p);
+}
+void operator delete[](void* p, std::size_t) noexcept {
+    ::operator delete(p);
+}
 
 int main() {
     using Common::FS::FileAccessMode;
@@ -141,11 +173,29 @@ int main() {
         assert(input.Tell() == 0xFE);
     }
 
+    // A mapped file is read straight into the caller's buffer. The block cache would allocate
+    // 1 MiB for this 16-byte read; the mapped path must not allocate anything.
+    {
+        FileSys::RealVfsFilesystem vfs;
+        auto mapped = vfs.OpenFile(file.string(), FileSys::OpenMode::Read);
+        assert(mapped);
+        assert(mapped->GetSize() == bytes.size());
+
+        std::array<unsigned char, 16> head{};
+        const auto allocated_before = allocated_bytes.load(std::memory_order_relaxed);
+        assert(mapped->Read(head.data(), head.size(), 0) == head.size());
+        assert(allocated_bytes.load(std::memory_order_relaxed) == allocated_before);
+        assert(std::memcmp(head.data(), bytes.data(), head.size()) == 0);
+    }
+
     // With standard input closed, open() hands out descriptor 0. That is a valid mapping
     // descriptor: the file must still report open, have its real size, and read its contents.
     {
+        errno = 0;
         const int closed = ::close(STDIN_FILENO);
-        assert(closed == 0);
+        // A runner may already have closed fd 0; EBADF is the same precondition, anything else is
+        // a real failure.
+        assert(closed == 0 || (closed == -1 && errno == EBADF));
         {
             IOFile input(file, FileAccessMode::Read, FileType::BinaryFile);
             assert(input.IsOpen());
@@ -160,6 +210,6 @@ int main() {
     }
 
     std::filesystem::remove_all(folder);
-    std::puts("IOFile: mmap short reads, sequential offsets and descriptor 0 PASS");
+    std::puts("IOFile: mmap short reads, sequential offsets, mapped VFS reads and descriptor 0 PASS");
     return 0;
 }
