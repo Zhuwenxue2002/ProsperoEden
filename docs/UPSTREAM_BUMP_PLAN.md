@@ -85,6 +85,14 @@ Mesa, its build recipe and the SDK are one layer because they are built into eac
 compiles Mesa, PS5_Vulkan says how, and Eden links the result. Moving one without the others
 leaves a driver nobody built from matching sources.
 
+**They also pin each other by name, and the recipe wins.** `PS5_Vulkan`'s `tools/build-radv.sh`
+names the Mesa revision it was tested against (`1ba9874f` at `7f492b4c`), and its
+`tools/setup-native-dependencies.sh` names the SDK revision (`b83202be`) — both literally, not from
+a manifest. Moving the checkouts without those names silently packages the recipe's Mesa, not the
+one `tools/deps.json` pins. So `tools/build-radv-dependencies.sh` exports `PS5_MESA_REVISION` from
+the pin, and the SDK stays at the recipe's revision until a PS5_Vulkan commit names a newer one.
+What actually shipped is in the build log: `built RADV (release) at <revision>`.
+
 1. Move the three pins in `tools/deps.json` (`ps5-mesa`, `ps5-vulkan-tools`,
    `ps5-payload-sdk-fork`). `deps.py` **never moves an existing checkout** — it only reports a
    mismatch — so move the sibling trees by hand:
@@ -97,10 +105,10 @@ leaves a driver nobody built from matching sources.
    `tools/patch-radv-gs-compute.py`, `tools/patch-radv-transfer-split.py`,
    `tools/patch-radv-disk-cache.py`, plus `tools/radv-host-memory.inc`,
    `tools/radv-videoout-lifecycle.inc` and `tools/radv-link-eden.sh`.
-3. The SDK fork now merges upstream v0.45 while the boilerplate pins v0.42. If the build complains
-   about the SDK, that is the seam: the boilerplate's `tools/setup-native-dependencies.sh` is what
-   installs it, and it is pinned separately (`boilerplate`, `dd44bbdc`). Moving the boilerplate is
-   allowed in this layer only if the SDK will not work otherwise — note it in the commit.
+3. The SDK fork's newest commits (upstream v0.45, 11-17) are newer than the revision the Vulkan
+   recipe names, so they are not part of this layer: moving them means editing that recipe, which
+   is its own experiment. The boilerplate pins the SDK separately (`boilerplate`, `dd44bbdc`);
+   moving it is allowed only if the build cannot work otherwise — note it in the commit.
 4. `make prepare` rebuilds RADV from the new revision; the isolated driver and its cache go with
    it.
 
