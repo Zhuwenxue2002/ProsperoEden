@@ -66,6 +66,25 @@
 - 最终 release 包已重新安装到 `/data/homebrew/PPSA99008` 并冷启动到 launcher：
   `build 01.005.000 (Nov 19 2026 11:16:24)`，pid 136，未再出现黑屏或 FMEM 耗尽
 
+#### PR #3 第二轮复审修复（2026-11-19）
+
+- `794e331` Linux 宿主 mmap 读取边界（PS5 路径不变：`PS5_NATIVE` 下不建立 mmap，未重跑真机用例）
+  - P1 `IOFile::ReadSpan` 的 mmap 分支按 `mmap_size - mmap_offset` 计算能读出的完整元素数，
+    只复制这些元素并返回实际数量；游标已在末尾或越界时返回 0，不再把短读报成成功
+  - P2 `ReadObject`/`ReadSpan` 成功后按实际读取字节数推进 `mmap_offset`，第二条记录不会重复
+    读到第一条；`Tell()` 与顺序读取的位置一致
+  - P3 `PlatformMapReadOnly` 的映射条件由 `fd > 0` 改为 `fd >= 0`，宿主关闭标准输入后
+    `open()` 返回 0 时仍能映射非空文件，大小和读取结果正常
+  - P4 `headless/iofile_check.cpp` 的两个读取用例先断言 `IsMappedFile()`；新增用例覆盖两条
+    不同记录的 `ReadObject`/`ReadSpan` 顺序与 `Tell()`、截短 `ReadSpan`（0xF8 只剩 8 字节
+    读 2 个 `uint32_t`；0xFA 只剩 6 字节读 1 个），以及 fd 0 映射
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - `tools/build-headless-host.sh` 构建阶段完成，40/40 链接通过
+  - `eden-iofile-check` PASS：`IOFile: mmap short reads, sequential offsets and descriptor 0 PASS`
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
