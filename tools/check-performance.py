@@ -45,4 +45,12 @@ main = (root / 'headless/main.cpp').read_text()
 assert 'Performance::Reset()' not in main
 assert 'Performance::Report()' not in main
 assert 'Settings::values.renderer_debug = false;' in main
-print('ARM32/ARM64 JIT budgets and development-only CPU sampling PASS')
+
+vulkan = (generated / 'vulkan_rasterizer.cpp').read_text()
+prepare = vulkan.split('void RasterizerVulkan::PrepareDraw', 1)[1].split(
+    'void RasterizerVulkan::CollectAttributeHandleRuns', 1)[0]
+lock = prepare.index('std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};')
+mark = prepare.index('draw_lock_wait', lock)
+collect = prepare.index('CollectAttributeHandleRuns', lock)
+assert lock < mark < collect, 'draw_lock_wait must end at the cache locks, before handle collection'
+print('ARM32/ARM64 JIT budgets and development-only CPU sampling PASS; draw lock wait ends at the locks')

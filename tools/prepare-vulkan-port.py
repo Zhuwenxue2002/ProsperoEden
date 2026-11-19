@@ -173,9 +173,6 @@ void RasterizerVulkan::DispatchCompute() {"""),
             pipeline->SetAttributeHandle(attribute_handle_runs.front().handle);
         }
     }
-    // Waiting for both cache mutexes. SetEngine between them and here is two pointer assignments,
-    // and the hold itself carries on through what follows: the phases below measure it.
-    ::Eden::Performance::Mark(::Eden::Performance::draw_lock_wait, phase);
     if (!pipeline->Configure(is_indexed))
         return;
     ::Eden::Performance::Mark(::Eden::Performance::draw_config, phase);
@@ -300,6 +297,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {'''),
      '''    ::Eden::Performance::YieldToGuests();  // a guest thread asleep on a cache lock goes first
     ::Eden::AstcPolicy::Draw();
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+    // The wait for both cache locks ends here; the handle collection below is draw work.
+    ::Eden::Performance::Mark(::Eden::Performance::draw_lock_wait, phase);
     prepared_pipeline = pipeline;
     SCOPE_EXIT {
         prepared_pipeline = nullptr;
