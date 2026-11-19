@@ -101,6 +101,25 @@
     `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
     `eden-update-files-check` 均 PASS
 
+#### PR #3 第四轮复审修复（2026-11-19）
+
+- `d5a2ca1` Linux 宿主 mmap 路径的三处 P2（PS5 路径不变，未重跑真机用例）
+  - 同一 `IOFile` 重新 `Open` 时重置 `mmap_offset`；测试先读 A，再打开更短的 B，确认
+    `Tell() == 0` 且第一次读取拿到 B 的首字节
+  - 移动构造和移动赋值转移映射描述符、地址、长度与游标；移动赋值先关闭目标原有映射。
+    测试覆盖读一部分后移动并销毁源对象再继续读，以及目标原本已有映射时的旧描述符释放
+  - `WriteSpan`/`WriteObject` 在只读映射上分别返回 0/false，不再向 `PROT_READ` 映射
+    `memcpy`；测试确认写入后文件内容保持原样
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - 所有新增用例先断言 `IsMappedFile()`；`eden-iofile-check` PASS：
+    `IOFile: mmap short reads, sequential offsets, reopen/move/write guards, mapped VFS reads and descriptor 0 PASS`
+  - 标准输入打开和已关闭（`exec 0<&-`）两种跑法均 PASS
+  - 反向验证：临时移除 `IOFile::Open` 的 `mmap_offset = 0` 后，重开文件用例在
+    `Tell() == 0` 断言处失败，确认用例覆盖游标重置
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
