@@ -154,6 +154,23 @@
     `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
     `eden-update-files-check` 均 PASS
 
+#### PR #3 第七轮复审修复（2026-11-19）
+
+- `a138571` Linux 宿主文件读取路径的三处 P2（PS5 路径不变，未重跑真机用例）
+  - `ReadSpan` 先从 `GetSize()` 的当前长度算出完整元素数，再按这个长度 `ReadAt`；
+    文件末尾只剩 6 字节时只写入 1 个 `uint32_t`，第二个元素保持哨兵值，游标只推进 4 字节
+  - `Seek(..., End)` 使用 `GetSize()` 的当前长度；文件从 256 字节截短到 8 字节后
+    `Seek(-1, End)` 得到 7，随后可读到最后一个字节
+  - Linux 宿主上无法建立 mmap 的回退文件直接走 `ReadAt`，不再使用块缓存；空文件被另一
+    句柄写入并关闭后，旧 `VirtualFile` 能从偏移 0 读到新字节
+- 验证（Linux 宿主，容器 Ubuntu 24.04 / clang-18）：
+  - `eden-iofile-check` PASS：
+    `IOFile: mmap short reads, sequential offsets, reopen/move/write/rebuild guards, mapped VFS reads and descriptor 0 PASS`
+  - 标准输入打开和已关闭（`exec 0<&-`）两种跑法均 PASS
+  - 同批定向回归：`eden-profiles-check`、`eden-settings-check`、`eden-save-sync-check`、
+    `eden-romfs-check`、`eden-ryujinx-check`、`eden-patch-library-check`、`eden-update-check`、
+    `eden-update-files-check` 均 PASS
+
 ### L1 驱动栈 — `8f07e7e`
 
 - 云端构建：[run 44444093844](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44444093844)，`success`
