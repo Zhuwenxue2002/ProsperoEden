@@ -113,9 +113,15 @@ int main() {
 
     const std::filesystem::path truncated_file = std::filesystem::path(folder) / "truncated.dat";
     const std::filesystem::path rebuilt_file = std::filesystem::path(folder) / "rebuilt.dat";
-    for (const auto& path : {truncated_file, rebuilt_file}) {
+    const std::filesystem::path seek_file = std::filesystem::path(folder) / "seek.dat";
+    for (const auto& path : {truncated_file, rebuilt_file, seek_file}) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         assert(out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    }
+    const std::filesystem::path growth_file = std::filesystem::path(folder) / "growth.dat";
+    {
+        std::ofstream out(growth_file, std::ios::binary | std::ios::trunc);
+        assert(out.is_open());
     }
 
     {
@@ -186,6 +192,10 @@ int main() {
         assert(input.Seek(0xFA));
         tail.fill(0xA5A5A5A5U);
         assert(input.ReadSpan<std::uint32_t>(tail) == 1);
+        std::uint32_t expected_tail{};
+        std::memcpy(&expected_tail, bytes.data() + 0xFA, sizeof(expected_tail));
+        assert(tail[0] == expected_tail);
+        assert(tail[1] == 0xA5A5A5A5U);
         assert(input.Tell() == 0xFE);
     }
 
@@ -341,6 +351,49 @@ int main() {
 
         std::array<unsigned char, 0x10> after{};
         assert(old->Read(after.data(), after.size(), 0) == 0);
+    }
+
+    // Seek from End must use the file's current length, not the length at mapping time.
+    {
+        IOFile old(seek_file, FileAccessMode::Read, FileType::BinaryFile);
+        assert(old.IsMappedFile());
+        {
+            IOFile rebuilt(seek_file, FileAccessMode::Write, FileType::BinaryFile);
+            assert(rebuilt.IsOpen());
+            assert(rebuilt.WriteSpan<unsigned char>(short_bytes) == short_bytes.size());
+        }
+
+        assert(old.GetSize() == short_bytes.size());
+        assert(old.Seek(-1, Common::FS::SeekOrigin::End));
+        assert(old.Tell() == static_cast<s64>(short_bytes.size()) - 1);
+
+        unsigned char last{};
+        assert(old.ReadObject(last));
+        assert(last == short_bytes.back());
+    }
+
+    // A file that was empty when the old handle opened it can grow. The Linux host fallback must
+    // read the descriptor rather than serve the empty block cached by the first read.
+    {
+        FileSys::RealVfsFilesystem vfs;
+        auto old = vfs.OpenFile(growth_file.string(), FileSys::OpenMode::Read);
+        assert(old);
+        assert(old->GetSize() == 0);
+        unsigned char first{};
+        assert(old->Read(&first, 1, 0) == 0);
+
+        {
+            IOFile writer(growth_file, FileAccessMode::Write, FileType::BinaryFile);
+            assert(writer.IsOpen());
+            const std::array<unsigned char, 1> written{0x7E};
+            assert(writer.WriteSpan<unsigned char>(written) == 1);
+            writer.Close();
+        }
+
+        assert(old->GetSize() == 1);
+        unsigned char after{};
+        assert(old->Read(&after, 1, 0) == 1);
+        assert(after == 0x7E);
     }
 
     // A mapped file is read straight into the caller's buffer. The block cache would allocate

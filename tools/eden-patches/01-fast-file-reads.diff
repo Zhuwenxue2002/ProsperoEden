@@ -8,20 +8,35 @@
  #include <cstdio>
  #include <cstring>
  #include <filesystem>
-@@ -269,8 +270,10 @@
+@@ -269,8 +270,25 @@
          requires std::is_trivially_copyable_v<T>
      [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
          if (IsMappedFile()) {
 -            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * data.size());
 -            return data.size();
-+            const auto bytes_read = ReadAt(data.data(), sizeof(T) * data.size(), mmap_offset);
-+            const auto count = bytes_read / sizeof(T);
-+            mmap_offset += static_cast<s64>(count * sizeof(T));
-+            return count;
++            const s64 offset = mmap_offset;
++            if (offset < 0) {
++                return 0;
++            }
++            const u64 size = GetSize();
++            if (static_cast<u64>(offset) >= size) {
++                return 0;
++            }
++            const u64 remaining = size - static_cast<u64>(offset);
++            const auto count =
++                static_cast<size_t>(std::min<u64>(data.size(), remaining / sizeof(T)));
++            if (count == 0) {
++                return 0;
++            }
++            // Read whole elements only: a short read must not overwrite the partial element.
++            const auto bytes_read = ReadAt(data.data(), count * sizeof(T), offset);
++            const auto elements_read = bytes_read / sizeof(T);
++            mmap_offset += static_cast<s64>(elements_read * sizeof(T));
++            return elements_read;
          }
          return IsOpen() ? std::fread(data.data(), sizeof(T), data.size(), file) : 0;
      }
-@@ -294,13 +297,21 @@
+@@ -294,13 +312,21 @@
      [[nodiscard]] size_t WriteSpan(std::span<const T> data) const {
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          if (IsMappedFile()) {
@@ -45,7 +60,7 @@
      * Reads a T object from a file sequentially.
      * This function reads from the current position of the file pointer and
      * advances it by the sizeof(T) bytes successfully read.
-@@ -321,12 +332,11 @@
+@@ -321,12 +347,11 @@
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
          if (IsMappedFile()) {
@@ -63,7 +78,7 @@
          }
          return IsOpen() ? std::fread(&object, sizeof(T), 1, file) == 1 : false;
      }
-@@ -351,12 +361,8 @@
+@@ -351,12 +376,8 @@
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
          if (IsMappedFile()) {
@@ -250,6 +265,15 @@
  bool IOFile::Seek(s64 offset, SeekOrigin origin) const {
      if (IsMappedFile()) {
          // fuck you to whoever made this method const
+@@ -548,7 +640,7 @@
+             mmap_offset += s64(offset);
+             break;
+         case SeekOrigin::End:
+-            mmap_offset = s64(mmap_size) + s64(offset);
++            mmap_offset = static_cast<s64>(GetSize()) + s64(offset);
+             break;
+         }
+         return true;
 --- a/src/core/file_sys/vfs/vfs_real.h
 +++ b/src/core/file_sys/vfs/vfs_real.h
 @@ -10,6 +10,7 @@
@@ -290,7 +314,7 @@
  #include "common/fs/file.h"
  #include "common/fs/fs.h"
  #include "common/fs/path_util.h"
-@@ -331,12 +333,65 @@
+@@ -331,12 +333,72 @@
      return True(perms & OpenMode::Read);
  }
  
@@ -315,6 +339,13 @@
 +        }
 +        return reference->file->ReadSpan(std::span{data, length});
 +    }
++#if defined(__linux__)
++    // An empty file cannot be mapped and falls back to stdio. A block cached while it was empty
++    // would hide data written later by another handle, so the Linux host reads directly.
++    if (!reference->file->IsMappedFile()) {
++        return reference->file->ReadAt(data, length, static_cast<s64>(offset));
++    }
++#endif
 +    if (reference->file->IsMappedFile()) {
 +        // The mapping already has the file's pages; a block cache would allocate 1 MiB even for a
 +        // read of a few hundred bytes.
