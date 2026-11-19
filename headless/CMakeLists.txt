@@ -35,22 +35,6 @@ function(write_derived path content)
     file(WRITE "${path}.in" "${content}")
     configure_file("${path}.in" "${path}" COPYONLY)
 endfunction()
-# Eden's helper that hands a small vector on (FixSmallVectorADL, texture_cache/util.h) has two
-# forms: the vector itself, or - for a GCC 12 bug with an old Boost - a copy of it on the heap.
-# Boost's version chooses, and the header reads it without including <boost/version.hpp>: where
-# nothing else has, the version reads as 0 and the copy is made. That was every draw that follows
-# a guest write of GPU memory, every texture upload and every buffer copy: 2,300 of the GPU
-# thread's 3,400 allocations a frame in a large open-world game. With the include, the vector
-# itself (the bundled Boost is recent).
-file(READ "${PROJECT_SOURCE_DIR}/src/video_core/texture_cache/util.h" texture_util_header)
-string(REPLACE "#include <boost/container/small_vector.hpp>"
-    "#include <boost/container/small_vector.hpp>\n#include <boost/version.hpp>"
-    texture_util_derived "${texture_util_header}")
-if(texture_util_derived STREQUAL texture_util_header OR NOT texture_util_header MATCHES "FixSmallVectorADL")
-    message(FATAL_ERROR "Pinned texture cache util.h layout changed")
-endif()
-write_derived("${PORT_BUILD_DIR}/small-vector/video_core/texture_cache/util.h" "${texture_util_derived}")
-target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/small-vector")
 # Each Vulkan pipeline locks its own std::mutex and signals its own std::condition_variable once,
 # when its build ends, and keeps both while it is cached. On the PS5 those are thread library
 # objects, of which a process has only so many: a game with thousands of pipelines used them up
@@ -726,7 +710,7 @@ endif()
     set(jit_interface "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/a64_interface.cpp")
     file(READ "${jit_interface}" jit_source)
     if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(compile_begin "        const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };")
+        set(compile_begin "        // LocationDescriptor ctor() does important ops (like tflags) do not skip")
         set(compile_end "        return emitter.Emit(ir_block).entrypoint;")
         string(FIND "${jit_source}" "${compile_begin}" begin)
         string(FIND "${jit_source}" "${compile_end}" end)
@@ -763,12 +747,12 @@ endif()
         endif()
         string(REPLACE "${compile_site}" "${compile_site}        struct EdenCompileTimer {\n            unsigned core;\n            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();\n            ~EdenCompileTimer() {\n                if (eden_jit_compile)\n                    eden_jit_compile(core, static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));\n            }\n        } eden_compile_timer{unsigned(conf.processor_id)};\n" jit_source "${jit_source}")
         # Development: the compile phases of every block (eden_jit_phases).
-        set(phase_old "            A64::Translate(ir_block, arch_descriptor, get_code, {conf.define_unpredictable_behaviour, conf.wall_clock_cntpct});\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;")
+        set(phase_old "            A64::Translate(ir_block, arch_descriptor, conf);\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;")
         string(FIND "${jit_source}" "${phase_old}" phase_at)
         if(phase_at LESS 0)
             message(FATAL_ERROR "Pinned JIT compile batch changed.")
         endif()
-        string(REPLACE "${phase_old}" "            const auto eden_t0 = std::chrono::steady_clock::now();\n            A64::Translate(ir_block, arch_descriptor, get_code, {conf.define_unpredictable_behaviour, conf.wall_clock_cntpct});\n            const auto eden_t1 = std::chrono::steady_clock::now();\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto eden_t2 = std::chrono::steady_clock::now();\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;\n            if (eden_jit_phases) {\n                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };\n                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());\n            }" jit_source "${jit_source}")
+        string(REPLACE "${phase_old}" "            const auto eden_t0 = std::chrono::steady_clock::now();\n            A64::Translate(ir_block, arch_descriptor, conf);\n            const auto eden_t1 = std::chrono::steady_clock::now();\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto eden_t2 = std::chrono::steady_clock::now();\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;\n            if (eden_jit_phases) {\n                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };\n                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());\n            }" jit_source "${jit_source}")
         string(PREPEND jit_source "extern \"C\" void eden_jit_phases(unsigned core, unsigned long long translate, unsigned long long optimize, unsigned long long emit, unsigned long long location) __attribute__((weak));\n")
     endif()
     if(EDEN_SHARED_JIT)
