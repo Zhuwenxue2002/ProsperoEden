@@ -59,3 +59,32 @@
     不是 PE 崩溃；PE 日志停在 `SuspendEmulation` 之后属正常（`SIGKILL` 无法执行后续步骤）
 - 与基线差异：帧率与基线同档（60 fps），启动与退出未见退化
 - 结论：**云端 + 真机均通过**，L1 可接受
+
+### L2 核心中间版 — `c1ef7f8`
+
+- 云端构建：[run 44495175466](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44495175466)，`success`
+- 依赖变化：Eden `67bada77` → `8e81d8478`（72 个提交）；PS5_Mesa `75238ae4`、PS5_Vulkan `7f492b4c`、
+  PS5_PayloadSDK `b83202be` 保持 L1
+- 补丁：L2 首个构建按计划删掉 `01-fast-file-reads.diff`，跟上游 mmap；真机启动时 launcher 扫描游戏文件，
+  `MAP_PREFAULT_READ` 把整个游戏文件预读，FMEM 耗尽（klog `LOW FMEM` / `FMEM allocation timeout`），
+  黑屏死机。已恢复 PS5 版 01：`PS5_NATIVE` 下关闭 mmap，改用 `IOFile::ReadAt` + `RealVfsFile` 1 MiB
+  块缓存；宿主仍走 mmap。02/03/04 不变
+- 产物：`ProsperoEden-v1.005.000.zip`，sha256
+  `84117af7737c063c893b5e7a3a91f9291e3e0e9db436950e46f157d5b26d360c`（Actions artifact `ProsperoEden`，
+  42,645,197 B）
+- 真机：**通过**（2026-11-19，同一台 PS5）
+  - 构建确认：`boot-trace` 的 `build 01.005.000 (Nov 19 2026 09:29:17)`，pid 115/116，即本次 L2 包
+  - 1 启动/挂载/存档：通过。ShadowMountPlus 在运行，launcher 读取原有游戏目录、设置和存档；两局都从原存档启动
+  - 2 3D 五分钟：Mario Kart 8 约 7 分 43 秒，91 个 5 秒窗口，中位 **59.94** / 均值 59.78 / 最低 53.17 /
+    最高 60.0；单帧最差 370.9 ms（加载阶段）；`after_crash=0`、`EDEN_CRAM failures=0`，无崩溃报告
+  - 3 2D 方向：Super Mario Bros. Wonder 通过（约 8 分 32 秒，100 个窗口，中位 59.94 / 均值 59.69；
+    项目负责人现场确认方向正确）
+  - 4 VP9 过场：Wonder 过场完整播放到结尾（项目负责人现场确认）
+  - 5 详情页：封面、横幅、更新版本、DLC 数量正常（项目负责人现场确认）
+  - 6 Touchpad + L1：两局均完整走
+    `SuspendEmulation → CloseServices → ShutdownCores → gpu_core.reset → kernel.Shutdown → Game stopped; releasing renderer`，
+    launcher 随后重新打开（ready_ms 286–1053）
+  - 7 多人：进入本地无线房间，正常（项目负责人现场确认）
+  - 8 回归：L2 首版的 mmap 预读导致启动黑屏/死机，修复后复测通过；无新增回归
+- 与基线差异：帧率同档（中位 59.9）；启动 launcher ready 0.3–1.1 s，游戏加载约 0.3–1.3 s；未见异常
+- 结论：**云端 + 真机均通过**，L2 可接受并保留为回退点

@@ -41,6 +41,11 @@ Ten patches, in the order they should land. Each one is self-contained, and each
 can hit on the console. Suggested names follow the existing `NN-name.diff` scheme; the last free
 number is 05.
 
+**L2 note (2026-11-19):** the port's pin is now `8e81d8478`. Items 1, 3, 4, 5, 6 and 8 are
+already in that pin; items 2, 7, 9 and 10 are still to port. The verification digest at the top
+of this file (`67bada77`) is the survey baseline, not the current pin. Patch 01 is back as a
+PS5-specific file-read path (mmap disabled under `PS5_NATIVE`); see `UPSTREAM_BUMP_PLAN.md`.
+
 | # | File | Upstream | Date | Size | What it fixes |
 |---|---|---|---|---|---|
 | 1 | `05-vulkan-viewport-y-flip.diff` | `035f4611c` | 2026-10-30 | `vk_rasterizer.cpp` +6/−1 | Viewport Y flip when `scale_y` is negative — the picture comes out upside down or mirrored in games that set a negative Y scale. |

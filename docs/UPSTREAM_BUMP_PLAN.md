@@ -124,10 +124,12 @@ answered.
 
 What moves: the six Eden pin places, and then whatever the glue needs.
 
-**Decided 2026-11-19: patch 01 is dropped here.** Upstream's own file-read change (`41b6807f1`,
-mmap) does what the patch did, in the same two files, so the patch has no place to land. Follow
-upstream, and measure on the console: if load times or hitches get worse than the baseline, rebuild
-`ReadAt` on top of the mmap code rather than reverting the pin.
+**Decided 2026-11-19, then measured and revised the same day: patch 01 stays, in a PS5 form.**
+The first green L2 build dropped 01 and followed upstream's mmap (`41b6807f1`). On the console the
+launcher's game scan opened read-only game files with `MAP_PREFAULT_READ`, which prefaults whole
+files; FMEM ran out before the launcher drew (`LOW FMEM` / `FMEM allocation timeout`, hard freeze).
+The patch now disables mmap under `PS5_NATIVE` and keeps `IOFile::ReadAt` plus the 1 MiB
+`RealVfsFile` block cache; hosts still use upstream's mmap.
 
 1. Re-check the four patches in `tools/eden-patches/`, in name order. One that reverses cleanly or
    applies cleanly is fine; one that does neither is a patch to rewrite, and the files it touches
@@ -150,6 +152,14 @@ upstream, and measure on the console: if load times or hitches get worse than th
    NSZ/XCZ and Ounce loading, and a revert of the asynchronous shader building the port builds on.
    Each one is a decision — *keep ours, take theirs, or take theirs and delete ours* — and the
    decision is cheaper to make before the build is green than after.
+
+**Landed 2026-11-19 (build `c1ef7f8`).** Beyond the file-read reversal above, the bump moved three
+JIT text anchors (A64::Translate now takes the JIT's UserConfig; ConstantPool writes
+`pool[it->second]`; upstream removed `FixSmallVectorADL` with the GCC 12 workaround) and Vulkan's
+draw body (`PrepareDraw`, plus `WindowAdaptPass::overlay_panels` and a second
+`scheduler::Finish` in `vk_texture_cache`). All were followed in `headless/`. Cloud run
+[44495175466](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44495175466) and the
+console pass are green; see `REBUILD_BASELINE.md` for the measurements.
 
 Green means: cloud build green, console starts, the four smoke games behave no worse than before,
 saves and settings load from `/data/prosperoeden` (the ShadowMountPlus mounts still resolve), and
