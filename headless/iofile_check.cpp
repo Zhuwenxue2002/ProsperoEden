@@ -312,6 +312,16 @@ int main() {
 
         std::array<unsigned char, 0x10> after{};
         assert(old.ReadAt(after.data(), after.size(), 0) == 0);
+        assert(old.GetSize() == 0);
+
+        assert(old.Seek(0));
+        std::array<unsigned char, 8> span{};
+        assert(old.ReadSpan<unsigned char>(span) == 0);
+        assert(old.Tell() == 0);
+
+        std::array<unsigned char, 8> object{};
+        assert(!old.ReadObject(object));
+        assert(old.Tell() == 0);
     }
 
     // The same through RealVfsFilesystem::CreateFile, which truncates the existing file in place
@@ -327,6 +337,7 @@ int main() {
         auto rebuilt = vfs.CreateFile(rebuilt_file.string(), FileSys::OpenMode::Read);
         assert(rebuilt);
         assert(rebuilt->GetSize() == 0);
+        assert(old->GetSize() == 0);
 
         std::array<unsigned char, 0x10> after{};
         assert(old->Read(after.data(), after.size(), 0) == 0);

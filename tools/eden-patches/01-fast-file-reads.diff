@@ -8,28 +8,20 @@
  #include <cstdio>
  #include <cstring>
  #include <filesystem>
-@@ -269,8 +270,18 @@
+@@ -269,8 +270,10 @@
          requires std::is_trivially_copyable_v<T>
      [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
          if (IsMappedFile()) {
 -            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * data.size());
 -            return data.size();
-+            if (mmap_offset < 0 || static_cast<u64>(mmap_offset) >= mmap_size) {
-+                return 0;
-+            }
-+            const u64 remaining = mmap_size - static_cast<u64>(mmap_offset);
-+            const auto count =
-+                static_cast<size_t>(std::min<u64>(data.size(), remaining / sizeof(T)));
-+            if (count == 0) {
-+                return 0;
-+            }
-+            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * count);
-+            mmap_offset += static_cast<s64>(sizeof(T) * count);
++            const auto bytes_read = ReadAt(data.data(), sizeof(T) * data.size(), mmap_offset);
++            const auto count = bytes_read / sizeof(T);
++            mmap_offset += static_cast<s64>(count * sizeof(T));
 +            return count;
          }
          return IsOpen() ? std::fread(data.data(), sizeof(T), data.size(), file) : 0;
      }
-@@ -294,13 +305,21 @@
+@@ -294,13 +297,21 @@
      [[nodiscard]] size_t WriteSpan(std::span<const T> data) const {
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          if (IsMappedFile()) {
@@ -53,19 +45,25 @@
      * Reads a T object from a file sequentially.
      * This function reads from the current position of the file pointer and
      * advances it by the sizeof(T) bytes successfully read.
-@@ -321,7 +340,11 @@
+@@ -321,12 +332,11 @@
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
          if (IsMappedFile()) {
-+            if (mmap_offset < 0 || static_cast<u64>(mmap_offset) + sizeof(T) > mmap_size) {
+-            std::memcpy(&object, mmap_base + mmap_offset, sizeof(T));
+-#ifdef _WIN32
+-            return bool(sizeof(T));
+-#else
+-            return sizeof(T);
+-#endif
++            if (ReadAt(&object, sizeof(T), mmap_offset) != sizeof(T)) {
 +                return false;
 +            }
-             std::memcpy(&object, mmap_base + mmap_offset, sizeof(T));
 +            mmap_offset += static_cast<s64>(sizeof(T));
- #ifdef _WIN32
-             return bool(sizeof(T));
- #else
-@@ -351,12 +374,8 @@
++            return true;
+         }
+         return IsOpen() ? std::fread(&object, sizeof(T), 1, file) == 1 : false;
+     }
+@@ -351,12 +361,8 @@
          static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
          static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
          if (IsMappedFile()) {
@@ -185,7 +183,26 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -537,6 +579,47 @@
+@@ -503,8 +545,17 @@
+ }
+ 
+ u64 IOFile::GetSize() const {
+-    if (IsMappedFile())
++    if (IsMappedFile()) {
++#ifndef _WIN32
++        struct stat st;
++        if (fstat(mmap_fd, &st) == 0) {
++            return static_cast<u64>(st.st_size);
++        }
++        return 0;
++#else
+         return mmap_size;
++#endif
++    }
+     if (file) {
+         // Flush any unwritten buffered data into the file prior to retrieving the file mmap_size.
+         std::fflush(file);
+@@ -537,6 +588,47 @@
      return 0;
  }
  
