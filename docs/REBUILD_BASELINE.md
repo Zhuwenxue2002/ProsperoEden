@@ -48,6 +48,14 @@
 - 驱动：日志确认 `built RADV (release) at 75238ae4db32`，即包里的驱动就是本仓库钉的 Mesa
 - 产物：`ProsperoEden-v1.005.000.zip`，sha256 `37a418a64e0d81af513a11efbae067442026de491034ad0b63a12b76ec6f06af`
   （Actions artifact `ProsperoEden`，42,165,169 B）
-- 真机：**待测**（按上面 8 项）
-- 与基线差异：待测
-- 结论：云端通过，等待真机
+- 真机：**通过**（2026-11-19，Mario Kart 8 完整一局）
+  - 构建确认：`boot-trace` 的 `build 01.005.000 (Nov 19 2026 04:08:34)`，pid 1325，即本次 L1 包
+  - 流程：启动 → 进游戏 → 游玩约 4 分钟 → Touchpad+L1 退出 → 回游戏库 → 再次进游戏 → 再次退出；
+    两次退出都走完整条 `SuspendEmulation → CloseServices → ShutdownCores → gpu_core.reset → Shutdown`
+    并打印 `Game stopped; releasing renderer`，没有卡死、没有 `menu failure`
+  - 帧率：49 个 5 秒窗口，中位 59.9 / 均值 59.8 / 最低 55.6 / 最高 60.0；单帧最差 354 ms（发生在加载）
+  - 错误计数：`error=0`（68 处）、`failures=0`（22 处）；无崩溃报告（`after_crash=0`）
+  - 备注：按 PS 键关应用会在内核日志留下 `CRASH KILL_END` / `BlockingKill`，那是系统的强制结束路径，
+    不是 PE 崩溃；PE 日志停在 `SuspendEmulation` 之后属正常（`SIGKILL` 无法执行后续步骤）
+- 与基线差异：帧率与基线同档（60 fps），启动与退出未见退化
+- 结论：**云端 + 真机均通过**，L1 可接受
