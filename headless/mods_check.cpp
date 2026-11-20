@@ -235,28 +235,32 @@ void check_cheats(const fs::path& base) {
     require(off == Ids({"Collection#60 FPS", "Collection#Extra", "cheat_loose.txt#30 FPS", "cheat_loose.txt#Moon jump"}),
             "the cheats that stay off");
 
-    // Eden's list of the collection: master, title, 60 FPS, 30 FPS, Moon jump.
+    // Eden's executable list of the collection: master, 60 FPS, 30 FPS, Moon jump. The
+    // section title has no opcodes and is menu metadata, not an executable entry.
     const Core::Memory::TextCheatParser parser{true};
     const auto parsed_list = parser.Parse(text);
     const auto& parsed = parsed_list.cheats;
-    require(parsed.size() == 5 && parsed[0].enabled && !parsed[1].enabled && parsed[2].enabled, "Eden's parser");
+    require(parsed.size() == 4 && parsed[0].enabled && parsed[1].enabled && parsed[2].enabled,
+            "Eden's parser");
     Eden::Cheats::Off() = off;
     std::vector<Core::Memory::CheatEntry> list;
     Eden::Cheats::Append(list, parsed, "Collection");
-    require(list.size() == 5 && list[0].enabled && !list[1].enabled && !list[2].enabled && list[3].enabled && list[4].enabled,
+    require(list.size() == 4 && list[0].enabled && !list[1].enabled && list[2].enabled && list[3].enabled,
             "only the chosen cheats run, with the master code");
     Eden::Cheats::Append(list, parsed, "One cheat");
-    require(list.size() == 10 && list[7].enabled && list[8].enabled && list[9].enabled, "another mod's cheats all run");
+    require(list.size() == 8 && list[4].enabled && list[5].enabled && list[6].enabled && list[7].enabled,
+            "another mod's cheats all run");
     Eden::Cheats::Off().clear();
     list.clear();
     Eden::Cheats::Append(list, parsed, "Collection");
-    require(list[2].enabled && list[3].enabled && list[4].enabled && !list[1].enabled, "nothing off: Eden's list as it is");
+    require(list[0].enabled && list[1].enabled && list[2].enabled && list[3].enabled,
+            "nothing off: Eden's list as it is");
     // A name longer than Eden keeps is the same cheat on both sides.
     const std::string name(70, 'n');
     const auto cut_list = parser.Parse("[" + name + "]\n04000000 00333333 00000001\n");
     const auto& cut = cut_list.cheats;
-    require(cut.size() == 2 && std::string(cut[1].definition.readable_name.data()).size() == 63 &&
-            Eden::Cheats::Key("m", cut[1].definition.readable_name.data()) == Eden::Cheats::Key("m", name),
+    require(cut.size() == 1 && std::string(cut[0].definition.readable_name.data()).size() == 63 &&
+            Eden::Cheats::Key("m", cut[0].definition.readable_name.data()) == Eden::Cheats::Key("m", name),
             "a long name");
 }
 
