@@ -313,8 +313,10 @@
 - `01` 为 175 行，除 `#if !defined(__PROSPERO__)` 关闭 mmap 外，所有新增代码都在
   `__PROSPERO__` 分支内；Linux 宿主编入的代码与原版 Eden 一致
 - 四个补丁对 `8e81d8478` 的 `patch --dry-run` 通过
-- 待测：用回滚提交重新出 Release ZIP，按原游戏库做冷启动和游戏内读取复测；通过前不把
-  L2 当作新的回退点
+- 回滚提交的云端构建：[run 44684818347](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44684818347)，
+  `success`，`ProsperoEden-v1.005.000.zip` sha256
+  `05ff7c8504f81def8bb3d4298e980b1d6e66f11052afc3fe8a24377f0a5496be`
+- 待测：用该 ZIP 按原游戏库做冷启动和游戏内读取复测；通过前不把 L2 当作新的回退点
 
 #### L2 选版风险（记录，不在 PE 修）
 
