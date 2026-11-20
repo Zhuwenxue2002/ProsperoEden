@@ -76,7 +76,7 @@ if(PS5_NATIVE)
     target_compile_options(video_core PRIVATE -flto=thin -march=znver2)
 endif()
 if(NOT PS5_NATIVE)
-    target_link_options(dynarmic INTERFACE -fuse-ld=lld-18)
+    target_link_options(dynarmic INTERFACE -fuse-ld=lld-21)
 endif()
 
 # Clang 18 does not accept the upstream GCC TLS-dialect flag. Use the same
@@ -1143,7 +1143,7 @@ if(EDEN_DEV_PROFILE)
     # Named-path filesystem requests (save data): the requesting guest thread and its
     # return chain, from its context saved at svcSendSyncRequest (boot-race probe).
     string(REPLACE "            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n"
-        "            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n            if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == \"IFileSystem\") {\n                std::string frames;\n                for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))\n                    frames += fmt::format(\" {}+{:X}\", entry.module, entry.offset);\n                LOG_WARNING(Service_FS, \"EDEN_FS_CALLER command={} thread={} name={} frames={}\", ctx.GetCommand(),\n                            ctx.GetThread().GetThreadId(), Core::GetThreadName(&ctx.GetThread()).value_or(\"-\"), frames);\n            }\n"
+        "            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n            if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == \"IFileSystem\") {\n                std::string frames;\n                for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))\n                    frames += std::format(\" {}+{:X}\", entry.module, entry.offset);\n                LOG_WARNING(Service_FS, \"EDEN_FS_CALLER command={} thread={} name={} frames={}\", ctx.GetCommand(),\n                            ctx.GetThread().GetThreadId(), Core::GetThreadName(&ctx.GetThread()).value_or(\"-\"), frames);\n            }\n"
         hle_source "${hle_source}")
     write_derived("${PORT_BUILD_DIR}/hle_service.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/arm/debug.h\"\n${hle_source}")
     list(REMOVE_ITEM core_sources "hle/service/service.cpp")
@@ -1307,17 +1307,6 @@ if(audio_shutdown_offset LESS 0)
 endif()
 string(REPLACE "${old_audio_shutdown}"
     "        if (audio_core) audio_core->Shutdown();\n${old_audio_shutdown}" system_source "${system_source}")
-# The cheat engine's looping timing event reads HID through the service manager; it was
-# destroyed after the services, and core timing runs again during their teardown
-# (SyncPause(false)), so a game with cheats crashed on the HostTiming thread when stopped.
-# Its destructor unschedules the event and waits for a callback in progress.
-set(old_cheat_shutdown "        kernel.CloseServices();")
-string(FIND "${system_source}" "${old_cheat_shutdown}" cheat_shutdown_offset)
-if(cheat_shutdown_offset LESS 0)
-    message(FATAL_ERROR "Pinned service shutdown changed; review cheat engine lifetime.")
-endif()
-string(REPLACE "${old_cheat_shutdown}"
-    "        cheat_engine.reset();\n${old_cheat_shutdown}" system_source "${system_source}")
 # Kernel intrusive lists refer into DeviceMemory even during failed Load unwind.
 # Declare the backing first so reverse member destruction releases it last.
 string(REPLACE "    std::optional<Core::DeviceMemory> device_memory;\n" "" system_source "${system_source}")
@@ -1445,19 +1434,25 @@ if(PS5_NATIVE)
     # has one, and the last registration wins: a cheat file without a build ID in its name
     # (mods/<title ID>/cheat_<name>.txt) matches every module, so its cheats were applied
     # against the last module loaded (sdk) and changed nothing in the game.
-    set(old_nso_cheats [=[        if (!cheats.empty()) {
-            system.RegisterCheatList(cheats, nso_header.build_id, load_base, image_size);]=])
-    set(new_nso_cheats [=[        if (name == "main") {
+    set(old_nso_cheats [=[        auto cheat_list = pm->CreateCheatList(nso_header.build_id);
+        if (!cheat_list.cheats.empty()) {
+            system.RegisterCheatList(process, std::move(cheat_list), nso_header.build_id, load_base,
+                                     image_size);
+        }]=])
+    set(new_nso_cheats [=[        auto cheat_list = pm->CreateCheatList(nso_header.build_id);
+        if (name == "main") {
             // The build ID a cheat file for this version of the game is named after.
             char build[17]{};
             for (int i = 0; i < 8; ++i)
                 std::snprintf(build + i * 2, 3, "%02X", static_cast<unsigned>(nso_header.build_id[i]));
             std::fprintf(stderr, "[ProsperoEden] cheats: %zu entries for main (build ID %s) at %#llx (%llu bytes)\n",
-                         cheats.size(), build, static_cast<unsigned long long>(load_base),
+                         cheat_list.cheats.size(), build, static_cast<unsigned long long>(load_base),
                          static_cast<unsigned long long>(image_size));
         }
-        if (name == "main" && !cheats.empty()) {
-            system.RegisterCheatList(cheats, nso_header.build_id, load_base, image_size);]=])
+        if (name == "main" && !cheat_list.cheats.empty()) {
+            system.RegisterCheatList(process, std::move(cheat_list), nso_header.build_id, load_base,
+                                     image_size);
+        }]=])
     string(FIND "${nso_source}" "${old_nso_cheats}" nso_cheats_offset)
     if(nso_cheats_offset LESS 0)
         message(FATAL_ERROR "Pinned NSO cheat registration changed")
@@ -1587,16 +1582,16 @@ eden_patch(patch_source
     "    std::vector<VirtualDir> patch_dirs = load_dir->GetSubdirectories();\n    if (std::find(disabled.cbegin(), disabled.cend(), \"SDMC\") == disabled.cend()) {"
     "    std::vector<VirtualDir> patch_dirs;\n    if (load_dir != nullptr) patch_dirs = load_dir->GetSubdirectories();\n    if (sdmc_load_dir != nullptr && std::find(disabled.cbegin(), disabled.cend(), \"SDMC\") == disabled.cend()) {")
 eden_patch(patch_source
-    "const auto this_build_id = fmt::format(\"{:0<64}\", name.substr(0, name.find('.')));"
-    "const auto this_build_id = fmt::format(\"{:0<64}\", Common::ToUpper(name.substr(0, name.find('.'))));")
+    "const auto this_build_id = std::format(\"{:0<64}\", name.substr(0, name.find('.')));"
+    "const auto this_build_id = std::format(\"{:0<64}\", Common::ToUpper(name.substr(0, name.find('.'))));")
 # A game without a mods folder is the usual case here, not an error to log for each of its modules.
 eden_patch(patch_source "        LOG_ERROR(Loader, \"Cannot load mods for invalid title_id={:016X}\", title_id);\n" "")
 # Cheats chosen one by one (headless/cheats.h): each mod's cheat list, from its folder or from a
 # loose cheat file, goes into the game's with the cheats that were not chosen switched off.
-eden_patch(patch_source "std::copy(res->begin(), res->end(), std::back_inserter(out));"
-    "Eden::Cheats::Append(out, *res, subdir->GetName());")
-eden_patch(patch_source "std::copy(res.begin(), res.end(), std::back_inserter(out));"
-    "Eden::Cheats::Append(out, res, name);")
+eden_patch(patch_source "out.Append(std::move(*res));"
+    "Eden::Cheats::AppendList(out, std::move(*res), subdir->GetName());")
+eden_patch(patch_source "out.Append(parser.Parse(std::string_view(reinterpret_cast<const char*>(data.data()), data.size())));"
+    "Eden::Cheats::AppendList(out, parser.Parse(std::string_view(reinterpret_cast<const char*>(data.data()), data.size())), name);")
 string(PREPEND patch_source "#include \"${EDEN_PORT_DIR}/cheats.h\"\n")
 write_derived("${PORT_BUILD_DIR}/patch_manager.cpp" "${patch_source}")
 get_target_property(core_sources core SOURCES)
@@ -2887,8 +2882,8 @@ ${paths_source}")
     # A game's mods folder is the player's (headless/mods.h): found whatever the case of its name,
     # and never created here (Eden makes one for every game that starts).
     eden_patch(bis_source
-        "    return GetOrCreateDirectoryRelative(load_root, fmt::format(\"/{:016X}\", title_id));\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot"
-        "    const auto wanted = fmt::format(\"{:016X}\", title_id);\n    VirtualDir shared;\n    if (load_root != nullptr)\n        for (const auto& folder : load_root->GetSubdirectories())\n            if (Common::ToUpper(folder->GetName()) == wanted) shared = folder;\n    // With the game's own folder's mods and the cheats/ folders' cheats (game_folder_vfs.h).\n    return Eden::GameFolderMods::Root(std::move(shared), title_id, wanted);\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot")
+        "    return GetOrCreateDirectoryRelative(load_root, std::format(\"/{:016X}\", title_id));\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot"
+        "    const auto wanted = std::format(\"{:016X}\", title_id);\n    VirtualDir shared;\n    if (load_root != nullptr)\n        for (const auto& folder : load_root->GetSubdirectories())\n            if (Common::ToUpper(folder->GetName()) == wanted) shared = folder;\n    // With the game's own folder's mods and the cheats/ folders' cheats (game_folder_vfs.h).\n    return Eden::GameFolderMods::Root(std::move(shared), title_id, wanted);\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot")
     string(PREPEND bis_source "#include \"common/string_util.h\"\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"\n")
     write_derived("${PORT_BUILD_DIR}/bis_factory.cpp" "${bis_source}")
     list(REMOVE_ITEM core_sources file_sys/bis_factory.cpp)
@@ -3318,7 +3313,7 @@ endif()
             if(NOT EXISTS "${update_libraries}/libcurl.a" OR NOT EXISTS "${update_libraries}/libpsl.a")
                 message(FATAL_ERROR "libcurl is missing from the PacBrew prefix (${update_libraries}): run make deps")
             endif()
-            find_program(UPDATE_CHECK_LINKER NAMES ld.lld-18 ld.lld REQUIRED)
+            find_program(UPDATE_CHECK_LINKER NAMES ld.lld-21 ld.lld REQUIRED)
             find_program(UPDATE_CHECK_OBJCOPY NAMES llvm-objcopy-18 llvm-objcopy REQUIRED)
             add_library(update-check OBJECT
                 "${EDEN_PORT_DIR}/update_check/update_check.c"

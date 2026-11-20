@@ -67,7 +67,7 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `8e81d847811111e07d9f1c0f4425cd452c64af18` (GitHub mirror archive), with
+- **Eden** at commit `d85bad89248fcae68f812d7e1c937436261404cb` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
@@ -79,7 +79,8 @@ Inside this repository, in `.deps/`:
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
-- **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **fmt 12.1.0** headers.
+- **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **nlohmann/json 3.12.0**, the
+  port frontend's JSON (upstream moved to jacinth).
 Next to this repository (`../`), as git checkouts:
 
 - **ps5-native-app-boilerplate**: the PS5 Payload SDK v0.42, the runtime `libc.prx` and the
@@ -124,7 +125,8 @@ What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into t
 
 ## Host tools
 
-`make toolchain` checks them: `clang-18`, `lld-18` and the LLVM 18 tools, `cmake`, `ninja`,
+`make toolchain` checks them: `clang-18` and the LLVM 18 tools for FFmpeg, `clang-21`, `lld-21`
+and libc++ 21 for the host test build (Eden needs Clang 19 and up), `cmake`, `ninja`,
 `ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
 `flex`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
 

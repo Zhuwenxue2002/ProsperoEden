@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path, help="Pinned Eden source tree")
     parser.add_argument("--host-cache", type=Path,
-                        help="Optional existing host cache with common/ENet/fmt archives")
+                        help="Optional existing host cache with common/ENet archives")
     parser.add_argument("--thread-sanitizer", action="store_true",
                         help="Check data races instead of address/undefined behavior")
     args = parser.parse_args()
@@ -28,10 +28,9 @@ def main():
             "-P", str(root / "headless/multiplayer_packets.cmake"),
         ], check=True)
         executable = output / "packets-check"
-        includes = [root / "headless", source / ".cache/cpm/fmt/12.1.0/include",
-                    source.parent / "fmt-12.1.0/include"]
+        includes = [root / "headless"]
         subprocess.run([
-            os.environ.get("CXX", "clang++"), "-std=c++20", "-g", "-O1",
+            os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1",
             sanitizer, "-fno-omit-frame-pointer",
             "-I", str(output), "-I", str(source / "src"),
             *[arg for path in includes for arg in ("-I", str(path))],
@@ -52,7 +51,7 @@ int main() {
 }
 ''')
         logging_check = output / "logging-check"
-        subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20", "-I", str(root / "headless"),
+        subprocess.run([os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-I", str(root / "headless"),
                         str(logging_source), "-o", str(logging_check)], check=True)
         logged = subprocess.run([str(logging_check)], capture_output=True, text=True, check=True)
         assert logged.stderr == ("[ProsperoEden] multiplayer: ordinary error\n"
@@ -65,17 +64,16 @@ int main() {
             (output / "bsd_helpers.cpp").write_text(bsd.split("namespace {", 1)[1].split(
                 "} // Anonymous namespace", 1)[0])
             cache = args.host_cache.resolve()
-            fmt = cache / "source/.cache/cpm/fmt/12.1.0/include"
             enet = cache / "source/.cache/cpm/enet/v1.3.18/include"
             boost_version = json.loads((source / "cpmfile.json").read_text())["boost"]["version"]
             boost = sorted((cache / f"source/.cache/cpm/boost/{boost_version}/libs").glob("*/include"))
             assert boost, "Build the host cache with this Eden revision before running the check"
             executable = output / "room-check"
             subprocess.run([
-                os.environ.get("CXX", "clang++"), "-std=c++20", "-g", "-O1", "-pthread",
+                os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1", "-pthread",
                 sanitizer, "-fno-omit-frame-pointer",
                 "-I", str(output / "socket-headers"), "-I", str(output), "-I", str(root / "headless"),
-                "-I", str(source / "src"), "-I", str(fmt), "-I", str(enet),
+                "-I", str(source / "src"), "-I", str(enet),
                 *[arg for path in boost for arg in ("-I", str(path))],
                 str(root / "headless/multiplayer_room_check.cpp"),
                 str(root / "headless/multiplayer.cpp"),
@@ -88,9 +86,8 @@ int main() {
                   ("network.cpp", "room.cpp", "verify_user.cpp")],
                 str(cache / "build/src/common/libcommon.a"),
                 str(cache / "build/_deps/enet-build/libenet.a"),
-                str(cache / "build/_deps/fmt-build/libfmt.a"),
                 "-Wl,--wrap=enet_address_set_host",
-                "-lzstd", "-lssl", "-lcrypto", "-lz", "-lbrotlienc", "-lbrotlidec",
+                "-stdlib=libc++", "-lzstd", "-lssl", "-lcrypto", "-lz", "-lbrotlienc", "-lbrotlidec",
                 "-lbrotlicommon", "-o", str(executable),
             ], check=True)
             environment = dict(os.environ, XDG_DATA_HOME=str(output), XDG_CONFIG_HOME=str(output))

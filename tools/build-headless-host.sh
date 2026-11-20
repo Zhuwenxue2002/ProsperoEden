@@ -17,14 +17,14 @@ fi
 scratch=$(cat .local/headless-cache)
 [[ "$scratch" == "$cache_parent"/ps5-eden-headless.* && "$(cat "$scratch/owner")" == "$root" ]]
 eden="$scratch/source"
-eden_archive=eden-8e81d8478.tar.gz
+eden_archive=eden-d85bad892.tar.gz
 source_changed=0
 # As in prepare-build.sh: a tree unpacked from another archive is another Eden revision.
 if [[ ! -f "$eden/CMakeLists.txt" || $(cat "$eden/.unpacked-from" 2>/dev/null) != "$eden_archive" ]]; then
     source_changed=1
     python3 - <<'PY'
 import hashlib, json, pathlib
-p = pathlib.Path('.deps/eden-8e81d8478.tar.gz')
+p = pathlib.Path('.deps/eden-d85bad892.tar.gz')
 assert hashlib.sha256(p.read_bytes()).hexdigest() == json.loads(pathlib.Path('UPSTREAM.json').read_text())['archives'][p.name]
 PY
     if [[ -d $eden/.cache ]]; then rm -rf "$scratch/source-cache" && mv "$eden/.cache" "$scratch/source-cache"; fi
@@ -34,7 +34,7 @@ PY
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
     printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' '8e81d847811111e07d9f1c0f4425cd452c64af18' > "$eden/GIT-COMMIT"
+printf '%s\n' 'd85bad89248fcae68f812d7e1c937436261404cb' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # Same patch step as make prepare: a clean host cache gets the fixes too.
 bash "$root/tools/apply-eden-patches.sh" "$eden" "$eden_archive"
@@ -51,7 +51,7 @@ printf '%s\n' "$eden_archive" > "$build/.eden-archive"
 # Keep the derivative in our cache and regenerate its Makefile when it changes.
 python3 - "$eden" "$build" <<'PY'
 import pathlib, sys
-source = pathlib.Path('.deps/mirror-8e81d847811111e07d9f1c0f4425cd452c64af18/externals/ffmpeg/CMakeLists.txt')
+source = pathlib.Path('.deps/mirror-d85bad89248fcae68f812d7e1c937436261404cb/externals/ffmpeg/CMakeLists.txt')
 text = source.read_text()
 for old, new in (
     ('--ld=${CMAKE_LINKER}', '--ld=${CMAKE_C_COMPILER}'),
@@ -66,8 +66,8 @@ if target.read_text() != text:
     (pathlib.Path(sys.argv[2]) / '_deps/ffmpeg-build/Makefile').unlink(missing_ok=True)
 PY
 cmake -S "$eden" -B "$build" -G Ninja \
-    -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_EXE_LINKER_FLAGS= -DEDEN_HOST_ASAN=OFF \
+    -DCMAKE_C_COMPILER=clang-21 -DCMAKE_CXX_COMPILER=clang++-21 \
+    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -DEDEN_HOST_ASAN=OFF \
     -DCMAKE_PROJECT_yuzu_INCLUDE="$root/headless/inject.cmake" \
     -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF \
     -DYUZU_TESTS=OFF -DBUILD_TESTING=OFF -DENABLE_OPENGL=OFF -DENABLE_CUBEB=OFF \

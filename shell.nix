@@ -195,6 +195,8 @@ pkgs.mkShell {
     llvm21.llvm
     llvm21.lld
     llvm21.libclang
+    llvm21.libcxx
+    llvm21.libcxxabi
     llvm18.clang
     llvm18.llvm
     llvm18.lld

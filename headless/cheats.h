@@ -49,4 +49,15 @@ void Append(Entries& out, const Entries& list, std::string_view mod) {
         out.push_back(entry);
     }
 }
+// A whole CheatList as Eden parsed it (upstream's PatchManager::CreateCheatList). The list
+// keeps its menu metadata; only the executable entries are filtered, then Eden appends it.
+template <typename List>
+void AppendList(List& out, List list, std::string_view mod) {
+    for (auto& entry : list.cheats) {
+        if (entry.cheat_id != 0 && entry.enabled)
+            entry.enabled = Runs(mod, entry.definition.readable_name.data());
+    }
+    out.Append(std::move(list));
+}
+
 } // namespace Eden::Cheats
