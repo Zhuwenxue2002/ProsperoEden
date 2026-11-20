@@ -315,3 +315,16 @@
 - 四个补丁对 `8e81d8478` 的 `patch --dry-run` 通过
 - 待测：用回滚提交重新出 Release ZIP，按原游戏库做冷启动和游戏内读取复测；通过前不把
   L2 当作新的回退点
+
+#### L2 选版风险（记录，不在 PE 修）
+
+- **Dynarmic 常量池越界**：Eden `8e81d8478` 的 `ConstantPool::GetConstant()` 直接写
+  `pool[it->second]`，而 `BlockOfCode::ClearCache()` 只重置代码指针，常量索引跨缓存清理
+  累积；2 MiB 池可容纳 131,072 个 `u128`，写满后继续写入会覆盖相邻 JIT 区域。PS5 与
+  Linux 宿主共用这套 JIT，L3 的 `d85bad892` 也有同样实现。触发条件：累计加入超过
+  131,072 个不同常量后继续编译。真机若出现相关崩溃，先回退到已验收的 L1 包，等 Eden
+  上游修复后再评估升级。
+- **Vulkan 纹理属性槽位和内联索引来源**：`texture_pass.cpp` 的转换丢失句柄来源槽位，
+  `vk_rasterizer.cpp` 的 `CollectAttributeHandleRuns()` 在内联索引绘制时读取另一份索引。
+  触发条件：绘制先声明整数精灵 ID 再声明纹理句柄，或使用 inline index draw。属 Eden
+  通用渲染逻辑，按选版风险跟踪，PE 不在本地修。
