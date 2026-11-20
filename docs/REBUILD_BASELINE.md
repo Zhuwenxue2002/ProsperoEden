@@ -331,7 +331,7 @@
   触发条件：绘制先声明整数精灵 ID 再声明纹理句柄，或使用 inline index draw。属 Eden
   通用渲染逻辑，按选版风险跟踪，PE 不在本地修。
 
-### L3 目标核心 — `4e9fedb`（构建中）
+### L3 目标核心 — `1d43192`
 
 - 依赖变化：Eden `8e81d8478` → `d85bad892`（GitHub mirror archive，sha256
   `7491f0d7e6958c37bb7408f3b67ee05458671249bfdba83ab2ceb2a2f4df2084`）；移除 fmt 输入，
@@ -351,5 +351,8 @@
   save-sync、shader cache、settings、devices 等检查通过。`check-heap-growth.py` 的 TSAN 子用例
   被 SIGKILL（容器约 6 GB 内存，与 L2 基线同因），`check-remote` 缺 libcurl 头、`check-romm`
   未开 ROMM_CHECK，均按环境限制记录。
-- 云端构建：待本次 L3 分支的 Release 构建结果；产物 ZIP、种子真机结果在通过后补录。
+- 云端构建：[run 44721627798](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44721627798)，
+  `success`，`ProsperoEden-v1.005.000.zip` sha256
+  `7d203fcac021ec5819c1ca4ffaacb60da314383d3ee82a93e8200c748ddcecd9`
+  ；ZIP 校验、NSO/内存、音频关闭、mods、profiles、save-sync 等构建后检查通过
 - 真机：待测（同一台 PS5、同一组场景；L2 最终回滚提交的复测也仍待补）。
