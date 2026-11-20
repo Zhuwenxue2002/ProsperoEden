@@ -328,3 +328,26 @@
   `vk_rasterizer.cpp` 的 `CollectAttributeHandleRuns()` 在内联索引绘制时读取另一份索引。
   触发条件：绘制先声明整数精灵 ID 再声明纹理句柄，或使用 inline index draw。属 Eden
   通用渲染逻辑，按选版风险跟踪，PE 不在本地修。
+
+### L3 目标核心 — `4e9fedb`（构建中）
+
+- 依赖变化：Eden `8e81d8478` → `d85bad892`（GitHub mirror archive，sha256
+  `7491f0d7e6958c37bb7408f3b67ee05458671249bfdba83ab2ceb2a2f4df2084`）；移除 fmt 输入，
+  端口前端继续使用固定版本的 nlohmann/json 3.12.0（单头文件）。
+- 工具链：`d85bad892` 要求 Clang 19+。PS5 构建从 clang-18 换到 clang-21，并显式使用
+  libc++ 21（`-stdlib=libc++`）；Linux 宿主测试同样使用 clang-21 + libc++ 21。
+- 依赖替换：Eden 自己的 JSON/HTTP 已换成 jacinth/hydrocarbon（C++20 模块）；端口前端的
+  `nlohmann/json` 保留为 PE 输入。`fmt` 在端口 glue 中改为 `std::format`，包括
+  `headless/main.cpp`、`crash_site.h`、`watch.h` 以及 `headless/CMakeLists.txt` 注入的
+  `service.cpp` / `patch_manager.cpp` / `bis_factory.cpp` 片段。
+- 补丁与注入点：01–04 对 `d85bad892` 的 `patch --dry-run` 全部通过；`prepare-vulkan-port.py`
+  的 `window_adapt_pass.cpp` lambda 锚点已跟随上游 `[=, this]`；`kernel.cpp` 上游已自行在
+  服务释放前清空 cheat engines，端口旧的 `cheat_engine.reset()` 注入已删除；`nso.cpp` 和
+  `patch_manager.cpp` 的 cheat 注入改为上游新的 `CheatList` API。
+- Linux 宿主构建（容器 Ubuntu 24.04 / clang-21 / libc++ 21）：1421/1421 目标编译链接通过；
+  `eden-headless` 链接通过；Sparse header、multiplayer headers、audio shutdown、mods、profiles、
+  save-sync、shader cache、settings、devices 等检查通过。`check-heap-growth.py` 的 TSAN 子用例
+  被 SIGKILL（容器约 6 GB 内存，与 L2 基线同因），`check-remote` 缺 libcurl 头、`check-romm`
+  未开 ROMM_CHECK，均按环境限制记录。
+- 云端构建：待本次 L3 分支的 Release 构建结果；产物 ZIP、种子真机结果在通过后补录。
+- 真机：待测（同一台 PS5、同一组场景；L2 最终回滚提交的复测也仍待补）。
