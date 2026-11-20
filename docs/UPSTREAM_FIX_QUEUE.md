@@ -1,5 +1,9 @@
 # Upstream fix queue
 
+> **2026-11-20 边界修正**：按 `AGENTS.md`，本文件只作选版调研。原版 Eden 的通用缺陷由 Eden
+> 上游修复，PE 不把它们的补丁加进 `tools/eden-patches/`；下面的 “port / land” 措辞是调研
+> 当时的记录，保留作历史，执行时以 `AGENTS.md` 为准。
+
 Bugs that the projects ProsperoEden is built on have already fixed and that the port does not
 have yet, in the order worth taking them. This is a working backlog for the port, not a release
 note: nothing here is promised to a version, and a row leaves the file once its fix is ported
@@ -40,6 +44,11 @@ archive (`sha256 d42b6fb4…`, the digest `tools/deps.json` pins).
 Ten patches, in the order they should land. Each one is self-contained, and each is a bug a game
 can hit on the console. Suggested names follow the existing `NN-name.diff` scheme; the last free
 number is 05.
+
+**L2 note (2026-11-19):** the port's pin is now `8e81d8478`. Items 1, 3, 4, 5, 6 and 8 are
+already in that pin; items 2, 7, 9 and 10 are still to port. The verification digest at the top
+of this file (`67bada77`) is the survey baseline, not the current pin. Patch 01 is back as a
+PS5-specific file-read path (mmap disabled under `PS5_NATIVE`); see `UPSTREAM_BUMP_PLAN.md`.
 
 | # | File | Upstream | Date | Size | What it fixes |
 |---|---|---|---|---|---|

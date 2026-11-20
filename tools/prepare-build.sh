@@ -22,7 +22,7 @@ scratch=$(cat .local/headless-cache)
 [[ "$(cat "$scratch/owner")" == "$root" ]] || { echo "Build cache $scratch belongs to another checkout" >&2; exit 1; }
 
 eden="$scratch/source"
-eden_archive=eden-67bada77.tar.gz
+eden_archive=eden-8e81d8478.tar.gz
 # A tree unpacked from another archive is the source of another Eden revision: it is unpacked
 # again (Eden's package cache, downloads only, is kept). A tree left from before an update of
 # the pin was built as if it were the new one, and what Eden had changed went unseen.
@@ -35,21 +35,12 @@ if [[ ! -f $eden/CMakeLists.txt || $(cat "$eden/.unpacked-from" 2>/dev/null) != 
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
     printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' '67bada77f8a43a90da2e94e89b8e7da73c256989' > "$eden/GIT-COMMIT"
+printf '%s\n' '8e81d847811111e07d9f1c0f4425cd452c64af18' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
-# Fixes to Eden's own source (tools/eden-patches, in name order), each applied once: a patch that
-# reverses cleanly is already in the tree. One that neither reverses nor applies was changed after
-# an earlier version of it went in: the files it touches come back from the pinned archive first.
-command -v patch >/dev/null || { echo "patch is required (apt install patch)" >&2; exit 1; }
-for eden_patch in tools/eden-patches/*.diff; do
-    if patch -d "$eden" -p1 -R --dry-run -s -f < "$eden_patch" >/dev/null 2>&1; then continue; fi
-    step "Eden patch $(basename "$eden_patch")"
-    if ! patch -d "$eden" -p1 -N --dry-run -s -f < "$eden_patch" >/dev/null 2>&1; then
-        sed -n 's|^+++ b/||p' "$eden_patch" | sed 's|^|*/|' |
-            xargs tar -xzf ".deps/$eden_archive" --wildcards --strip-components=1 -C "$eden"
-    fi
-    patch -d "$eden" -p1 -N -s < "$eden_patch" || { echo "$eden_patch does not apply to Eden's source" >&2; exit 1; }
-done
+# Fixes to Eden's own source (tools/eden-patches, in name order), each applied once. The host
+# build calls the same helper, so make test cannot build an unpatched tree from a clean cache.
+step "Eden patches"
+bash tools/apply-eden-patches.sh "$eden" "$eden_archive"
 # Optional: seed Eden's package cache from another checkout's (CI reuses a development cache).
 if [[ -n ${EDEN_CPM_CACHE_SEED:-} && ! -d $eden/.cache/cpm ]]; then
     step "Eden package cache from $EDEN_CPM_CACHE_SEED"

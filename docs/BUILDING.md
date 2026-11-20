@@ -36,6 +36,10 @@ already exists: the dependencies, this checkout's build cache in
 
 `JOBS=<n>` sets the number of parallel compile jobs (default: all cores).
 
+`make prepare` and `make test` both unpack Eden and then call `tools/apply-eden-patches.sh`, so a
+clean host build uses the same `tools/eden-patches/` inputs. The console file-read adaptation is
+compiled only for the PS5 target. The helper skips patches that are already applied.
+
 The download sources and the save sync can be checked against real RomM servers and
 ftpsrv, the console's FTP server, in Docker (`ROMM_CHECK=1 tools/check-romm.py`, or `ROMM_CHECK=1 make
 test`; it is not part of a plain `make test`, since it pulls several server images and, while it
@@ -63,13 +67,15 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `67bada77f8a43a90da2e94e89b8e7da73c256989` (GitHub mirror archive), with
+- **Eden** at commit `8e81d847811111e07d9f1c0f4425cd452c64af18` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
-  (`tools/eden-patches/*.diff`, in name order, each applied once): faster reads of game files,
-  per-game cache storage, bounds-checked shader local memory, and CPU reads of GPU-cached
-  pages without reactive flushing.
+  (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,
+  bounds-checked shader local memory, CPU reads of GPU-cached pages without reactive
+  flushing, and the PS5 file-read path. Upstream's mmap() prefaults whole files (the
+  launcher's game scan exhausted the console's finite memory), so read-only files use the
+  port's 1 MiB block cache and pread() instead.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.

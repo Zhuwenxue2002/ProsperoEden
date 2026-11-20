@@ -17,27 +17,41 @@ fi
 scratch=$(cat .local/headless-cache)
 [[ "$scratch" == "$cache_parent"/ps5-eden-headless.* && "$(cat "$scratch/owner")" == "$root" ]]
 eden="$scratch/source"
+eden_archive=eden-8e81d8478.tar.gz
+source_changed=0
 # As in prepare-build.sh: a tree unpacked from another archive is another Eden revision.
-if [[ ! -f "$eden/CMakeLists.txt" || $(cat "$eden/.unpacked-from" 2>/dev/null) != eden-67bada77.tar.gz ]]; then
+if [[ ! -f "$eden/CMakeLists.txt" || $(cat "$eden/.unpacked-from" 2>/dev/null) != "$eden_archive" ]]; then
+    source_changed=1
     python3 - <<'PY'
 import hashlib, json, pathlib
-p = pathlib.Path('.deps/eden-67bada77.tar.gz')
+p = pathlib.Path('.deps/eden-8e81d8478.tar.gz')
 assert hashlib.sha256(p.read_bytes()).hexdigest() == json.loads(pathlib.Path('UPSTREAM.json').read_text())['archives'][p.name]
 PY
     if [[ -d $eden/.cache ]]; then rm -rf "$scratch/source-cache" && mv "$eden/.cache" "$scratch/source-cache"; fi
     rm -rf "$eden"
     mkdir -p "$eden"
-    tar -xzf .deps/eden-67bada77.tar.gz --strip-components=1 -C "$eden"
+    tar -xzf ".deps/$eden_archive" --strip-components=1 -C "$eden"
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
-    printf '%s\n' eden-67bada77.tar.gz > "$eden/.unpacked-from"
+    printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' '67bada77f8a43a90da2e94e89b8e7da73c256989' > "$eden/GIT-COMMIT"
+printf '%s\n' '8e81d847811111e07d9f1c0f4425cd452c64af18' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
+# Same patch step as make prepare: a clean host cache gets the fixes too.
+bash "$root/tools/apply-eden-patches.sh" "$eden" "$eden_archive"
+# A build directory belongs to the source tree it was configured from. Archives keep the
+# sources' original timestamps, so a build left from an older Eden can consider the new sources
+# older than its objects and skip them. Drop it when the source or the archive changes.
+build="$scratch/build"
+if [[ $source_changed == 1 || $(cat "$build/.eden-archive" 2>/dev/null) != "$eden_archive" ]]; then
+    rm -rf "$build"
+fi
+mkdir -p "$build"
+printf '%s\n' "$eden_archive" > "$build/.eden-archive"
 # FFmpeg links configure probes through the compiler driver, not raw ld.
 # Keep the derivative in our cache and regenerate its Makefile when it changes.
-python3 - "$eden" "$scratch/build" <<'PY'
+python3 - "$eden" "$build" <<'PY'
 import pathlib, sys
-source = pathlib.Path('.deps/mirror-67bada77f8a43a90da2e94e89b8e7da73c256989/externals/ffmpeg/CMakeLists.txt')
+source = pathlib.Path('.deps/mirror-8e81d847811111e07d9f1c0f4425cd452c64af18/externals/ffmpeg/CMakeLists.txt')
 text = source.read_text()
 for old, new in (
     ('--ld=${CMAKE_LINKER}', '--ld=${CMAKE_C_COMPILER}'),
@@ -51,7 +65,7 @@ if target.read_text() != text:
     target.write_text(text)
     (pathlib.Path(sys.argv[2]) / '_deps/ffmpeg-build/Makefile').unlink(missing_ok=True)
 PY
-cmake -S "$eden" -B "$scratch/build" -G Ninja \
+cmake -S "$eden" -B "$build" -G Ninja \
     -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
     -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_EXE_LINKER_FLAGS= -DEDEN_HOST_ASAN=OFF \
     -DCMAKE_PROJECT_yuzu_INCLUDE="$root/headless/inject.cmake" \
@@ -63,11 +77,11 @@ cmake -S "$eden" -B "$scratch/build" -G Ninja \
     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF \
     -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF
 python3 -B "$root/headless/check_slab_lifetime.py" \
-    "$scratch/build/headless/include/core/hle/kernel/slab_helpers.h" \
+    "$build/headless/include/core/hle/kernel/slab_helpers.h" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"
-cmake --build "$scratch/build" --target eden-headless eden-romfs-check eden-devices-check eden-scalar-check eden-memory-check eden-ryujinx-check eden-mods-check eden-shader-cache-check eden-settings-check eden-patch-library-check eden-update-check eden-update-files-check eden-profiles-check eden-save-sync-check -j 6
-python3 -B "$root/tools/check-sparse-header.py" "$scratch/build"
-python3 -B "$root/tools/check-multiplayer-headers.py" "$scratch/build"
+cmake --build "$build" --target eden-headless eden-romfs-check eden-devices-check eden-scalar-check eden-memory-check eden-ryujinx-check eden-mods-check eden-shader-cache-check eden-settings-check eden-patch-library-check eden-update-check eden-update-files-check eden-profiles-check eden-save-sync-check -j 6
+python3 -B "$root/tools/check-sparse-header.py" "$build"
+python3 -B "$root/tools/check-multiplayer-headers.py" "$build"
 python3 -B "$root/tools/check-heap-growth.py"
 python3 -B "$root/tools/check-crash-report.py"
 python3 -B "$root/tools/check-stop-limit.py"
@@ -75,23 +89,23 @@ python3 -B "$root/tools/check-image-pages.py"
 python3 -B "$root/tools/check-astc-policy.py"
 python3 -B "$root/tools/check-guest-clock.py"
 python3 -B "$root/tools/check-gc-scan.py"
-"$scratch/build/bin/eden-scalar-check"
-"$scratch/build/bin/eden-memory-check"
+"$build/bin/eden-scalar-check"
+"$build/bin/eden-memory-check"
 python3 -B "$root/tools/check-decoder-startup.py"
-python3 -B "$root/headless/check_audio_shutdown.py" "$scratch/build/headless/core.cpp" "$scratch/source/src/core/core.cpp"
-"$scratch/build/bin/eden-romfs-check"
-"$scratch/build/bin/eden-ryujinx-check"
-"$scratch/build/bin/eden-patch-library-check"
-"$scratch/build/bin/eden-update-check"
-"$scratch/build/bin/eden-update-files-check"
-"$scratch/build/bin/eden-profiles-check"
-"$scratch/build/bin/eden-save-sync-check"
-"$scratch/build/bin/eden-mods-check"
-"$scratch/build/bin/eden-shader-cache-check"
-"$scratch/build/bin/eden-settings-check"
+python3 -B "$root/headless/check_audio_shutdown.py" "$build/headless/core.cpp" "$scratch/source/src/core/core.cpp"
+"$build/bin/eden-romfs-check"
+"$build/bin/eden-ryujinx-check"
+"$build/bin/eden-patch-library-check"
+"$build/bin/eden-update-check"
+"$build/bin/eden-update-files-check"
+"$build/bin/eden-profiles-check"
+"$build/bin/eden-save-sync-check"
+"$build/bin/eden-mods-check"
+"$build/bin/eden-shader-cache-check"
+"$build/bin/eden-settings-check"
 python3 -B "$root/tools/check-remote.py"
 # The same against real RomM servers in Docker (only with ROMM_CHECK=1, and Docker).
 python3 -B "$root/tools/check-romm.py"
 bash tools/check-headless-devices.sh
-cp "$scratch/build/bin/eden-headless" build/headless-host/eden-headless
-cp "$scratch/build/compile_commands.json" build/headless-host/compile_commands.json
+cp "$build/bin/eden-headless" build/headless-host/eden-headless
+cp "$build/compile_commands.json" build/headless-host/compile_commands.json
