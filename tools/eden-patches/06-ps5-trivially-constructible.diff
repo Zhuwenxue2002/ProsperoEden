@@ -1,0 +1,75 @@
+--- a/src/audio_core/adsp/apps/opus/opus_decode_object.h
++++ b/src/audio_core/adsp/apps/opus/opus_decode_object.h
+@@ -36,6 +36,6 @@
+     u32 final_range;
+     LibOpusDecoder* decoder;
+ };
+-static_assert(std::is_trivially_constructible_v<OpusDecodeObject>);
++static_assert(std::is_trivially_constructible<OpusDecodeObject>::value);
+ 
+ } // namespace AudioCore::ADSP::OpusDecoder
+--- a/src/audio_core/adsp/apps/opus/opus_multistream_decode_object.h
++++ b/src/audio_core/adsp/apps/opus/opus_multistream_decode_object.h
+@@ -37,6 +37,6 @@
+     u32 final_range;
+     LibOpusMSDecoder* decoder;
+ };
+-static_assert(std::is_trivially_constructible_v<OpusMultiStreamDecodeObject>);
++static_assert(std::is_trivially_constructible<OpusMultiStreamDecodeObject>::value);
+ 
+ } // namespace AudioCore::ADSP::OpusDecoder
+--- a/src/video_core/renderer_opengl/gl_compute_pipeline.h
++++ b/src/video_core/renderer_opengl/gl_compute_pipeline.h
+@@ -44,7 +44,7 @@
+ };
+ static_assert(std::has_unique_object_representations_v<ComputePipelineKey>);
+ static_assert(std::is_trivially_copyable_v<ComputePipelineKey>);
+-static_assert(std::is_trivially_constructible_v<ComputePipelineKey>);
++static_assert(std::is_trivially_constructible<ComputePipelineKey>::value);
+ 
+ class ComputePipeline {
+ public:
+--- a/src/video_core/renderer_opengl/gl_graphics_pipeline.h
++++ b/src/video_core/renderer_opengl/gl_graphics_pipeline.h
+@@ -70,7 +70,7 @@
+ };
+ static_assert(std::has_unique_object_representations_v<GraphicsPipelineKey>);
+ static_assert(std::is_trivially_copyable_v<GraphicsPipelineKey>);
+-static_assert(std::is_trivially_constructible_v<GraphicsPipelineKey>);
++static_assert(std::is_trivially_constructible<GraphicsPipelineKey>::value);
+ 
+ class GraphicsPipeline {
+ public:
+--- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
++++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
+@@ -50,7 +50,7 @@
+ };
+ static_assert(std::has_unique_object_representations_v<GraphicsPipelineCacheKey>);
+ static_assert(std::is_trivially_copyable_v<GraphicsPipelineCacheKey>);
+-static_assert(std::is_trivially_constructible_v<GraphicsPipelineCacheKey>);
++static_assert(std::is_trivially_constructible<GraphicsPipelineCacheKey>::value);
+ 
+ } // namespace Vulkan
+ 
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -64,7 +64,7 @@
+ };
+ static_assert(std::has_unique_object_representations_v<ComputePipelineCacheKey>);
+ static_assert(std::is_trivially_copyable_v<ComputePipelineCacheKey>);
+-static_assert(std::is_trivially_constructible_v<ComputePipelineCacheKey>);
++static_assert(std::is_trivially_constructible<ComputePipelineCacheKey>::value);
+ 
+ } // namespace Vulkan
+ 
+--- a/src/video_core/renderer_vulkan/fixed_pipeline_state.h
++++ b/src/video_core/renderer_vulkan/fixed_pipeline_state.h
+@@ -304,7 +304,7 @@
+ };
+ static_assert(std::has_unique_object_representations_v<FixedPipelineState>);
+ static_assert(std::is_trivially_copyable_v<FixedPipelineState>);
+-static_assert(std::is_trivially_constructible_v<FixedPipelineState>);
++static_assert(std::is_trivially_constructible<FixedPipelineState>::value);
+ 
+ } // namespace Vulkan
+ 
