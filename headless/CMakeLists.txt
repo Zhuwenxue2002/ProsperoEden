@@ -272,6 +272,18 @@ set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 get_target_property(jit_sources dynarmic SOURCES)
 list(FILTER jit_sources EXCLUDE REGEX "exception_handler_posix\\.cpp$")
 set_property(TARGET dynarmic PROPERTY SOURCES "${jit_sources}")
+if(PS5_NATIVE)
+    # The console SDK's libc++ cannot format the IR's enum type through its std::formatter;
+    # print the numeric value in the unknown-immediate diagnostic instead.
+    file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/ir/basic_block.cpp" basic_block_source)
+    string(REPLACE "std::format(\"<unknown immediate type {}>\", arg.GetType())"
+        "std::format(\"<unknown immediate type {}>\", u32(arg.GetType()))" basic_block_source "${basic_block_source}")
+    write_derived("${PORT_BUILD_DIR}/basic_block.cpp" "${basic_block_source}")
+    get_target_property(basic_block_sources dynarmic SOURCES)
+    list(FILTER basic_block_sources EXCLUDE REGEX "/ir/basic_block\\.cpp$")
+    list(APPEND basic_block_sources "${PORT_BUILD_DIR}/basic_block.cpp")
+    set_property(TARGET dynarmic PROPERTY SOURCES "${basic_block_sources}")
+endif()
 # A32 fastmem: src/host_memory.cpp aliases 32-bit guest memory into a 4 GiB window at
 # the PS5's 16 KiB page size; this handler sends faulting JIT accesses to their
 # page-table fallback. Without it the generic handler keeps fastmem off.
