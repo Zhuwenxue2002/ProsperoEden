@@ -83,7 +83,7 @@ int main() {
                 str(output / "socket_network.cpp"),
                 str(output / "network_interface.cpp"), str(output / "lan_discovery.cpp"),
                 *[str(source / "src/network" / name) for name in
-                  ("network.cpp", "room.cpp", "verify_user.cpp")],
+                  ("network.cpp", "room.cpp")],
                 str(cache / "build/src/common/libcommon.a"),
                 str(cache / "build/_deps/enet-build/libenet.a"),
                 "-Wl,--wrap=enet_address_set_host",

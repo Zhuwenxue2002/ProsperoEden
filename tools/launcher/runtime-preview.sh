@@ -9,7 +9,8 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source_dir="$root/headless/prosperoeden"
 build=${PROSPEROEDEN_LAUNCHER_BUILD:-"$HOME/.cache/prosperoeden-launcher"}
 cxx=${HOST_CXX:-c++}
-mkdir -p "$build/obj"
+object_cache_flavor=runtime-preview
+source "$root/tools/launcher/object-cache.sh"
 python3 -B "$root/tools/deps.py" fetch harfbuzz ui-kit nlohmann-json
 harfbuzz=$(python3 -B "$root/tools/deps.py" path harfbuzz)
 harfbuzz=${harfbuzz%/harfbuzz.cc}
@@ -26,7 +27,7 @@ objects=()
 pids=()
 for source in "${sources[@]}"; do
     relative=${source#"$source_dir/"}
-    object="$build/obj/${relative//\//_}.o"
+    object="$object_dir/${relative//\//_}.o"
     objects+=("$object")
     # Rebuild when the source or any launcher header is newer than the object.
     if [[ ! -e $object || $source -nt $object ]] ||
@@ -48,14 +49,14 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 for source in "$root"/third_party/lua/*.c; do
     name=${source##*/}
     case $name in lua.c|luac.c|linit.c|liolib.c|loslib.c|loadlib.c|ldblib.c) continue;; esac
-    object="$build/obj/lua_${name}.o"
+    object="$object_dir/lua_${name}.o"
     if [[ ! -e $object || $source -nt $object ]]; then
         "$cxx" -x c++ -std=c++20 -O2 -w -include "$root/third_party/lua/runtime_api.hpp" -I"$root/third_party/lua" -c "$source" -o "$object"
     fi
     objects+=("$object")
 done
 for source in "$source_dir"/pe/audio/*.cpp; do
-    object="$build/obj/audio_${source##*/}.o"
+    object="$object_dir/audio_${source##*/}.o"
     if [[ ! -e $object || $source -nt $object || -n $(find "$source_dir/pe/audio" -name '*.hpp' -newer "$object" -print -quit) ]]; then
         "$cxx" -std=c++20 -O2 -I"$source_dir" -c "$source" -o "$object"
     fi

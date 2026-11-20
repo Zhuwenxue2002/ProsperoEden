@@ -317,7 +317,7 @@ void CheckController(u16 port) {
     RoomClient client;
     Network::Room room;
     assert(room.Create("Controller test", "", "127.0.0.1", port, "secret", 2,
-                      "", {}, std::make_unique<Network::VerifyUser::NullBackend>()));
+                      "", {}));
     Connection connection{"localhost", port, "PlayerOne", "wrong"};
     auto invalid = connection;
     invalid.nickname = "x";
@@ -437,7 +437,7 @@ void CheckSocketDelivery(u16 port) {
     RoomClient client;
     Network::Room room;
     assert(room.Create("Socket delivery", "", "127.0.0.1", port, "", 2,
-                      "", {}, std::make_unique<Network::VerifyUser::NullBackend>()));
+                      "", {}));
     assert(client.Connect({"127.0.0.1", port, "PlayerOne", ""}));
     Wait([&] { return client.GetSnapshot().phase == Phase::Connected; });
     Network::RoomMember peer;
@@ -500,7 +500,7 @@ void CheckRejectedRoom(u16 port) {
     RoomClient client;
     Network::Room room;
     assert(room.Create("Rejection test", "", "127.0.0.1", port, "", 2,
-                      "", {}, std::make_unique<Network::VerifyUser::NullBackend>()));
+                      "", {}));
     Network::RoomMember occupied, second;
     std::atomic<std::size_t> members{};
     const auto info = occupied.BindOnRoomInformationChanged([&](const auto&) {
@@ -611,7 +611,7 @@ void CheckTestRoom(u16 port, TestRoom mode) {
     if (mode == TestRoom::VersionMismatch) {
         Network::Room compatible;
         assert(compatible.Create("Compatible retry", "", "127.0.0.1", port, "", 2,
-                                 "", {}, std::make_unique<Network::VerifyUser::NullBackend>()));
+                                 "", {}));
         assert(client.Connect({"127.0.0.1", port, "PlayerOne", ""}));
         Wait([&] { return client.GetSnapshot().phase == Phase::Connected; });
         client.Leave();
@@ -635,7 +635,7 @@ int main(int argc, char** argv) {
     {
         Network::Room room;
         assert(room.Create("Offline test", "", "127.0.0.1", port, "secret", 2,
-                           "", {}, std::make_unique<Network::VerifyUser::NullBackend>()));
+                           "", {}));
         Network::RoomMember first, second;
         // Reproduce the console resolver failure even for a numeric address.
         reject_host_lookup = true;
