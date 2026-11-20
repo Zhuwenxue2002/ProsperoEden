@@ -30,7 +30,7 @@ def main():
         executable = output / "packets-check"
         includes = [root / "headless"]
         subprocess.run([
-            os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1",
+            os.environ.get("HOST_CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1",
             sanitizer, "-fno-omit-frame-pointer",
             "-I", str(output), "-I", str(source / "src"),
             *[arg for path in includes for arg in ("-I", str(path))],
@@ -51,7 +51,7 @@ int main() {
 }
 ''')
         logging_check = output / "logging-check"
-        subprocess.run([os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-I", str(root / "headless"),
+        subprocess.run([os.environ.get("HOST_CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-I", str(root / "headless"),
                         str(logging_source), "-o", str(logging_check)], check=True)
         logged = subprocess.run([str(logging_check)], capture_output=True, text=True, check=True)
         assert logged.stderr == ("[ProsperoEden] multiplayer: ordinary error\n"
@@ -70,7 +70,7 @@ int main() {
             assert boost, "Build the host cache with this Eden revision before running the check"
             executable = output / "room-check"
             subprocess.run([
-                os.environ.get("CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1", "-pthread",
+                os.environ.get("HOST_CXX", "clang++-21"), "-std=c++23", "-stdlib=libc++", "-g", "-O1", "-pthread",
                 sanitizer, "-fno-omit-frame-pointer",
                 "-I", str(output / "socket-headers"), "-I", str(output), "-I", str(root / "headless"),
                 "-I", str(source / "src"), "-I", str(enet),
