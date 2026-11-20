@@ -2869,6 +2869,14 @@ ${paths_source}")
     list(APPEND common_sources "${PORT_BUILD_DIR}/fs.cpp")
     list(REMOVE_ITEM common_sources fs/path_util.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/path_util.cpp")
+    # The console SDK's libc++ cannot format the hydrocarbon module's enum types through
+    # std::format (the host libc++ can): log the numeric values instead.
+    file(READ "${PROJECT_SOURCE_DIR}/src/common/net/net.cpp" net_source)
+    string(REPLACE "res.error()" "static_cast<int>(res.error())" net_source "${net_source}")
+    string(REPLACE "res->status_code, url" "static_cast<int>(res->status_code), url" net_source "${net_source}")
+    write_derived("${PORT_BUILD_DIR}/net.cpp" "${net_source}")
+    list(REMOVE_ITEM common_sources net/net.cpp)
+    list(APPEND common_sources "${PORT_BUILD_DIR}/net.cpp")
     set_property(TARGET common PROPERTY SOURCES "${common_sources}")
     # Prefer this build's matching decoder headers over the C dependency
     # bundle's older FFmpeg headers exposed through OpenSSL's include root.
