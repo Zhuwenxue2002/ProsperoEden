@@ -269,14 +269,24 @@ fresh cache:
 git worktree add ../ProsperoEden-rollback-L1 bump/L1-driver
 cd ../ProsperoEden-rollback-L1
 cache=$(mktemp -d)
-XDG_CACHE_HOME=$cache make deps deps-status release
+XDG_CACHE_HOME="$cache" make deps deps-status
+```
+
+Every dependency must report `ok` or `ok (pinned commit)` at the L1 pins (Eden `67bada77`).
+`make deps-status` still exits 0 when a sibling checkout differs, so read its output rather than
+its exit code: `missing`, `setup pending`, `present at …`, or the closing `checkout(s) differ from
+their pin` line means the build would use another version. Fix the dependency, including moving a
+mismatched sibling checkout to its pinned commit, and run the check again before packaging. Then,
+in the same shell:
+
+```sh
+XDG_CACHE_HOME="$cache" make release
 ```
 
 If the tag was never created, use the L1 commit from `REBUILD_BASELINE.md` (`8f07e7e`) instead of
-the tag. `make deps-status` must report the L1 pins (Eden `67bada77`) before packaging. Record the
-rebuilt ZIP's SHA-256, run the console smoke test, and only then use it; do not overwrite the
-accepted L1 ZIP with the rebuild. `XDG_CACHE_HOME` keeps the rebuild out of both the L2 worktree's
-cache and the default cache; remove `$cache` when done.
+the tag. Record the rebuilt ZIP's SHA-256, run the console smoke test, and only then use it; do not
+overwrite the accepted L1 ZIP with the rebuild. `XDG_CACHE_HOME` keeps the rebuild out of both the
+L2 worktree's cache and the default cache; remove `$cache` when done.
 
 This procedure covers PE's build and packaging. Eden's general defects stay recorded as upstream
 version-selection risks under `AGENTS.md`; a rollback must not grow a local patch for them.
