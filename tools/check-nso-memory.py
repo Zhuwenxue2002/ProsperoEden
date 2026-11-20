@@ -1,5 +1,5 @@
 from pathlib import Path
-import subprocess,tempfile
+import json,subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
 c=Path((r/'.local/headless-cache').read_text().strip())
 t=(c/'native-local/headless/nso.cpp').read_text()
@@ -85,6 +85,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
  p=Path(tmp);(p/'test.cpp').write_text(code)
- subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-g',str(p/'test.cpp'),'-I'+str(c/'source/.cache/cpm/lz4/ebb370ca83/lib'),str(c/'source/.cache/cpm/lz4/ebb370ca83/lib/lz4.c'),'-o',str(p/'test')],check=True)
+ lz4=c/'source/.cache/cpm/lz4'/json.loads((c/'source/cpmfile.json').read_text())['lz4']['version']/'lib'
+ subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-g',str(p/'test.cpp'),'-I'+str(lz4),str(lz4/'lz4.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True,timeout=20)
 print('Actual NSO loader: bounded staging, repeated huge BSS, direct zero/failure, patch/dump compatibility, compressed/raw bytes, args, invalid input PASS')
