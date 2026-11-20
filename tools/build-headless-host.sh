@@ -79,7 +79,7 @@ cmake -S "$eden" -B "$build" -G Ninja \
 python3 -B "$root/headless/check_slab_lifetime.py" \
     "$build/headless/include/core/hle/kernel/slab_helpers.h" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"
-cmake --build "$build" --target eden-headless eden-romfs-check eden-devices-check eden-scalar-check eden-memory-check eden-ryujinx-check eden-mods-check eden-shader-cache-check eden-settings-check eden-patch-library-check eden-update-check eden-update-files-check eden-iofile-check eden-profiles-check eden-save-sync-check -j 6
+cmake --build "$build" --target eden-headless eden-romfs-check eden-devices-check eden-scalar-check eden-memory-check eden-ryujinx-check eden-mods-check eden-shader-cache-check eden-settings-check eden-patch-library-check eden-update-check eden-update-files-check eden-profiles-check eden-save-sync-check -j 6
 python3 -B "$root/tools/check-sparse-header.py" "$build"
 python3 -B "$root/tools/check-multiplayer-headers.py" "$build"
 python3 -B "$root/tools/check-heap-growth.py"
@@ -98,7 +98,6 @@ python3 -B "$root/headless/check_audio_shutdown.py" "$build/headless/core.cpp" "
 "$build/bin/eden-patch-library-check"
 "$build/bin/eden-update-check"
 "$build/bin/eden-update-files-check"
-"$build/bin/eden-iofile-check"
 "$build/bin/eden-profiles-check"
 "$build/bin/eden-save-sync-check"
 "$build/bin/eden-mods-check"

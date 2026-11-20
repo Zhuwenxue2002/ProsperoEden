@@ -1,5 +1,9 @@
 # Upstream fix queue
 
+> **2026-11-20 边界修正**：按 `AGENTS.md`，本文件只作选版调研。原版 Eden 的通用缺陷由 Eden
+> 上游修复，PE 不把它们的补丁加进 `tools/eden-patches/`；下面的 “port / land” 措辞是调研
+> 当时的记录，保留作历史，执行时以 `AGENTS.md` 为准。
+
 Bugs that the projects ProsperoEden is built on have already fixed and that the port does not
 have yet, in the order worth taking them. This is a working backlog for the port, not a release
 note: nothing here is promised to a version, and a row leaves the file once its fix is ported

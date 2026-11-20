@@ -1,218 +1,34 @@
 --- a/src/common/fs/file.h
 +++ b/src/common/fs/file.h
-@@ -6,6 +6,9 @@
- 
- #pragma once
- 
-+#include <algorithm>
-+#include <array>
-+#include <cstddef>
- #include <cstdio>
- #include <cstring>
- #include <filesystem>
-@@ -269,8 +271,47 @@
-         requires std::is_trivially_copyable_v<T>
-     [[nodiscard]] size_t ReadSpan(std::span<T> data) const {
-         if (IsMappedFile()) {
--            std::memcpy(data.data(), mmap_base + mmap_offset, sizeof(T) * data.size());
--            return data.size();
-+            const s64 offset = mmap_offset;
-+            if (offset < 0) {
-+                return 0;
-+            }
-+            const u64 size = GetSize();
-+            if (static_cast<u64>(offset) >= size) {
-+                return 0;
-+            }
-+            const u64 remaining = size - static_cast<u64>(offset);
-+            const auto count =
-+                static_cast<size_t>(std::min<u64>(data.size(), remaining / sizeof(T)));
-+            if (count == 0) {
-+                return 0;
-+            }
-+            // A short read must not copy the bytes of a partial element. Byte elements are
-+            // always whole elements, so read them straight into the caller's storage; wider
-+            // ones go through a bounded buffer one chunk at a time.
-+            if constexpr (sizeof(T) == 1) {
-+                const auto bytes_read = ReadAt(data.data(), count, offset);
-+                mmap_offset += static_cast<s64>(bytes_read);
-+                return bytes_read;
-+            }
-+            constexpr std::size_t ChunkBytes = 4096;
-+            std::array<std::byte, (ChunkBytes > sizeof(T) ? ChunkBytes : sizeof(T))> buffer;
-+            const std::size_t elements_per_chunk = buffer.size() / sizeof(T);
-+            std::size_t elements_read = 0;
-+            while (elements_read < count) {
-+                const auto batch = std::min(count - elements_read, elements_per_chunk);
-+                const auto bytes_read = ReadAt(buffer.data(), batch * sizeof(T),
-+                                               offset + static_cast<s64>(elements_read * sizeof(T)));
-+                const auto whole = bytes_read / sizeof(T);
-+                if (whole != 0) {
-+                    std::memcpy(data.data() + elements_read, buffer.data(), whole * sizeof(T));
-+                }
-+                elements_read += whole;
-+                if (whole != batch) {
-+                    break;
-+                }
-+            }
-+            mmap_offset += static_cast<s64>(elements_read * sizeof(T));
-+            return elements_read;
-         }
-         return IsOpen() ? std::fread(data.data(), sizeof(T), data.size(), file) : 0;
-     }
-@@ -294,13 +312,21 @@
-     [[nodiscard]] size_t WriteSpan(std::span<const T> data) const {
-         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
-         if (IsMappedFile()) {
--            std::memcpy(mmap_base + mmap_offset, data.data(), sizeof(T) * data.size());
--            return data.size();
-+            // The mapping is read-only; writing through it would fault.
-+            return 0;
-         }
+@@ -300,6 +300,11 @@
          return IsOpen() ? std::fwrite(data.data(), sizeof(T), data.size(), file) : 0;
      }
  
-     /**
-+     * Reads length bytes at offset without the stdio buffer (which splits a read into
-+     * buffer-sized system calls) and without moving the file pointer.
-+     *
-+     * @returns Count of bytes successfully read.
-+     */
++#if defined(__PROSPERO__)
++    // Reads at an offset without changing the stdio cursor.
 +    [[nodiscard]] size_t ReadAt(void* data, size_t length, s64 offset) const;
++#endif
 +
-+    /**
+     /**
      * Reads a T object from a file sequentially.
      * This function reads from the current position of the file pointer and
-     * advances it by the sizeof(T) bytes successfully read.
-@@ -321,12 +347,11 @@
-         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
-         static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
-         if (IsMappedFile()) {
--            std::memcpy(&object, mmap_base + mmap_offset, sizeof(T));
--#ifdef _WIN32
--            return bool(sizeof(T));
--#else
--            return sizeof(T);
--#endif
-+            if (ReadAt(&object, sizeof(T), mmap_offset) != sizeof(T)) {
-+                return false;
-+            }
-+            mmap_offset += static_cast<s64>(sizeof(T));
-+            return true;
-         }
-         return IsOpen() ? std::fread(&object, sizeof(T), 1, file) == 1 : false;
-     }
-@@ -351,12 +376,8 @@
-         static_assert(std::is_trivially_copyable_v<T>, "Data type must be trivially copyable.");
-         static_assert(!std::is_pointer_v<T>, "T must not be a pointer to an object.");
-         if (IsMappedFile()) {
--            std::memcpy(mmap_base + mmap_offset, &object, sizeof(T));
--#ifdef _WIN32
--            return sizeof(T) != 0;
--#else
--            return sizeof(T);
--#endif
-+            // The mapping is read-only; writing through it would fault.
-+            return false;
-         }
-         return IsOpen() ? std::fwrite(&object, sizeof(T), 1, file) == 1 : false;
-     }
 --- a/src/common/fs/file.cpp
 +++ b/src/common/fs/file.cpp
 @@ -4,6 +4,9 @@
  // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
  // SPDX-License-Identifier: GPL-2.0-or-later
  
-+#include <algorithm>
-+#include <cstring>
-+#include <utility>
++#if defined(__PROSPERO__)
++#include <cerrno>
++#endif
  #include <vector>
  
  #include "common/assert.h"
-@@ -225,17 +228,53 @@
- }
- 
- IOFile::IOFile(IOFile&& other) noexcept {
--    std::swap(file_path, other.file_path);
--    std::swap(file_access_mode, other.file_access_mode);
--    std::swap(file_type, other.file_type);
--    std::swap(file, other.file);
-+    file_path = std::move(other.file_path);
-+    file_access_mode = other.file_access_mode;
-+    file_type = other.file_type;
-+    file = other.file;
-+    other.file = nullptr;
-+#ifdef _WIN32
-+    mapping_handle = other.mapping_handle;
-+    other.mapping_handle = nullptr;
-+    file_handle = other.file_handle;
-+    other.file_handle = nullptr;
-+#else
-+    mmap_fd = other.mmap_fd;
-+    other.mmap_fd = -1;
-+#endif
-+    mmap_base = other.mmap_base;
-+    other.mmap_base = nullptr;
-+    mmap_size = other.mmap_size;
-+    other.mmap_size = 0;
-+    mmap_offset = other.mmap_offset;
-+    other.mmap_offset = 0;
- }
- 
- IOFile& IOFile::operator=(IOFile&& other) noexcept {
--    std::swap(file_path, other.file_path);
--    std::swap(file_access_mode, other.file_access_mode);
--    std::swap(file_type, other.file_type);
--    std::swap(file, other.file);
-+    if (this == &other) {
-+        return *this;
-+    }
-+    Close();
-+    file_path = std::move(other.file_path);
-+    file_access_mode = other.file_access_mode;
-+    file_type = other.file_type;
-+    file = other.file;
-+    other.file = nullptr;
-+#ifdef _WIN32
-+    mapping_handle = other.mapping_handle;
-+    other.mapping_handle = nullptr;
-+    file_handle = other.file_handle;
-+    other.file_handle = nullptr;
-+#else
-+    mmap_fd = other.mmap_fd;
-+    other.mmap_fd = -1;
-+#endif
-+    mmap_base = other.mmap_base;
-+    other.mmap_base = nullptr;
-+    mmap_size = other.mmap_size;
-+    other.mmap_size = 0;
-+    mmap_offset = other.mmap_offset;
-+    other.mmap_offset = 0;
-     return *this;
- }
- 
-@@ -254,7 +293,7 @@
- #if defined(__unix__)
- static int PlatformMapReadOnly(IOFile& io, const char* path) {
-     io.mmap_fd = open(path, O_RDONLY);
--    if (io.mmap_fd > 0) {
-+    if (io.mmap_fd >= 0) {
-         struct stat st;
-         fstat(io.mmap_fd, &st);
-         io.mmap_size = st.st_size;
-@@ -356,6 +395,7 @@
- 
- void IOFile::Open(const fs::path& path, FileAccessMode mode, FileType type, FileShareFlag flag) {
-     Close();
-+    mmap_offset = 0;
-     file_path = path;
-     file_access_mode = mode;
-     file_type = type;
-@@ -395,11 +435,13 @@
+@@ -395,11 +398,13 @@
  #elif defined(__HAIKU__) || defined(__managarm__) || defined(__OPENORBIS__) || defined(__APPLE__)
      file = std::fopen(path.c_str(), AccessModeToStr(mode, type));
  #elif defined(__unix__)
-+#if !defined(PS5_NATIVE)
++#if !defined(__PROSPERO__)
      if (type == FileType::BinaryFile && mode == FileAccessMode::Read) {
          if (PlatformMapReadOnly(*this, path.c_str()) == -1) {
              LOG_ERROR(Common_Filesystem, "Error mmap'ing file: {}", path.c_str());
@@ -222,54 +38,17 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -503,8 +545,17 @@
- }
- 
- u64 IOFile::GetSize() const {
--    if (IsMappedFile())
-+    if (IsMappedFile()) {
-+#ifndef _WIN32
-+        struct stat st;
-+        if (fstat(mmap_fd, &st) == 0) {
-+            return static_cast<u64>(st.st_size);
-+        }
-+        return 0;
-+#else
-         return mmap_size;
-+#endif
-+    }
-     if (file) {
-         // Flush any unwritten buffered data into the file prior to retrieving the file mmap_size.
-         std::fflush(file);
-@@ -537,6 +588,47 @@
+@@ -536,6 +541,28 @@
+     }
      return 0;
  }
- 
++
++#if defined(__PROSPERO__)
 +size_t IOFile::ReadAt(void* data, size_t length, s64 offset) const {
-+    if (!IsOpen()) {
++    if (!file) {
 +        return 0;
 +    }
-+#ifdef _WIN32
-+    if (IsMappedFile()) {
-+        if (offset < 0 || static_cast<u64>(offset) >= mmap_size) {
-+            return 0;
-+        }
-+        const auto count = static_cast<size_t>(
-+            std::min<u64>(length, mmap_size - static_cast<u64>(offset)));
-+        std::memcpy(data, mmap_base + offset, count);
-+        return count;
-+    }
-+    if (fseeko(file, offset, SEEK_SET) != 0) {
-+        return 0;
-+    }
-+    return std::fread(data, 1, length, file);
-+#else
-+    // A read-only mapping can be truncated in place by CreateFile. mmap_size is from the old
-+    // file, and touching a page beyond the new EOF raises SIGBUS. pread reports what remains.
-+    const int fd = IsMappedFile() ? mmap_fd : fileno(file);
-+    if (fd < 0) {
-+        return 0;
-+    }
++    const int fd = fileno(file);
 +    size_t done = 0;
 +    while (done < length) {
 +        const auto got = pread(fd, static_cast<u8*>(data) + done, length - done,
@@ -283,37 +62,29 @@
 +        done += static_cast<size_t>(got);
 +    }
 +    return done;
-+#endif
 +}
-+
++#endif
+ 
  bool IOFile::Seek(s64 offset, SeekOrigin origin) const {
      if (IsMappedFile()) {
-         // fuck you to whoever made this method const
-@@ -548,7 +640,7 @@
-             mmap_offset += s64(offset);
-             break;
-         case SeekOrigin::End:
--            mmap_offset = s64(mmap_size) + s64(offset);
-+            mmap_offset = static_cast<s64>(GetSize()) + s64(offset);
-             break;
-         }
-         return true;
 --- a/src/core/file_sys/vfs/vfs_real.h
 +++ b/src/core/file_sys/vfs/vfs_real.h
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,9 @@
  #include <mutex>
  #include <optional>
  #include <string_view>
++#if defined(__PROSPERO__)
 +#include <vector>
++#endif
  #include "common/intrusive_list.h"
  #include "core/file_sys/fs_filesystem.h"
  #include "core/file_sys/vfs/vfs.h"
-@@ -22,6 +23,15 @@
+@@ -22,6 +25,16 @@
  
  struct FileReference : public Common::IntrusiveListBaseNode<FileReference> {
      std::shared_ptr<Common::FS::IOFile> file{};
-+    // Read-only files: recently read 1 MiB blocks. Each system call on the console's storage
-+    // costs about the same whatever its size, so a game's small reads are served from whole blocks.
++#if defined(__PROSPERO__)
++    // Small reads on console storage are served from recently read 1 MiB blocks.
 +    struct Block {
 +        u64 index;
 +        u64 used;
@@ -321,95 +92,84 @@
 +    };
 +    std::vector<Block> blocks{};
 +    u64 block_clock{};
++#endif
  };
  
  class RealVfsFile;
 --- a/src/core/file_sys/vfs/vfs_real.cpp
 +++ b/src/core/file_sys/vfs/vfs_real.cpp
-@@ -6,9 +6,11 @@
+@@ -6,12 +6,18 @@
  
  #include <algorithm>
  #include <cstddef>
++#if defined(__PROSPERO__)
 +#include <cstring>
++#endif
  #include <iterator>
  #include <utility>
  #include "common/assert.h"
-+#include "common/literals.h"
  #include "common/fs/file.h"
  #include "common/fs/fs.h"
  #include "common/fs/path_util.h"
-@@ -331,12 +333,72 @@
++#if defined(__PROSPERO__)
++#include "common/literals.h"
++#endif
+ #include "common/logging.h"
+ #include "core/file_sys/vfs/vfs.h"
+ #include "core/file_sys/vfs/vfs_real.h"
+@@ -331,8 +337,55 @@
      return True(perms & OpenMode::Read);
  }
  
-+using namespace Common::Literals;
-+
++#if defined(__PROSPERO__)
 +namespace {
++using namespace Common::Literals;
 +constexpr std::size_t ReadBlockSize = 1_MiB;
 +constexpr std::size_t ReadBlocksPerFile = 8;
 +} // namespace
++#endif
 +
  std::size_t RealVfsFile::Read(u8* data, std::size_t length, std::size_t offset) const {
      auto lk = base.RefreshReference(path, perms, *reference);
--    if (!reference->file || !reference->file->Seek(static_cast<s64>(offset))) {
-+    if (!reference->file) {
-         return 0;
-     }
--    return reference->file->ReadSpan(std::span{data, length});
-+    if (True(perms & OpenMode::Write)) {
-+        // Writable files keep stdio's buffered view, which has their unflushed writes.
-+        if (!reference->file->Seek(static_cast<s64>(offset))) {
-+            return 0;
++#if defined(__PROSPERO__)
++    if (reference->file && !True(perms & OpenMode::Write)) {
++        if (length >= ReadBlockSize) {
++            return reference->file->ReadAt(data, length, static_cast<s64>(offset));
 +        }
-+        return reference->file->ReadSpan(std::span{data, length});
-+    }
-+#if defined(__linux__)
-+    // An empty file cannot be mapped and falls back to stdio. A block cached while it was empty
-+    // would hide data written later by another handle, so the Linux host reads directly.
-+    if (!reference->file->IsMappedFile()) {
-+        return reference->file->ReadAt(data, length, static_cast<s64>(offset));
++        std::size_t done = 0;
++        while (done < length) {
++            const u64 position = offset + done;
++            const u64 index = position / ReadBlockSize;
++            auto& blocks = reference->blocks;
++            auto block = std::find_if(blocks.begin(), blocks.end(),
++                                      [index](const auto& entry) { return entry.index == index; });
++            if (block == blocks.end()) {
++                if (blocks.size() < ReadBlocksPerFile) {
++                    block = blocks.emplace(blocks.end());
++                } else {
++                    block = std::min_element(blocks.begin(), blocks.end(),
++                                             [](const auto& a, const auto& b) { return a.used < b.used; });
++                }
++                block->index = index;
++                block->data.resize(ReadBlockSize);
++                block->data.resize(reference->file->ReadAt(block->data.data(), ReadBlockSize,
++                                                           static_cast<s64>(index * ReadBlockSize)));
++            }
++            block->used = ++reference->block_clock;
++            const u64 start = position - index * ReadBlockSize;
++            if (start >= block->data.size()) {
++                break;
++            }
++            const std::size_t count = std::min<std::size_t>(length - done, block->data.size() - start);
++            std::memcpy(data + done, block->data.data() + start, count);
++            done += count;
++            if (block->data.size() < ReadBlockSize) {
++                break;
++            }
++        }
++        return done;
 +    }
 +#endif
-+    if (reference->file->IsMappedFile()) {
-+        // The mapping already has the file's pages; a block cache would allocate 1 MiB even for a
-+        // read of a few hundred bytes.
-+        return reference->file->ReadAt(data, length, static_cast<s64>(offset));
-+    }
-+    if (length >= ReadBlockSize) {
-+        return reference->file->ReadAt(data, length, static_cast<s64>(offset));
-+    }
-+    std::size_t done = 0;
-+    while (done < length) {
-+        const u64 position = offset + done;
-+        const u64 index = position / ReadBlockSize;
-+        auto& blocks = reference->blocks;
-+        auto block = std::find_if(blocks.begin(), blocks.end(),
-+                                  [index](const auto& entry) { return entry.index == index; });
-+        if (block == blocks.end()) {
-+            if (blocks.size() < ReadBlocksPerFile) {
-+                block = blocks.emplace(blocks.end());
-+            } else {
-+                block = std::min_element(blocks.begin(), blocks.end(),
-+                                         [](const auto& a, const auto& b) { return a.used < b.used; });
-+            }
-+            block->index = index;
-+            block->data.resize(ReadBlockSize);
-+            block->data.resize(reference->file->ReadAt(block->data.data(), ReadBlockSize,
-+                                                       static_cast<s64>(index * ReadBlockSize)));
-+        }
-+        block->used = ++reference->block_clock;
-+        const u64 start = position - index * ReadBlockSize;
-+        if (start >= block->data.size()) {
-+            break;
-+        }
-+        const std::size_t count = std::min<std::size_t>(length - done, block->data.size() - start);
-+        std::memcpy(data + done, block->data.data() + start, count);
-+        done += count;
-+        if (block->data.size() < ReadBlockSize) {
-+            break;
-+        }
-+    }
-+    return done;
- }
- 
- std::size_t RealVfsFile::Write(const u8* data, std::size_t length, std::size_t offset) {
+     if (!reference->file || !reference->file->Seek(static_cast<s64>(offset))) {
+         return 0;
+     }
