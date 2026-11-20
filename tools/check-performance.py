@@ -5,7 +5,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 cache = Path((root / '.local/headless-cache').read_text().strip())
 generated = cache / 'native-local/headless'
-development = 'EDEN_DEV_PROFILE:BOOL=ON' in (generated.parent / 'CMakeCache.txt').read_text()
+config = (generated.parent / 'CMakeCache.txt').read_text()
+development = 'EDEN_DEV_PROFILE:BOOL=ON' in config
+vulkan = 'EDEN_PS5_VULKAN:BOOL=ON' in config
 
 for name in ('a32_interface.cpp', 'a64_interface.cpp', 'block_of_code.cpp',
              'arm_dynarmic_32.cpp', 'arm_dynarmic_64.cpp'):
@@ -46,11 +48,14 @@ assert 'Performance::Reset()' not in main
 assert 'Performance::Report()' not in main
 assert 'Settings::values.renderer_debug = false;' in main
 
-vulkan = (generated / 'vulkan_rasterizer.cpp').read_text()
-prepare = vulkan.split('void RasterizerVulkan::PrepareDraw', 1)[1].split(
-    'void RasterizerVulkan::CollectAttributeHandleRuns', 1)[0]
-lock = prepare.index('std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};')
-mark = prepare.index('draw_lock_wait', lock)
-collect = prepare.index('CollectAttributeHandleRuns', lock)
-assert lock < mark < collect, 'draw_lock_wait must end at the cache locks, before handle collection'
-print('ARM32/ARM64 JIT budgets and development-only CPU sampling PASS; draw lock wait ends at the locks')
+if vulkan:
+    # The rasterizer is generated only by the Vulkan port; the default native build has no copy.
+    rasterizer = (generated / 'vulkan_rasterizer.cpp').read_text()
+    prepare = rasterizer.split('void RasterizerVulkan::PrepareDraw', 1)[1].split(
+        'void RasterizerVulkan::CollectAttributeHandleRuns', 1)[0]
+    lock = prepare.index('std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};')
+    mark = prepare.index('draw_lock_wait', lock)
+    collect = prepare.index('CollectAttributeHandleRuns', lock)
+    assert lock < mark < collect, 'draw_lock_wait must end at the cache locks, before handle collection'
+print('ARM32/ARM64 JIT budgets and development-only CPU sampling PASS'
+      + ('; draw lock wait ends at the locks' if vulkan else ''))
