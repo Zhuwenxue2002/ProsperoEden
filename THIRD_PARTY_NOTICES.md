@@ -20,6 +20,7 @@ builds on the following projects, each under its own license.
   `licenses/hydrocarbon-MIT.txt` and `licenses/hydrocarbon-COPYING.md`.
 - **[nlohmann/json](https://github.com/nlohmann/json)** 3.12.0, MIT. The launcher
   frontend's JSON library, fetched as a pinned PE input (`tools/deps.json`).
+  License text: `licenses/nlohmann-json-LICENSE.MIT`.
 - **[FFmpeg](https://ffmpeg.org)**, LGPL-2.1-or-later. Built from Eden's pinned
   source with only the H.264, VP8 and VP9 decoders.
 - **[OpenSSL](https://www.openssl.org)**, Apache-2.0, and

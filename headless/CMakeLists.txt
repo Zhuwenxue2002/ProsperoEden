@@ -1595,6 +1595,8 @@ eden_patch(patch_source "        LOG_ERROR(Loader, \"Cannot load mods for invali
 # loose cheat file, goes into the game's with the cheats that were not chosen switched off.
 eden_patch(patch_source "out.Append(std::move(*res));"
     "Eden::Cheats::AppendList(out, std::move(*res), subdir->GetName());")
+eden_patch(patch_source "out.Append(std::move(*lower_res));"
+    "Eden::Cheats::AppendList(out, std::move(*lower_res), subdir->GetName());")
 eden_patch(patch_source "out.Append(parser.Parse(std::string_view(reinterpret_cast<const char*>(data.data()), data.size())));"
     "Eden::Cheats::AppendList(out, parser.Parse(std::string_view(reinterpret_cast<const char*>(data.data()), data.size())), name);")
 string(PREPEND patch_source "#include \"${EDEN_PORT_DIR}/cheats.h\"\n")

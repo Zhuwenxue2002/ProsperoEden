@@ -6,6 +6,8 @@
 #include "mods.h"
 #include "settings_store.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -271,9 +273,9 @@ void check_cheats(const fs::path& base) {
 }
 
 // The load path a game takes (PatchManager::CreateCheatList): a file with no master code gives
-// its first ordinary cheat ID 0. Switching that cheat off must not mistake it for a master code.
+// its first ordinary cheat ID 0. Switching that cheat off must not mistake it for a master code,
+// whether the Build ID in the file name is upper or lower case.
 bool check_cheat_load_path(const fs::path& base) {
-    const std::uint64_t game = 0x0100BBBB00006000ULL;
     const fs::path load = base / "load";
     const fs::path nand = base / "nand";
     const fs::path sdmc = base / "sdmc";
@@ -282,8 +284,13 @@ bool check_cheat_load_path(const fs::path& base) {
     fs::create_directories(nand);
     fs::create_directories(sdmc);
     fs::create_directories(dump);
-    write_text(load / "0100BBBB00006000" / "No master" / "cheats" / "1111222233334444.txt",
-               "[First]\n04000000 00000001 00000001\n[Second]\n04000000 00000002 00000002\n");
+    // A Build ID with A-F exercises both spellings the patch manager tries.
+    FileSys::PatchManager::BuildID build_id{};
+    const std::array<u8, 8> id{0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08};
+    std::copy(id.begin(), id.end(), build_id.begin());
+    const std::string cheats = "[First]\n04000000 00000001 00000001\n[Second]\n04000000 00000002 00000002\n";
+    write_text(load / "0100BBBB00006000" / "Upper case" / "cheats" / "A1B2C3D4E5F60708.txt", cheats);
+    write_text(load / "0100CCCC00006000" / "Lower case" / "cheats" / "a1b2c3d4e5f60708.txt", cheats);
     Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir, load);
     Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, nand);
     Common::FS::SetEdenPath(Common::FS::EdenPath::SDMCDir, sdmc);
@@ -303,17 +310,21 @@ bool check_cheat_load_path(const fs::path& base) {
         system.Initialize();
         system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
         FileSys::ManualContentProvider contents;
-        const FileSys::PatchManager patch_manager(game, system.GetFileSystemController(), contents);
-        FileSys::PatchManager::BuildID build_id{};
-        for (std::size_t i = 0; i < 8; ++i)
-            build_id[i] = static_cast<u8>(i < 2 ? 0x11 : i < 4 ? 0x22 : i < 6 ? 0x33 : 0x44);
-        Eden::Cheats::Off() = {Eden::Cheats::Key("No master", "First")};
-        const auto list = patch_manager.CreateCheatList(build_id);
-        check(list.cheats.size() == 2, "the file's two ordinary cheats load");
-        check(list.cheats[0].cheat_id == 0 && !list.cheats[0].is_master,
-              "the first ordinary cheat takes ID 0 without a master code");
-        check(!list.cheats[0].enabled, "the first ordinary cheat is disabled");
-        check(list.cheats[1].enabled, "the other ordinary cheat still runs");
+        const auto check_file = [&](std::uint64_t game, const char* mod, const char* label) {
+            Eden::Cheats::Off() = {Eden::Cheats::Key(mod, "First")};
+            const FileSys::PatchManager patch_manager(game, system.GetFileSystemController(), contents);
+            const auto list = patch_manager.CreateCheatList(build_id);
+            const std::string prefix = std::string(label) + ": ";
+            check(list.cheats.size() == 2, (prefix + "the file's two ordinary cheats load").c_str());
+            if (list.cheats.size() == 2) {
+                check(list.cheats[0].cheat_id == 0 && !list.cheats[0].is_master,
+                      (prefix + "the first ordinary cheat takes ID 0 without a master code").c_str());
+                check(!list.cheats[0].enabled, (prefix + "the first ordinary cheat is disabled").c_str());
+                check(list.cheats[1].enabled, (prefix + "the second ordinary cheat still runs").c_str());
+            }
+        };
+        check_file(0x0100BBBB00006000ULL, "Upper case", "upper-case Build ID");
+        check_file(0x0100CCCC00006000ULL, "Lower case", "lower-case Build ID");
     }
     Eden::Cheats::Off().clear();
     return ok;

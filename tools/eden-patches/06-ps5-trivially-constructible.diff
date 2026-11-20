@@ -1,75 +1,96 @@
 --- a/src/audio_core/adsp/apps/opus/opus_decode_object.h
 +++ b/src/audio_core/adsp/apps/opus/opus_decode_object.h
-@@ -36,6 +36,6 @@
+@@ -36,6 +36,10 @@
      u32 final_range;
      LibOpusDecoder* decoder;
  };
--static_assert(std::is_trivially_constructible_v<OpusDecodeObject>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(OpusDecodeObject));
++#else
+ static_assert(std::is_trivially_constructible_v<OpusDecodeObject>);
++#endif
  
  } // namespace AudioCore::ADSP::OpusDecoder
 --- a/src/audio_core/adsp/apps/opus/opus_multistream_decode_object.h
 +++ b/src/audio_core/adsp/apps/opus/opus_multistream_decode_object.h
-@@ -37,6 +37,6 @@
+@@ -37,6 +37,10 @@
      u32 final_range;
      LibOpusMSDecoder* decoder;
  };
--static_assert(std::is_trivially_constructible_v<OpusMultiStreamDecodeObject>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(OpusMultiStreamDecodeObject));
++#else
+ static_assert(std::is_trivially_constructible_v<OpusMultiStreamDecodeObject>);
++#endif
  
  } // namespace AudioCore::ADSP::OpusDecoder
 --- a/src/video_core/renderer_opengl/gl_compute_pipeline.h
 +++ b/src/video_core/renderer_opengl/gl_compute_pipeline.h
-@@ -44,7 +44,7 @@
+@@ -44,7 +44,11 @@
  };
  static_assert(std::has_unique_object_representations_v<ComputePipelineKey>);
  static_assert(std::is_trivially_copyable_v<ComputePipelineKey>);
--static_assert(std::is_trivially_constructible_v<ComputePipelineKey>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(ComputePipelineKey));
++#else
+ static_assert(std::is_trivially_constructible_v<ComputePipelineKey>);
++#endif
  
  class ComputePipeline {
  public:
 --- a/src/video_core/renderer_opengl/gl_graphics_pipeline.h
 +++ b/src/video_core/renderer_opengl/gl_graphics_pipeline.h
-@@ -70,7 +70,7 @@
+@@ -70,7 +70,11 @@
  };
  static_assert(std::has_unique_object_representations_v<GraphicsPipelineKey>);
  static_assert(std::is_trivially_copyable_v<GraphicsPipelineKey>);
--static_assert(std::is_trivially_constructible_v<GraphicsPipelineKey>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(GraphicsPipelineKey));
++#else
+ static_assert(std::is_trivially_constructible_v<GraphicsPipelineKey>);
++#endif
  
  class GraphicsPipeline {
  public:
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
-@@ -50,7 +50,7 @@
+@@ -50,7 +50,11 @@
  };
  static_assert(std::has_unique_object_representations_v<GraphicsPipelineCacheKey>);
  static_assert(std::is_trivially_copyable_v<GraphicsPipelineCacheKey>);
--static_assert(std::is_trivially_constructible_v<GraphicsPipelineCacheKey>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(GraphicsPipelineCacheKey));
++#else
+ static_assert(std::is_trivially_constructible_v<GraphicsPipelineCacheKey>);
++#endif
  
  } // namespace Vulkan
  
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
-@@ -64,7 +64,7 @@
+@@ -64,7 +64,11 @@
  };
  static_assert(std::has_unique_object_representations_v<ComputePipelineCacheKey>);
  static_assert(std::is_trivially_copyable_v<ComputePipelineCacheKey>);
--static_assert(std::is_trivially_constructible_v<ComputePipelineCacheKey>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(ComputePipelineCacheKey));
++#else
+ static_assert(std::is_trivially_constructible_v<ComputePipelineCacheKey>);
++#endif
  
  } // namespace Vulkan
  
 --- a/src/video_core/renderer_vulkan/fixed_pipeline_state.h
 +++ b/src/video_core/renderer_vulkan/fixed_pipeline_state.h
-@@ -304,7 +304,7 @@
+@@ -304,7 +304,11 @@
  };
  static_assert(std::has_unique_object_representations_v<FixedPipelineState>);
  static_assert(std::is_trivially_copyable_v<FixedPipelineState>);
--static_assert(std::is_trivially_constructible_v<FixedPipelineState>);
++#if defined(__PROSPERO__)
 +static_assert(__is_trivially_constructible(FixedPipelineState));
++#else
+ static_assert(std::is_trivially_constructible_v<FixedPipelineState>);
++#endif
  
  } // namespace Vulkan
  
