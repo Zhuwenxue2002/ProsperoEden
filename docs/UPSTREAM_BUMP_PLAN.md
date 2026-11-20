@@ -26,10 +26,13 @@ ps5-homebrew-ui is one commit ahead and we only take three theme files from it.
 1. **One layer per commit.** A layer is one input (or one tightly bound pair) moving. If a layer
    cannot be made to work, it is dropped whole, not partly.
 2. **Every layer ends green or it ends.** Green means: the cloud build produces a ZIP *and* the
-   console starts it and plays the test game. A layer that does not reach both is reverted, not
-   carried into the next one.
-3. **Tag each green layer** (`bump/L0-probe`, `bump/L1-driver`, …). Rolling back is
-   `git reset --hard bump/<last-green>` and nothing else.
+   console starts it and plays the test game. A layer that does not reach both is rolled back,
+   not carried into the next one.
+3. **Tag each green layer and keep its accepted ZIP** (`bump/L0-probe`, `bump/L1-driver`, …). A
+   tag is a source checkpoint, not a rollback package: on the console, rolling back means
+   installing the ZIP that layer was accepted with. If that ZIP is gone and the layer has to be
+   rebuilt, follow [Rolling back a layer](#rolling-back-a-layer); do not rebuild it in the
+   worktree that built a later layer.
 4. **Nothing on `main` moves.** Releases keep coming from the current pins until the whole chain is
    green, at which point the branch merges.
 5. **The port's glue is the thing being protected, not the version number.** The 4 patches, 30
@@ -243,17 +246,55 @@ The same short list every layer, so a regression is attributed to the layer that
 
 Anything that fails here is a layer failure, not a detail to fix "later in the same layer".
 
+## Rolling back a layer
+
+**On the console, install the accepted ZIP.** For L1 that is `ProsperoEden-v1.005.000.zip`,
+SHA-256 `37a418a64e0d81af…`, recorded in `REBUILD_BASELINE.md`. That is the package the console
+accepted; rebuilding the tag does not reproduce the same artifact and is not a rollback. Every
+layer currently uses the same ZIP name, so keep the accepted file with its build record and
+identify it by its digest. Settings and saves under `/data/prosperoeden` stay in place, as with any
+other update.
+
+**Only rebuild from source when the accepted ZIP is unavailable, and then never in the worktree
+that built a later layer.** `git reset --hard bump/<last-green>` resets tracked files but leaves
+`build/`, `dist/` and the per-checkout build cache under `~/.cache/ps5-eden-headless.*` untouched.
+The L1 tag's `tools/build-headless-native.sh` also predates the per-archive `native-local` guard,
+so it reuses the `native-local` directory that L2 filled. The L1 source archive keeps its original
+timestamps, which can be older than L2's object files, so Ninja can skip recompilation and link L2
+objects into the L1 package. Use a separate worktree, created as a sibling of the main checkout so
+the `../mihawk-*` and `../ps5-native-app-boilerplate` dependencies still resolve, and give it a
+fresh cache:
+
+```sh
+git worktree add ../ProsperoEden-rollback-L1 bump/L1-driver
+cd ../ProsperoEden-rollback-L1
+cache=$(mktemp -d)
+XDG_CACHE_HOME=$cache make deps deps-status release
+```
+
+If the tag was never created, use the L1 commit from `REBUILD_BASELINE.md` (`8f07e7e`) instead of
+the tag. `make deps-status` must report the L1 pins (Eden `67bada77`) before packaging. Record the
+rebuilt ZIP's SHA-256, run the console smoke test, and only then use it; do not overwrite the
+accepted L1 ZIP with the rebuild. `XDG_CACHE_HOME` keeps the rebuild out of both the L2 worktree's
+cache and the default cache; remove `$cache` when done.
+
+This procedure covers PE's build and packaging. Eden's general defects stay recorded as upstream
+version-selection risks under `AGENTS.md`; a rollback must not grow a local patch for them.
+
 ## When to stop
 
 - Layer 0 shows the thick wall **and** Layer 1's SDK move does not remove it: stop at Layer 2, and
   put "track upstream's toolchain requirements" on the roadmap instead of forcing Layer 3.
 - A layer needs more than its own commit's worth of feature decisions (Layer 2's collisions
   turning into redesigns): stop, land what is green, and split the rest into its own plan.
-- Two console rounds in a row fail the same smoke test with no explanation: revert to the last
-  green tag. An old pin that works beats a new one that half works.
+- Two console rounds in a row fail the same smoke test with no explanation: roll back to the last
+  green layer's accepted ZIP (see [Rolling back a layer](#rolling-back-a-layer)). An old pin that
+  works beats a new one that half works.
 
 ## Recording it
 
-Each green layer: a commit that names the pins it moved, and a line in this file under its layer
-saying what actually broke and what the cost was. A release that ships the chain: one changelog
-section, written for players (what got better), not as a list of commit hashes.
+Each green layer: a commit that names the pins it moved, a line in this file under its layer
+saying what actually broke and what the cost was, and the accepted Release ZIP's name and SHA-256
+kept with the build record. The hash identifies the package; the ZIP is what a console rollback
+installs. A release that ships the chain: one changelog section, written for players (what got
+better), not as a list of commit hashes.
