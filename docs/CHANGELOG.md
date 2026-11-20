@@ -2,7 +2,7 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
-## Unreleased
+## v1.005.001
 
 - **ProsperoEden reaches its data through the ShadowMountPlus mount.** The app folder, `/data/prosperoeden` and your game files come from the storage volumes ShadowMountPlus mounts into the app's sandbox, so it now needs [ShadowMountPlus 1.7beta12](https://github.com/drakmor/ShadowMountPlus/releases/tag/1.7beta12) or newer. On a console where the app runs without that mount, the home screen says that it could not get access to the console's storage, so it cannot read your settings, saves and games, and no game starts; the logs stay in `/download0`. For older installs, the startup migration can copy legacy saves and settings or move game files from the old app folder into `/data/prosperoeden` when storage is available.
 - **The bundled Lapy helper is gone.** ProsperoEden no longer builds, carries or sends a one-shot [Lapy](https://github.com/ArkSama/PS5-Lapy-JB-Daemon) elevation helper: the app asks for no filesystem elevation of its own, and the package no longer contains `lapy.elf`, `lapy-manifest.json` and `licenses/Lapy-MIT.txt`. Updates from the menu still go through the console's local ELF loader on TCP port 9021.
