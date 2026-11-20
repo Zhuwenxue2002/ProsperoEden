@@ -2872,6 +2872,7 @@ ${paths_source}")
     # The console SDK's libc++ cannot format the hydrocarbon module's enum types through
     # std::format (the host libc++ can): log the numeric values instead.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/net/net.cpp" net_source)
+    string(REPLACE "#include \"net.h\"" "#include \"common/net/net.h\"" net_source "${net_source}")
     string(REPLACE "res.error()" "static_cast<int>(res.error())" net_source "${net_source}")
     string(REPLACE "res->status_code, url" "static_cast<int>(res->status_code), url" net_source "${net_source}")
     write_derived("${PORT_BUILD_DIR}/net.cpp" "${net_source}")
