@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise actual diagnostics, live thread clocks and unavailable-clock reporting."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -104,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='eden-startup-') as directory:
     directory = Path(directory)
     (directory / 'check.cpp').write_text(code)
     executable = directory / 'check'
-    subprocess.run(['clang++-21', '-std=c++23', '-stdlib=libc++', '-O2', '-pthread', '-DARCHITECTURE_x86_64',
+    subprocess.run([os.environ.get('CXX', 'clang++-21'), '-std=c++23', '-stdlib=libc++', '-O2', '-pthread', '-DARCHITECTURE_x86_64',
                     '-I', str(root / 'headless'), '-I', str(root / 'src'), '-I', str(source),
                     str(directory / 'check.cpp'), str(root / 'headless/performance.cpp'),
                     str(root / 'src/memory_pages.cpp'), str(source / 'common/cpu_features.cpp'),

@@ -130,7 +130,11 @@ and libc++ 21 for the host test build (Eden needs Clang 19 and up), `cmake`, `ni
 `ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
 `flex`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
 
-**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`.
+**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the Linux host test build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path.
+
+The PS5 target compiles its C++ against the libc++ headers shipped by the Payload SDK
+(`tools/ps5.cmake`: `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`); it does not pass
+`-stdlib=libc++`, so the host's libc++ is never mixed into the console build.
 
 RADV's host tools (`mesa_clc`, `vtn_bindgen2`) are built against the host's LLVM 21: its
 development files, Clang 21 libraries, libclc and the SPIR-V LLVM translator. The Payload SDK's

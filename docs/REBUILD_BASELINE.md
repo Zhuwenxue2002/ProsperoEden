@@ -336,8 +336,10 @@
 - 依赖变化：Eden `8e81d8478` → `d85bad892`（GitHub mirror archive，sha256
   `7491f0d7e6958c37bb7408f3b67ee05458671249bfdba83ab2ceb2a2f4df2084`）；移除 fmt 输入，
   端口前端继续使用固定版本的 nlohmann/json 3.12.0（单头文件）。
-- 工具链：`d85bad892` 要求 Clang 19+。PS5 构建从 clang-18 换到 clang-21，并显式使用
-  libc++ 21（`-stdlib=libc++`）；Linux 宿主测试同样使用 clang-21 + libc++ 21。
+- 工具链：`d85bad892` 要求 Clang 19+。PS5 构建从 clang-18 换到 clang-21，C++ 标准库使用
+  Payload SDK 自带的 libc++ 头文件（`tools/ps5.cmake` 的
+  `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`），不传 `-stdlib=libc++`，避免混入宿主
+  libc++；Linux 宿主测试使用 clang-21 + libc++ 21。
 - 依赖替换：Eden 自己的 JSON/HTTP 已换成 jacinth/hydrocarbon（C++20 模块）；端口前端的
   `nlohmann/json` 保留为 PE 输入。`fmt` 在端口 glue 中改为 `std::format`，包括
   `headless/main.cpp`、`crash_site.h`、`watch.h` 以及 `headless/CMakeLists.txt` 注入的
@@ -351,7 +353,7 @@
   save-sync、shader cache、settings、devices 等检查通过。`check-heap-growth.py` 的 TSAN 子用例
   被 SIGKILL（容器约 6 GB 内存，与 L2 基线同因），`check-remote` 缺 libcurl 头、`check-romm`
   未开 ROMM_CHECK，均按环境限制记录。
-- 云端构建：[run 44724635775](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44721627798)，
+- 云端构建：[run 44724635775](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44724635775)，
   `success`，`ProsperoEden-v1.005.000.zip` sha256
   `f6cff223fecd12ff19fa797a5c534c795399c6b168f5df0cb802599de24ba19e`
   ；ZIP 校验、NSO/内存、音频关闭、mods、profiles、save-sync 等构建后检查通过

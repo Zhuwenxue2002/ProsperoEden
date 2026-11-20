@@ -4,6 +4,10 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+# Nix sets HOST_CC/HOST_CXX to its Clang wrapper with libc++; a developer machine uses the
+# versioned distro compilers.
+host_cc=${HOST_CC:-clang-21}
+host_cxx=${HOST_CXX:-clang++-21}
 mkdir -p .local build/headless-host build/fixture
 bash tools/build-core-fixture.sh
 # Thousands of dependency files and compiler checks are slow across /mnt/c.
@@ -66,7 +70,7 @@ if target.read_text() != text:
     (pathlib.Path(sys.argv[2]) / '_deps/ffmpeg-build/Makefile').unlink(missing_ok=True)
 PY
 cmake -S "$eden" -B "$build" -G Ninja \
-    -DCMAKE_C_COMPILER=clang-21 -DCMAKE_CXX_COMPILER=clang++-21 \
+    -DCMAKE_C_COMPILER="$host_cc" -DCMAKE_CXX_COMPILER="$host_cxx" \
     -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -DEDEN_HOST_ASAN=OFF \
     -DCMAKE_PROJECT_yuzu_INCLUDE="$root/headless/inject.cmake" \
     -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF \

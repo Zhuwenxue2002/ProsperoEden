@@ -13,9 +13,15 @@
 #include <string>
 #include <vector>
 
+#include "common/fs/path_util.h"
+#include "common/settings.h"
+#include "core/core.h"
 #include "core/file_sys/ips_layer.h"
-#include "core/memory/cheat_engine.h"
+#include "core/file_sys/patch_manager.h"
+#include "core/file_sys/registered_cache.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/hle/service/filesystem/filesystem.h"
+#include "core/memory/cheat_engine.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -264,6 +270,55 @@ void check_cheats(const fs::path& base) {
             "a long name");
 }
 
+// The load path a game takes (PatchManager::CreateCheatList): a file with no master code gives
+// its first ordinary cheat ID 0. Switching that cheat off must not mistake it for a master code.
+bool check_cheat_load_path(const fs::path& base) {
+    const std::uint64_t game = 0x0100BBBB00006000ULL;
+    const fs::path load = base / "load";
+    const fs::path nand = base / "nand";
+    const fs::path sdmc = base / "sdmc";
+    const fs::path dump = base / "dump";
+    fs::create_directories(load);
+    fs::create_directories(nand);
+    fs::create_directories(sdmc);
+    fs::create_directories(dump);
+    write_text(load / "0100BBBB00006000" / "No master" / "cheats" / "1111222233334444.txt",
+               "[First]\n04000000 00000001 00000001\n[Second]\n04000000 00000002 00000002\n");
+    Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir, load);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, nand);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::SDMCDir, sdmc);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::DumpDir, dump);
+    Settings::values.enable_cheats_by_default = true;
+    // A failed check leaves through this function's return, so the system's threads are
+    // stopped by its destructor instead of std::exit() leaving them running.
+    bool ok = true;
+    const auto check = [&](bool condition, const char* what) {
+        if (!condition) {
+            std::fprintf(stderr, "Mods FAIL: %s\n", what);
+            ok = false;
+        }
+    };
+    {
+        Core::System system;
+        system.Initialize();
+        system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+        FileSys::ManualContentProvider contents;
+        const FileSys::PatchManager patch_manager(game, system.GetFileSystemController(), contents);
+        FileSys::PatchManager::BuildID build_id{};
+        for (std::size_t i = 0; i < 8; ++i)
+            build_id[i] = static_cast<u8>(i < 2 ? 0x11 : i < 4 ? 0x22 : i < 6 ? 0x33 : 0x44);
+        Eden::Cheats::Off() = {Eden::Cheats::Key("No master", "First")};
+        const auto list = patch_manager.CreateCheatList(build_id);
+        check(list.cheats.size() == 2, "the file's two ordinary cheats load");
+        check(list.cheats[0].cheat_id == 0 && !list.cheats[0].is_master,
+              "the first ordinary cheat takes ID 0 without a master code");
+        check(!list.cheats[0].enabled, "the first ordinary cheat is disabled");
+        check(list.cheats[1].enabled, "the other ordinary cheat still runs");
+    }
+    Eden::Cheats::Off().clear();
+    return ok;
+}
+
 // The launcher's Cheats list apart from its Mods list (issue 132): every cheat of the game,
 // however its file came, and what the game's Mods and Cheats switches tell Eden.
 void check_cheats_list(const fs::path& base) {
@@ -425,6 +480,7 @@ int main() {
     check_pchtxt();
     check_listing(base);
     check_cheats(base);
+    require(check_cheat_load_path(base), "the cheat load path check");
     check_game_folder(base);
     check_cheats_list(base);
     check_settings(base);

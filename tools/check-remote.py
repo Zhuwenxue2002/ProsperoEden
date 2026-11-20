@@ -9,7 +9,7 @@ and runs it: what the download sources and the save sync need no server for, and
 tools/romm-mock-server.py and tools/ftp-mock-server.py, the cases a real RomM and ftpsrv do not
 show on demand. Their basic workings are checked against real RomM servers and ftpsrv by
 tools/check-romm.py. Needs libcurl's headers (libcurl4-openssl-dev), OpenSSL's (libssl-dev) and
-nlohmann/json's (nlohmann-json3-dev, or the copy Eden's build fetched); CURL_INCLUDE,
+nlohmann/json's (the PE-pinned copy in `.deps`, or nlohmann-json3-dev); CURL_INCLUDE,
 JSON_INCLUDE and CURL_LIBRARY name other places for them. Without the headers it says so and is
 skipped.
 """
@@ -26,11 +26,14 @@ HEADLESS = ROOT / "headless"
 
 
 def find_json():
-    """A folder holding nlohmann/json.hpp: the system's, or the copy Eden's build fetched."""
+    """The include folder holding nlohmann/json.hpp: the PE-pinned copy first, then the system's."""
+    pinned = ROOT / ".deps/nlohmann-json-3.12.0"
+    if (pinned / "nlohmann/json.hpp").exists():
+        return pinned
     for folder in ("/usr/include", "/usr/local/include"):
         if (Path(folder) / "nlohmann/json.hpp").exists():
             return None
-    # This checkout's build cache (docs/BUILDING.md), where Eden's configure step put its packages.
+    # Older checkouts kept Eden's configure-time package cache instead.
     for base in [ROOT / ".deps", *sorted(Path.home().glob(".cache/ps5-eden-headless.*"))]:
         if base.is_dir():
             for header in base.glob("**/single_include/nlohmann/json.hpp"):

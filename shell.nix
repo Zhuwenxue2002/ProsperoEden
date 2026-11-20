@@ -207,6 +207,12 @@ pkgs.mkShell {
   env = {
     # sourced by every non-interactive bash; restores our PATH after scripts reset it
     BASH_ENV = "${bashEnv}";
+    # Host builds use nixpkgs' Clang wrapper with libc++: its headers and link path go with the
+    # compiler, which the unwrapped driver alone does not provide (`<print>` needs libc++).
+    HOST_CC = "${llvm21.libcxxClang}/bin/clang";
+    HOST_CXX = "${llvm21.libcxxClang}/bin/clang++";
+    CC = "${llvm21.libcxxClang}/bin/clang";
+    CXX = "${llvm21.libcxxClang}/bin/clang++";
     # Payload SDK wrappers select the LLVM install; the shim reports our bindir/libdir
     LLVM_CONFIG = "${shimBin}/bin/llvm-config";
     # shimLib/llvmspirv for LLVM 21 host tools; gcc runtime for -fuse-ld=lld links

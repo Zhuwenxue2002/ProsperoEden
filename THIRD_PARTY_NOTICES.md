@@ -7,10 +7,19 @@ builds on the following projects, each under its own license.
 
 - **[Eden](https://github.com/eden-emulator/mirror)**, GPL-3.0-or-later. The emulator core, built
   from the commit pinned in `UPSTREAM.json`, together with the dependencies Eden
-  fetches and pins itself: Dynarmic, Boost, fmt, xbyak, zstd, lz4, Opus, SDL3,
+  fetches and pins itself: Dynarmic, Boost, xbyak, zstd, lz4, Opus, SDL3,
   simpleini, sirit, SPIRV-Headers, Vulkan-Headers, Vulkan-Utility-Libraries,
-  Vulkan Memory Allocator, ENet, frozen, cpp-httplib, nlohmann/json, and the time
-  zone data. Each keeps its upstream license.
+  Vulkan Memory Allocator, ENet, frozen, jacinth, hydrocarbon, and the time zone
+  data. Each keeps its upstream license.
+- **[jacinth](https://github.com/crueter/jacinth)** 0.1.0, MIT, Copyright © 2026
+  crueter. Eden's JSON library. License text: `licenses/jacinth-MIT.txt`.
+- **[hydrocarbon](https://github.com/crueter/hydrocarbon)** `f4ec2a3754`, MIT,
+  Copyright © 2026 crueter. Eden's HTTP/HTTPS library; it includes code from
+  requests.h (MIT, Copyright © 2025 Daniele Migliore) and cpp-httplib (MIT,
+  Copyright © 2017 yhirose). License and those terms:
+  `licenses/hydrocarbon-MIT.txt` and `licenses/hydrocarbon-COPYING.md`.
+- **[nlohmann/json](https://github.com/nlohmann/json)** 3.12.0, MIT. The launcher
+  frontend's JSON library, fetched as a pinned PE input (`tools/deps.json`).
 - **[FFmpeg](https://ffmpeg.org)**, LGPL-2.1-or-later. Built from Eden's pinned
   source with only the H.264, VP8 and VP9 decoders.
 - **[OpenSSL](https://www.openssl.org)**, Apache-2.0, and
