@@ -5,6 +5,11 @@ if(NOT EDEN_VULKAN_DRIVER MATCHES "^(CUSTOM|RADV)$")
     message(FATAL_ERROR "EDEN_VULKAN_DRIVER must be CUSTOM or RADV")
 endif()
 set(PORT_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+# The PS5 SDK's arpa/netdb headers do not pull in netinet/in.h, where IPPROTO_TCP is
+# defined; hydrocarbon's socket module names the constant in its connect hints.
+if(PS5_NATIVE AND TARGET hydrocarbon)
+    target_compile_definitions(hydrocarbon PRIVATE IPPROTO_TCP=6)
+endif()
 set(PORT_BUILD_DIR "${CMAKE_BINARY_DIR}/headless")
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).
 include("${CMAKE_CURRENT_LIST_DIR}/dynarmic/shared-jit.cmake")
