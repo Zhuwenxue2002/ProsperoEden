@@ -1,5 +1,8 @@
 # Public room browser
 
+> The host checks named below were removed with the host test suite. Current validation is the
+> cloud Release build and on-console sessions.
+
 Prepared locally and validated on .40; publication to the existing multiplayer PR was
 authorized after the G2 result below. Earlier local-only and deferred-test notes are historical.
 

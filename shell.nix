@@ -221,7 +221,7 @@ pkgs.mkShell {
     CC = "${llvm21.libcxxClang}/bin/clang";
     CXX = "${llvm21.libcxxClang}/bin/clang++";
     # CMake finds llvm21.clang's unwrapped scanner before PATH; hand it the wrapper that
-    # carries the same libc++/libc search paths as HOST_CXX for `make test`'s module scan.
+    # carries the same libc++/libc search paths as HOST_CXX for the host module scan.
     HOST_CLANG_SCAN_DEPS = "${clangTools}/bin/clang-scan-deps";
     # Payload SDK wrappers select the LLVM install; the shim reports our bindir/libdir
     LLVM_CONFIG = "${shimBin}/bin/llvm-config";

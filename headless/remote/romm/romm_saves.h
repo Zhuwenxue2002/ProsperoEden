@@ -30,7 +30,7 @@
 
 namespace Eden::Remote::Romm {
 
-// The oldest RomM the save sync takes: the oldest it was checked with (tools/check-romm.py). An
+// The oldest RomM the save sync takes: the oldest it was checked with. An
 // older server is not synced with; every sync says so.
 inline constexpr char kMinimumVersion[] = "5.0.0";
 

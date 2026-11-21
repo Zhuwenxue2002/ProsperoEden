@@ -1,5 +1,8 @@
 # Local wireless rooms: implementation status
 
+> The host checks named below were removed with the host test suite. Current validation is the
+> cloud Release build and on-console sessions.
+
 Work is rebased onto upstream `main` at `351057f` (2026-10-10), on branch
 `feature/ldn-rooms`. The source inspection in [the implementation plan](MULTIPLAYER_PLAN.md)
 predates this checkout; the new work does not include the old development branch's changes.

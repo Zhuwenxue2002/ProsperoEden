@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A release build applies the "performance" settings of the settings file (settings_store.h).
 
-headless/preferences_check.cpp checks how they are stored. This checks that the session reads
-them for the game it starts and hands each one to the emulator, outside the development-only
-dev-settings block, and that the block list is off unless the settings turn it on.
+This checks that the session reads them for the game it starts and hands each one to the emulator,
+outside the development-only dev-settings block, and that the block list is off unless the settings
+turn it on.
 """
 from pathlib import Path
 

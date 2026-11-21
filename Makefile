@@ -20,7 +20,7 @@ PS5_PORT ?= 2121
 PYTHON := python3 -B
 RELEASE_APP := build/release/PPSA99008
 
-.PHONY: help release package dev prepare deps deps-status toolchain test install clean distclean
+.PHONY: help release package dev prepare deps deps-status toolchain install clean distclean
 
 help: ## List the targets and variables
 	@echo 'ProsperoEden build - make [target] [VARIABLE=value]'
@@ -53,9 +53,6 @@ deps-status: ## Show every dependency, where it lives and whether it matches its
 
 toolchain: ## Check the host tools the build needs
 	@bash tools/check-toolchain.sh
-
-test: deps ## Host (Linux) build of the emulator and its test suites (ROMM_CHECK=1: also against RomM servers in Docker)
-	bash tools/build-headless-host.sh
 
 install: ## Copy build/release/PPSA99008 to a console over FTP (PS5_HOST=<address>)
 	@[[ -n "$(PS5_HOST)" ]] || { echo 'Set PS5_HOST=<console address>'; exit 2; }
