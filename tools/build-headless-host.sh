@@ -4,6 +4,25 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+# Nix sets HOST_CC/HOST_CXX to its Clang wrapper with libc++; a developer machine uses the
+# versioned distro compilers.
+host_cc=${HOST_CC:-clang-21}
+host_cxx=${HOST_CXX:-clang++-21}
+# Nix sets this to its clang-tools wrapper, whose scanner carries the same libc++/libc
+# include paths as HOST_CXX (NixOS/nixpkgs#452260). CMake's default lookup would pick
+# llvm's unwrapped clang-scan-deps instead, which cannot find <chrono> and other headers.
+scan_deps=()
+if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
+    scan_deps=(-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$HOST_CLANG_SCAN_DEPS")
+fi
+# nixpkgs' libcxxClang wrapper already selects libc++; passing -stdlib=libc++ again
+# only makes the driver warn, which sirit's -Werror turns into a hard failure. Set the
+# cache entries to empty instead of omitting them: CMake would otherwise keep the values
+# an earlier build of this directory wrote, and the warning would come back on reuse.
+stdlib_flags=(-DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++)
+if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
+    stdlib_flags=(-DCMAKE_CXX_FLAGS= -DCMAKE_EXE_LINKER_FLAGS=)
+fi
 mkdir -p .local build/headless-host build/fixture
 bash tools/build-core-fixture.sh
 # Thousands of dependency files and compiler checks are slow across /mnt/c.
@@ -17,14 +36,14 @@ fi
 scratch=$(cat .local/headless-cache)
 [[ "$scratch" == "$cache_parent"/ps5-eden-headless.* && "$(cat "$scratch/owner")" == "$root" ]]
 eden="$scratch/source"
-eden_archive=eden-8e81d8478.tar.gz
+eden_archive=eden-d85bad892.tar.gz
 source_changed=0
 # As in prepare-build.sh: a tree unpacked from another archive is another Eden revision.
 if [[ ! -f "$eden/CMakeLists.txt" || $(cat "$eden/.unpacked-from" 2>/dev/null) != "$eden_archive" ]]; then
     source_changed=1
     python3 - <<'PY'
 import hashlib, json, pathlib
-p = pathlib.Path('.deps/eden-8e81d8478.tar.gz')
+p = pathlib.Path('.deps/eden-d85bad892.tar.gz')
 assert hashlib.sha256(p.read_bytes()).hexdigest() == json.loads(pathlib.Path('UPSTREAM.json').read_text())['archives'][p.name]
 PY
     if [[ -d $eden/.cache ]]; then rm -rf "$scratch/source-cache" && mv "$eden/.cache" "$scratch/source-cache"; fi
@@ -34,15 +53,32 @@ PY
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
     printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' '8e81d847811111e07d9f1c0f4425cd452c64af18' > "$eden/GIT-COMMIT"
+printf '%s\n' 'd85bad89248fcae68f812d7e1c937436261404cb' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # Same patch step as make prepare: a clean host cache gets the fixes too.
 bash "$root/tools/apply-eden-patches.sh" "$eden" "$eden_archive"
-# A build directory belongs to the source tree it was configured from. Archives keep the
-# sources' original timestamps, so a build left from an older Eden can consider the new sources
-# older than its objects and skip them. Drop it when the source or the archive changes.
+# A build directory belongs to the source tree and toolchain it was configured from. Archives
+# keep the sources' original timestamps, so a build left from an older Eden can consider the new
+# sources older than its objects and skip them. CMake also discards its cache when the compiler
+# path changes, and then loses the include hook, module scanner and options this script passes.
+# Drop the build directory for either change; the source cache below it keeps the downloads.
 build="$scratch/build"
-if [[ $source_changed == 1 || $(cat "$build/.eden-archive" 2>/dev/null) != "$eden_archive" ]]; then
+resolve_build_tool() {
+    local tool=$1 resolved
+    resolved=$(command -v -- "$tool" 2>/dev/null || true)
+    printf '%s' "${resolved:-$tool}"
+}
+scan_deps_tool=${HOST_CLANG_SCAN_DEPS:-}
+if [[ -z $scan_deps_tool ]]; then
+    scan_deps_tool=$(command -v clang-scan-deps-21 2>/dev/null || command -v clang-scan-deps 2>/dev/null || true)
+fi
+build_toolchain=$(printf '%s\n' \
+    "$(resolve_build_tool "$host_cc")" \
+    "$(resolve_build_tool "$host_cxx")" \
+    "$(resolve_build_tool "$scan_deps_tool")")
+if [[ $source_changed == 1 ]] ||
+   [[ $(cat "$build/.eden-archive" 2>/dev/null) != "$eden_archive" ]] ||
+   [[ $(cat "$build/.toolchain" 2>/dev/null) != "$build_toolchain" ]]; then
     rm -rf "$build"
 fi
 mkdir -p "$build"
@@ -51,7 +87,7 @@ printf '%s\n' "$eden_archive" > "$build/.eden-archive"
 # Keep the derivative in our cache and regenerate its Makefile when it changes.
 python3 - "$eden" "$build" <<'PY'
 import pathlib, sys
-source = pathlib.Path('.deps/mirror-8e81d847811111e07d9f1c0f4425cd452c64af18/externals/ffmpeg/CMakeLists.txt')
+source = pathlib.Path('.deps/mirror-d85bad89248fcae68f812d7e1c937436261404cb/externals/ffmpeg/CMakeLists.txt')
 text = source.read_text()
 for old, new in (
     ('--ld=${CMAKE_LINKER}', '--ld=${CMAKE_C_COMPILER}'),
@@ -66,8 +102,10 @@ if target.read_text() != text:
     (pathlib.Path(sys.argv[2]) / '_deps/ffmpeg-build/Makefile').unlink(missing_ok=True)
 PY
 cmake -S "$eden" -B "$build" -G Ninja \
-    -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_EXE_LINKER_FLAGS= -DEDEN_HOST_ASAN=OFF \
+    -DCMAKE_C_COMPILER="$host_cc" -DCMAKE_CXX_COMPILER="$host_cxx" \
+    "${scan_deps[@]}" \
+    "${stdlib_flags[@]}" \
+    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DEDEN_HOST_ASAN=OFF \
     -DCMAKE_PROJECT_yuzu_INCLUDE="$root/headless/inject.cmake" \
     -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF \
     -DYUZU_TESTS=OFF -DBUILD_TESTING=OFF -DENABLE_OPENGL=OFF -DENABLE_CUBEB=OFF \
@@ -76,6 +114,8 @@ cmake -S "$eden" -B "$build" -G Ninja \
     -DDYNARMIC_ENABLE_NO_EXECUTE_SUPPORT=ON -DDYNARMIC_IGNORE_ASSERTS=OFF \
     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF \
     -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF
+# Configure succeeded with this toolchain; keep resuming this directory until it changes again.
+printf '%s\n' "$build_toolchain" > "$build/.toolchain"
 python3 -B "$root/headless/check_slab_lifetime.py" \
     "$build/headless/include/core/hle/kernel/slab_helpers.h" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"

@@ -915,7 +915,7 @@ adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.cpp', 'vulkan_wi
      '#include "vulkan_hud_shaders.h"'),
     ('const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels) {',
      'const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels, MemoryAllocator* hud_memory) {'),
-    ('    scheduler.Record([=](vk::CommandBuffer cmdbuf) {',
+    ('    scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {',
      (port / 'vulkan_hud_prepare.inc').read_text() + '\n    scheduler.Record([=](vk::CommandBuffer cmdbuf) {'),
     ('        cmdbuf.EndRenderPass();',
      (port / 'vulkan_hud_draw.inc').read_text() + '\n        cmdbuf.EndRenderPass();'),

@@ -222,7 +222,7 @@ pinned short-option parser and can leave argument processing stuck.
 python3 tools/check-multiplayer.py --source /path/to/pinned/eden
 python3 tools/check-multiplayer.py --source /path/to/pinned/eden \
     --host-cache /path/to/existing/host-cache
-CXX=clang++-18 python3 tools/check-multiplayer.py --source /path/to/pinned/eden \
+HOST_CXX=clang++-21 python3 tools/check-multiplayer.py --source /path/to/pinned/eden \
     --host-cache /path/to/existing/host-cache --thread-sanitizer
 ```
 

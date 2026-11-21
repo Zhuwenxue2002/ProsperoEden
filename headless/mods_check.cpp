@@ -6,6 +6,8 @@
 #include "mods.h"
 #include "settings_store.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,9 +15,15 @@
 #include <string>
 #include <vector>
 
+#include "common/fs/path_util.h"
+#include "common/settings.h"
+#include "core/core.h"
 #include "core/file_sys/ips_layer.h"
-#include "core/memory/cheat_engine.h"
+#include "core/file_sys/patch_manager.h"
+#include "core/file_sys/registered_cache.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/hle/service/filesystem/filesystem.h"
+#include "core/memory/cheat_engine.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -235,27 +243,91 @@ void check_cheats(const fs::path& base) {
     require(off == Ids({"Collection#60 FPS", "Collection#Extra", "cheat_loose.txt#30 FPS", "cheat_loose.txt#Moon jump"}),
             "the cheats that stay off");
 
-    // Eden's list of the collection: master, title, 60 FPS, 30 FPS, Moon jump.
-    const Core::Memory::TextCheatParser parser;
-    const auto parsed = parser.Parse(text);
-    require(parsed.size() == 5 && parsed[0].enabled && !parsed[1].enabled && parsed[2].enabled, "Eden's parser");
+    // Eden's executable list of the collection: master, 60 FPS, 30 FPS, Moon jump. The
+    // section title has no opcodes and is menu metadata, not an executable entry.
+    const Core::Memory::TextCheatParser parser{true};
+    const auto parsed_list = parser.Parse(text);
+    const auto& parsed = parsed_list.cheats;
+    require(parsed.size() == 4 && parsed[0].enabled && parsed[1].enabled && parsed[2].enabled,
+            "Eden's parser");
     Eden::Cheats::Off() = off;
     std::vector<Core::Memory::CheatEntry> list;
     Eden::Cheats::Append(list, parsed, "Collection");
-    require(list.size() == 5 && list[0].enabled && !list[1].enabled && !list[2].enabled && list[3].enabled && list[4].enabled,
+    require(list.size() == 4 && list[0].enabled && !list[1].enabled && list[2].enabled && list[3].enabled,
             "only the chosen cheats run, with the master code");
     Eden::Cheats::Append(list, parsed, "One cheat");
-    require(list.size() == 10 && list[7].enabled && list[8].enabled && list[9].enabled, "another mod's cheats all run");
+    require(list.size() == 8 && list[4].enabled && list[5].enabled && list[6].enabled && list[7].enabled,
+            "another mod's cheats all run");
     Eden::Cheats::Off().clear();
     list.clear();
     Eden::Cheats::Append(list, parsed, "Collection");
-    require(list[2].enabled && list[3].enabled && list[4].enabled && !list[1].enabled, "nothing off: Eden's list as it is");
+    require(list[0].enabled && list[1].enabled && list[2].enabled && list[3].enabled,
+            "nothing off: Eden's list as it is");
     // A name longer than Eden keeps is the same cheat on both sides.
     const std::string name(70, 'n');
-    const auto cut = parser.Parse("[" + name + "]\n04000000 00333333 00000001\n");
-    require(cut.size() == 2 && std::string(cut[1].definition.readable_name.data()).size() == 63 &&
-            Eden::Cheats::Key("m", cut[1].definition.readable_name.data()) == Eden::Cheats::Key("m", name),
+    const auto cut_list = parser.Parse("[" + name + "]\n04000000 00333333 00000001\n");
+    const auto& cut = cut_list.cheats;
+    require(cut.size() == 1 && std::string(cut[0].definition.readable_name.data()).size() == 63 &&
+            Eden::Cheats::Key("m", cut[0].definition.readable_name.data()) == Eden::Cheats::Key("m", name),
             "a long name");
+}
+
+// The load path a game takes (PatchManager::CreateCheatList): a file with no master code gives
+// its first ordinary cheat ID 0. Switching that cheat off must not mistake it for a master code,
+// whether the Build ID in the file name is upper or lower case.
+bool check_cheat_load_path(const fs::path& base) {
+    const fs::path load = base / "load";
+    const fs::path nand = base / "nand";
+    const fs::path sdmc = base / "sdmc";
+    const fs::path dump = base / "dump";
+    fs::create_directories(load);
+    fs::create_directories(nand);
+    fs::create_directories(sdmc);
+    fs::create_directories(dump);
+    // A Build ID with A-F exercises both spellings the patch manager tries.
+    FileSys::PatchManager::BuildID build_id{};
+    const std::array<u8, 8> id{0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08};
+    std::copy(id.begin(), id.end(), build_id.begin());
+    const std::string cheats = "[First]\n04000000 00000001 00000001\n[Second]\n04000000 00000002 00000002\n";
+    write_text(load / "0100BBBB00006000" / "Upper case" / "cheats" / "A1B2C3D4E5F60708.txt", cheats);
+    write_text(load / "0100CCCC00006000" / "Lower case" / "cheats" / "a1b2c3d4e5f60708.txt", cheats);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir, load);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, nand);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::SDMCDir, sdmc);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::DumpDir, dump);
+    Settings::values.enable_cheats_by_default = true;
+    // A failed check leaves through this function's return, so the system's threads are
+    // stopped by its destructor instead of std::exit() leaving them running.
+    bool ok = true;
+    const auto check = [&](bool condition, const char* what) {
+        if (!condition) {
+            std::fprintf(stderr, "Mods FAIL: %s\n", what);
+            ok = false;
+        }
+    };
+    {
+        Core::System system;
+        system.Initialize();
+        system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+        FileSys::ManualContentProvider contents;
+        const auto check_file = [&](std::uint64_t game, const char* mod, const char* label) {
+            Eden::Cheats::Off() = {Eden::Cheats::Key(mod, "First")};
+            const FileSys::PatchManager patch_manager(game, system.GetFileSystemController(), contents);
+            const auto list = patch_manager.CreateCheatList(build_id);
+            const std::string prefix = std::string(label) + ": ";
+            check(list.cheats.size() == 2, (prefix + "the file's two ordinary cheats load").c_str());
+            if (list.cheats.size() == 2) {
+                check(list.cheats[0].cheat_id == 0 && !list.cheats[0].is_master,
+                      (prefix + "the first ordinary cheat takes ID 0 without a master code").c_str());
+                check(!list.cheats[0].enabled, (prefix + "the first ordinary cheat is disabled").c_str());
+                check(list.cheats[1].enabled, (prefix + "the second ordinary cheat still runs").c_str());
+            }
+        };
+        check_file(0x0100BBBB00006000ULL, "Upper case", "upper-case Build ID");
+        check_file(0x0100CCCC00006000ULL, "Lower case", "lower-case Build ID");
+    }
+    Eden::Cheats::Off().clear();
+    return ok;
 }
 
 // The launcher's Cheats list apart from its Mods list (issue 132): every cheat of the game,
@@ -419,6 +491,7 @@ int main() {
     check_pchtxt();
     check_listing(base);
     check_cheats(base);
+    require(check_cheat_load_path(base), "the cheat load path check");
     check_game_folder(base);
     check_cheats_list(base);
     check_settings(base);

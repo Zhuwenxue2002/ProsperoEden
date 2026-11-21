@@ -5,11 +5,11 @@
       "name": "eden",
       "about": "Eden emulator source at the pinned commit (GitHub mirror archive)",
       "kind": "archive",
-      "url": "https://github.com/eden-emulator/mirror/archive/8e81d847811111e07d9f1c0f4425cd452c64af18.tar.gz",
-      "sha256": "a428001f23e3a717aaf4e8463fce7c27a1f286604c73947881503027c504b25c",
-      "save": ".deps/eden-8e81d8478.tar.gz",
+      "url": "https://github.com/eden-emulator/mirror/archive/d85bad89248fcae68f812d7e1c937436261404cb.tar.gz",
+      "sha256": "7491f0d7e6958c37bb7408f3b67ee05458671249bfdba83ab2ceb2a2f4df2084",
+      "save": ".deps/eden-d85bad892.tar.gz",
       "extract": ".deps",
-      "creates": ".deps/mirror-8e81d847811111e07d9f1c0f4425cd452c64af18/CMakeLists.txt"
+      "creates": ".deps/mirror-d85bad89248fcae68f812d7e1c937436261404cb/CMakeLists.txt"
     },
     {
       "name": "ffmpeg",
@@ -22,14 +22,14 @@
       "creates": ".deps/ffmpeg-c7b5f1537d/configure"
     },
     {
-      "name": "fmt",
-      "about": "fmt 12.1.0 headers for the build-time startup checks",
-      "kind": "archive",
-      "url": "https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz",
-      "sha256": "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea",
-      "save": ".deps/fmt-12.1.0.tar.gz",
-      "extract": ".deps",
-      "creates": ".deps/fmt-12.1.0/include/fmt/format.h"
+      "name": "nlohmann-json",
+      "about": "nlohmann/json 3.12.0 single header: the port frontend's JSON (upstream moved to jacinth)",
+      "kind": "files",
+      "dest": ".deps/nlohmann-json-3.12.0/nlohmann",
+      "creates": ".deps/nlohmann-json-3.12.0/nlohmann/json.hpp",
+      "files": [
+        {"name": "json.hpp", "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp", "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"}
+      ]
     },
     {
       "name": "compiler-rt",

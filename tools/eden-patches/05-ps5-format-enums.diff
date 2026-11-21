@@ -1,0 +1,16 @@
+--- a/src/dynarmic/src/dynarmic/ir/basic_block.cpp
++++ b/src/dynarmic/src/dynarmic/ir/basic_block.cpp
+@@ -130,7 +130,12 @@
+     case Type::Cond: return std::format("$cond={}", A32::CondToString(arg.GetCond()));
+     case Type::Table: return std::format("$table");
+     case Type::AccType: return std::format("$acc-type={}", u32(arg.GetAccType()));
+-    default: return std::format("<unknown immediate type {}>", arg.GetType());
++    default:
++#if defined(__PROSPERO__)
++        return std::format("<unknown immediate type {}>", u32(arg.GetType()));
++#else
++        return std::format("<unknown immediate type {}>", arg.GetType());
++#endif
+     }
+ };
+ 

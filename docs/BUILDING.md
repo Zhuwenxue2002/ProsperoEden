@@ -67,7 +67,7 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `8e81d847811111e07d9f1c0f4425cd452c64af18` (GitHub mirror archive), with
+- **Eden** at commit `d85bad89248fcae68f812d7e1c937436261404cb` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
@@ -79,7 +79,8 @@ Inside this repository, in `.deps/`:
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
 - **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
-- **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **fmt 12.1.0** headers.
+- **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **nlohmann/json 3.12.0**, the
+  port frontend's JSON (upstream moved to jacinth).
 Next to this repository (`../`), as git checkouts:
 
 - **ps5-native-app-boilerplate**: the PS5 Payload SDK v0.42, the runtime `libc.prx` and the
@@ -124,11 +125,18 @@ What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into t
 
 ## Host tools
 
-`make toolchain` checks them: `clang-18`, `lld-18` and the LLVM 18 tools, `cmake`, `ninja`,
+`make toolchain` checks them: `clang-18` and the LLVM 18 tools for FFmpeg, `clang-21`, `lld-21`
+and libc++ 21 for the host test build (Eden needs Clang 19 and up), `cmake`, `ninja`,
 `ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
-`flex`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
+`flex`, `autoconf`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
+It also compiles and links a small `<print>` program with the host C++ compiler and the same
+libc++ selection as `make test`, so a missing libc++ header or runtime fails the check.
 
-**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`.
+**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the Linux host test build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path. `HOST_CLANG_SCAN_DEPS` hands CMake's C++20 module scanner the nixpkgs `clang-tools` wrapper for the same toolchain, so scanning finds the libc++ and libc headers too.
+
+The PS5 target compiles its C++ against the libc++ headers shipped by the Payload SDK
+(`tools/ps5.cmake`: `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`); it does not pass
+`-stdlib=libc++`, so the host's libc++ is never mixed into the console build.
 
 RADV's host tools (`mesa_clc`, `vtn_bindgen2`) are built against the host's LLVM 21: its
 development files, Clang 21 libraries, libclc and the SPIR-V LLVM translator. The Payload SDK's

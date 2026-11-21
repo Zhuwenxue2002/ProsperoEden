@@ -9,17 +9,17 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source_dir="$root/headless/prosperoeden"
 build=${PROSPEROEDEN_LAUNCHER_BUILD:-"$HOME/.cache/prosperoeden-launcher"}
 cxx=${HOST_CXX:-c++}
-mkdir -p "$build/obj"
-python3 -B "$root/tools/deps.py" fetch harfbuzz ui-kit
+object_cache_flavor=runtime-preview
+source "$root/tools/launcher/object-cache.sh"
+python3 -B "$root/tools/deps.py" fetch harfbuzz ui-kit nlohmann-json
 harfbuzz=$(python3 -B "$root/tools/deps.py" path harfbuzz)
 harfbuzz=${harfbuzz%/harfbuzz.cc}
 # The UI kit's theme table: the launcher's themes start from its recipes (pe/ui/theme_kit.cpp).
 kit=$(python3 -B "$root/tools/deps.py" path ui-kit)/src
 
-# nlohmann/json (pe/ui/runtime_loading.hpp): the copy in the Eden source `make prepare` unpacks.
-json=$(ls -d "$(cat "$root/.local/headless-cache" 2>/dev/null)"/source/.cache/cpm/nlohmann_json/*/single_include \
-    2>/dev/null | head -1)
-[[ -n $json ]] || { echo "nlohmann/json not found: run make prepare first" >&2; exit 1; }
+# nlohmann/json (pe/ui/runtime_loading.hpp): the PE-pinned copy (tools/deps.json).
+json=$(dirname "$(python3 -B "$root/tools/deps.py" path nlohmann-json)")
+[[ -f $json/nlohmann/json.hpp ]] || { echo "nlohmann/json not found: run make deps first" >&2; exit 1; }
 
 sources=("$source_dir"/host/*.cpp "$source_dir"/pe/core/*.cpp "$source_dir"/pe/gfx/*.cpp "$source_dir"/pe/ui/*.cpp
     "$kit/ui/theme.cpp")
@@ -27,7 +27,7 @@ objects=()
 pids=()
 for source in "${sources[@]}"; do
     relative=${source#"$source_dir/"}
-    object="$build/obj/${relative//\//_}.o"
+    object="$object_dir/${relative//\//_}.o"
     objects+=("$object")
     # Rebuild when the source or any launcher header is newer than the object.
     if [[ ! -e $object || $source -nt $object ]] ||
@@ -49,14 +49,14 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 for source in "$root"/third_party/lua/*.c; do
     name=${source##*/}
     case $name in lua.c|luac.c|linit.c|liolib.c|loslib.c|loadlib.c|ldblib.c) continue;; esac
-    object="$build/obj/lua_${name}.o"
+    object="$object_dir/lua_${name}.o"
     if [[ ! -e $object || $source -nt $object ]]; then
         "$cxx" -x c++ -std=c++20 -O2 -w -include "$root/third_party/lua/runtime_api.hpp" -I"$root/third_party/lua" -c "$source" -o "$object"
     fi
     objects+=("$object")
 done
 for source in "$source_dir"/pe/audio/*.cpp; do
-    object="$build/obj/audio_${source##*/}.o"
+    object="$object_dir/audio_${source##*/}.o"
     if [[ ! -e $object || $source -nt $object || -n $(find "$source_dir/pe/audio" -name '*.hpp' -newer "$object" -print -quit) ]]; then
         "$cxx" -std=c++20 -O2 -I"$source_dir" -c "$source" -o "$object"
     fi

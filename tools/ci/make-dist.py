@@ -4,9 +4,9 @@
 
   tools/ci/make-dist.py APP_DIR
 
-dist/ProsperoEden-vX.Y.Z.zip (the folder plus README, LICENSE and THIRD_PARTY_NOTICES; fixed
-timestamps, so equal inputs give equal bytes), SHA256SUMS (of the ZIP) and release-notes.md (the
-changelog's "vX.Y.Z" section, docs/CHANGELOG.md).
+dist/ProsperoEden-vX.Y.Z.zip (the folder plus README, LICENSE, THIRD_PARTY_NOTICES and the
+license texts in licenses/; fixed timestamps, so equal inputs give equal bytes), SHA256SUMS (of
+the ZIP) and release-notes.md (the changelog's "vX.Y.Z" section, docs/CHANGELOG.md).
 """
 import hashlib
 import json
@@ -31,6 +31,7 @@ dist.mkdir()
 archive = dist / f'ProsperoEden-{tag}.zip'
 files = [(p, 'PPSA99008/' + p.relative_to(app).as_posix()) for p in sorted(app.rglob('*')) if p.is_file()]
 files += [(root / name, name) for name in ('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md') if (root / name).exists()]
+files += [(path, path.relative_to(root).as_posix()) for path in sorted((root / 'licenses').rglob('*')) if path.is_file()]
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zip_file:
     for path, name in files:
         info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))

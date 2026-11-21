@@ -9,6 +9,7 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Eden::Cheats {
@@ -40,13 +41,24 @@ inline bool Runs(std::string_view mod, std::string_view cheat) {
            std::find(off.begin(), off.end(), AllOf(mod)) == off.end();
 }
 
-// A mod's cheat list as Eden parsed it, added to the game's: the first entry is the file's
-// master code, which always stays.
+// A mod's cheat list as Eden parsed it, added to the game's. A master code always stays on; a
+// file without one gives its first ordinary cheat ID 0, so the ID cannot tell it apart.
 template <typename Entries>
 void Append(Entries& out, const Entries& list, std::string_view mod) {
     for (auto entry : list) {
-        if (entry.cheat_id != 0 && entry.enabled) entry.enabled = Runs(mod, entry.definition.readable_name.data());
+        if (!entry.is_master && entry.enabled) entry.enabled = Runs(mod, entry.definition.readable_name.data());
         out.push_back(entry);
     }
 }
+// A whole CheatList as Eden parsed it (upstream's PatchManager::CreateCheatList). The list
+// keeps its menu metadata; only the executable entries are filtered, then Eden appends it.
+template <typename List>
+void AppendList(List& out, List list, std::string_view mod) {
+    for (auto& entry : list.cheats) {
+        if (!entry.is_master && entry.enabled)
+            entry.enabled = Runs(mod, entry.definition.readable_name.data());
+    }
+    out.Append(std::move(list));
+}
+
 } // namespace Eden::Cheats

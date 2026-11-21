@@ -13,8 +13,10 @@ def check(text):
     assert all(body.count(step) == 1 for step in steps)
     offsets = [body.index(step) for step in steps]
     assert offsets == sorted(offsets), 'Audio callbacks outlive service owners'
-    # The cheat engine's timer callback asks the service manager for HID: it is destroyed first.
-    assert body.index('cheat_engine.reset();') < body.index('kernel.CloseServices();'), \
+    # The cheat engine's timer callback asks the service manager for HID: upstream clears the
+    # engines before the services are released.
+    assert 'cheat_engines.clear();' in body, 'The cheat engine outlives the services'
+    assert body.index('cheat_engines.clear();') < body.index('services.reset();'), \
         'The cheat engine outlives the services'
 
 if __name__ == '__main__':
@@ -23,7 +25,7 @@ if __name__ == '__main__':
     for bad in (original, fixed.replace('GameSettings::LoadOverrides(params.program_id,',
             'GameSettings::LoadOverrides(program_id,'), fixed.replace('if (audio_core) audio_core->Shutdown();', '').replace(
             'services.reset();', 'services.reset();\nif (audio_core) audio_core->Shutdown();'),
-            fixed.replace('        cheat_engine.reset();\n', '', 1)):
+            fixed.replace('            cheat_engines.clear();\n', '', 1)):
         try:
             check(bad)
         except AssertionError:
