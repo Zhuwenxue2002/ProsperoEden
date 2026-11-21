@@ -359,9 +359,10 @@
   ；ZIP 校验、NSO/内存、音频关闭、mods、profiles、save-sync 等构建后检查通过
 - 真机：待测（同一台 PS5、同一组场景；L2 最终回滚提交的复测也仍待补）。
 
-### L4 最新稳定收尾 — 待验收
+### L4 最新稳定收尾 — `e3454290`
 
 - 依赖变化：Eden `d85bad892` → `4089cfc`（7 个提交）；HarfBuzz `12.3.2` → `15.2.0`；pacbrew `v0.40.2` → `v0.41.1`；PS5_PayloadSDK 保持 `b83202be`。
-- 适配：上游 `CompileBegin`/`CompileEnd` 多核 gate 接进 `headless/dynarmic/jit_impl.inc` 和 `headless/jit-compile-batch.inc`；`RunThread` 的 gate 循环保留每次 JIT run 后的性能采样；HarfBuzz 路径改为 15.2.0。
-- 云端构建：待 GitHub Actions Release build。
+- 适配：上游 `CompileBegin`/`CompileEnd` 多核 gate 接进 `headless/dynarmic/jit_impl.inc` 和 `headless/jit-compile-batch.inc`；`RunThread` 的 gate 循环保留每次 JIT run 后的性能采样；HarfBuzz 路径改为 15.2.0。云端构建强制 Vulkan headers 与 utility libraries 都使用 bundled 版本，避免 runner 系统包造成部分安装。
+- 云端构建：[run 44902911158](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44902911158)，`success`（attempt 2）；`ProsperoEden-v1.005.000.zip` sha256 `60f0fb009f78c859052ed0b25f21b11647e722db8f5a9c1d040672a122470093`，76 个条目、全部 0777，ZIP 与校验和检查通过。
+- 构建后检查：Sparse header、multiplayer derived headers、NSO loader、JIT 预算与生产 alias、性能设置、启动检查、native package inventory 等全部 PASS；`check-performance.py` 的 `ARM32/ARM64 JIT budgets and development-only CPU sampling PASS`。
 - 真机：待测（同一台 PS5、同一组场景）。
