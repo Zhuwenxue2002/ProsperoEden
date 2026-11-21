@@ -227,6 +227,9 @@ secondary inputs are behind their latest release. This layer closes that gap; it
   `hb_face` / `hb_font` / `hb_buffer` / `hb_shape` API the launcher uses is unchanged. Only
   `src/harfbuzz.cc` and `COPYING` are fetched; the launcher compiles it with `HB_LEAN`,
   `HB_MINI` and `HB_NO_MT`.
+- **Cloud build inputs.** The CI runner may provide Vulkan headers while the matching utility
+  libraries are bundled; `tools/build-headless-native.sh` and `tools/build-headless-host.sh` now
+  force both bundled, so a runner image change cannot stop the configure step.
 - **pacbrew v0.40.2 → v0.41.1.** The release adds SDL2, yaml-cpp, GLU and GLEW, which the port
   does not use. OpenSSL 3.5.2, zlib 1.3.2, libcurl 8.18.0 and libpsl are the same versions as
   v0.40.2; this is a pin refresh, not a behaviour change.
