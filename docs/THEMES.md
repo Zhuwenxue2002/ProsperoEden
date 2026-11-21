@@ -119,10 +119,7 @@ light as the focus) and then set their own colours, corners and artwork over it.
 4. Put its artwork in `headless/prosperoeden/ui/art`: a backdrop of 2048 by 1152 (the screen plus
    room to drift), the same picture blurred at a quarter of that size, and a square mark. Name the
    files in the theme. (Slate's backdrop is drawn by `tools/launcher/render-art.py`, no photo.)
-5. Look at it: `tools/launcher/preview.sh` draws every screen on a PC. Run it once more with
-   `PE_LOOK=large,contrast,calm` (the accessibility settings) and in a language with long words
-   (`PE_LANG=de-DE`).
-6. Text on a surface needs a contrast of 4.5 to 1 (3 to 1 from 24 pixels up); check `text`,
+5. Text on a surface needs a contrast of 4.5 to 1 (3 to 1 from 24 pixels up); check `text`,
    `copy` and `meta` on `panel` and `row`, and `on_accent` on `accent`.
 
 Changing the theme in Settings shows in the next frame for colours, corners and motion; artwork

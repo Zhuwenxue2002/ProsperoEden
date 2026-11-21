@@ -92,15 +92,9 @@ The tools that made them are in `tools/launcher`:
 - `process-sfx.py` trims and levels the raw sound effects (needs `ffmpeg` and `numpy`).
 - `bake-loading-text.py` writes the lettering of the loading screen
   (`headless/loading_text.glsl`).
-- `loading-preview.sh` draws the loading screen on a PC at a few moments of a game's start, with
-  the shader both renderers use (`headless/loading_scene.glsl`) and a cover of your choice.
-- `preview.sh` draws every launcher screen on a PC (Mesa's software renderer, sample games) to
-  PNG files or a video, with the same code, shaders and font as on the console.
 - `strings.py` keeps the translations: `extract` writes the template (`launcher.pot`) from the
   text in the code, `new <tag>` starts a catalog in `headless/prosperoeden/ui/lang`, and `check`
   fails on missing or stale text, changed placeholders and characters the font does not have.
-- `text-check.sh` compares the launcher's right-to-left text code with ICU on generated lines
-  and on every translation (needs `libicu-dev`).
 
 What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into the package:
 `param.json` (title, ID, version, and the 120 Hz output declaration), `icon0.png`, `pic0.dds`,
