@@ -2,9 +2,16 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
-## Unreleased
+## v1.005.002
 
-- **Updated base.** Eden moves to its 20 November revision: multicore games keep the same event order while one core compiles a block, and Maxwell coarse quad derivatives are folded into native derivatives. HarfBuzz 15.2.0 brings the latest text-shaping fixes for the launcher's non-Latin system-font text. The pacbrew package keeps the same OpenSSL, zlib and libcurl versions.
+Beta 1 of the L4 rebuild. PS5 hardware validation is pending for this package.
+
+- **Eden and graphics.** Eden moves to `4089cfc`, which updates multicore JIT scheduling and folds Maxwell coarse quad derivatives into native derivatives. The PS5 Mesa/RADV driver moves to `75238ae4` and the PS5 Vulkan build recipe to `7f492b4c`.
+- **Game file reads.** The PS5 file I/O adaptation uses block-cached reads with the updated Eden core, so library scans can identify games without reading entire files into memory.
+- **Build and packaging.** The PS5 build uses Clang 21, HarfBuzz 15.2.0 and pacbrew 0.41.1. The ZIP includes both README files. This release removes the desktop launcher previews and local host test suite from the repository.
+
+## v1.005.001
+
 - **ProsperoEden reaches its data through the ShadowMountPlus mount.** The app folder, `/data/prosperoeden` and your game files come from the storage volumes ShadowMountPlus mounts into the app's sandbox, so it now needs [ShadowMountPlus 1.7beta12](https://github.com/drakmor/ShadowMountPlus/releases/tag/1.7beta12) or newer. On a console where the app runs without that mount, the home screen says that it could not get access to the console's storage, so it cannot read your settings, saves and games, and no game starts; the logs stay in `/download0`. For older installs, the startup migration can copy legacy saves and settings or move game files from the old app folder into `/data/prosperoeden` when storage is available.
 - **The bundled Lapy helper is gone.** ProsperoEden no longer builds, carries or sends a one-shot [Lapy](https://github.com/ArkSama/PS5-Lapy-JB-Daemon) elevation helper: the app asks for no filesystem elevation of its own, and the package no longer contains `lapy.elf`, `lapy-manifest.json` and `licenses/Lapy-MIT.txt`. Updates from the menu still go through the console's local ELF loader on TCP port 9021.
 - **Build inputs come from their own repositories.** The ps5-opengl SDK, ps5-homebrew-ui and the native app boilerplate are fetched from [darkxex](https://github.com/darkxex/ps5-opengl), [leolobato](https://github.com/leolobato/ps5-homebrew-ui) and [drakmor](https://github.com/drakmor/ps5-native-app-boilerplate) at the same pinned SHA-256 digests as before, so the program those inputs build is the same. The Lapy helper's three build inputs, the elevation client check and its test left the build with it.
