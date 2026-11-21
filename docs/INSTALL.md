@@ -60,7 +60,7 @@ ProsperoEden keeps its own data in `/data/prosperoeden`, separately from the gam
     └── lossless/Lossless.dll           # optional: your copy, for frame generation
 ```
 
-The app itself stays in `/data/homebrew/PPSA99008`; see [Updating](#updating).
+The default app folder is `/data/homebrew/PPSA99008`. A USB install can use `/mnt/usb0/homebrew/PPSA99008`. See [Updating](#updating) for replacement steps.
 
 ProsperoEden does not include keys, firmware, games, or other copyrighted console data. Dump these files from hardware and software you own. Do not download or redistribute them.
 
@@ -82,14 +82,14 @@ To stay on a version without being asked at every start, turn off **Settings > D
 
 If the download or the unpacking fails, the dialog says why and offers **Try again**; the app stays as it was. Without a network, or without an answer, nothing is shown. When ProsperoEden cannot install the release itself (no payload loader, or an install it cannot find), the menu says **Update available** at the top right for ten seconds instead, and the steps below still work:
 
-- **Folder install.** Copy the `PPSA99008` folder from the new release ZIP over `/data/homebrew/PPSA99008`, replacing the files it has, then start ProsperoEden. Files you put there yourself, such as `language.txt`, stay.
+- **Folder install.** Copy the `PPSA99008` folder from the new release ZIP over your existing `PPSA99008` installation folder, replacing the files it has, then start ProsperoEden. Files you put there yourself, such as `language.txt`, stay.
 
 ## Going back to the previous version
 
 When ProsperoEden updates itself, the files of the version it replaces are kept in `/data/prosperoeden/previous-version/PPSA99008-backup`, until the next update replaces them in turn. If a new version misbehaves, you can put the previous one back:
 
 1. Close ProsperoEden.
-2. Copy everything inside `/data/prosperoeden/previous-version/PPSA99008-backup` over the app's folder (`/data/homebrew/PPSA99008`), replacing the files it has, for example over FTP.
+2. Copy everything inside `/data/prosperoeden/previous-version/PPSA99008-backup` over your existing `PPSA99008` installation folder, replacing the files it has, for example over FTP.
 3. Start ProsperoEden. The About screen shows the version that is running.
 
 The update will be offered again the next time ProsperoEden opens; choose **Skip** to stay on the version you put back. Settings, saves and game files are not part of this: they stay as they are. An update done by hand, by copying a release over the app's folder, keeps no previous version.
