@@ -873,7 +873,7 @@ foreach(bits 32 64)
             # Upstream now runs the core through a multicore compile gate. Keep one CPU-time
             # reading after every JIT run, whether the core entered it directly or after a stall.
             set(core_run_begin "HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {")
-            set(core_run_end "HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {")
+            set(core_run_end "void DynarmicCallbacks64::CompileBegin() {")
             set(core_run_body [=[HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     m_jit->ClearExclusiveState();
     for (;;) {
@@ -916,7 +916,7 @@ foreach(bits 32 64)
             # The development build samples after every JIT run too; the gate adds a wait
             # before the run, not a second run.
             set(core_run_begin "HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {")
-            set(core_run_end "HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {")
+            set(core_run_end "void DynarmicCallbacks64::CompileBegin() {")
             set(core_run_body [=[HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     m_jit->ClearExclusiveState();
     const auto guest_tid = thread ? thread->GetThreadId() : 0;
