@@ -8,6 +8,19 @@ cd "$root"
 # versioned distro compilers.
 host_cc=${HOST_CC:-clang-21}
 host_cxx=${HOST_CXX:-clang++-21}
+# Nix sets this to its clang-tools wrapper, whose scanner carries the same libc++/libc
+# include paths as HOST_CXX (NixOS/nixpkgs#452260). CMake's default lookup would pick
+# llvm's unwrapped clang-scan-deps instead, which cannot find <chrono> and other headers.
+scan_deps=()
+if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
+    scan_deps=(-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$HOST_CLANG_SCAN_DEPS")
+fi
+# nixpkgs' libcxxClang wrapper already selects libc++; passing -stdlib=libc++ again
+# only makes the driver warn, which sirit's -Werror turns into a hard failure.
+stdlib_flags=(-DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++)
+if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
+    stdlib_flags=()
+fi
 mkdir -p .local build/headless-host build/fixture
 bash tools/build-core-fixture.sh
 # Thousands of dependency files and compiler checks are slow across /mnt/c.
@@ -71,7 +84,9 @@ if target.read_text() != text:
 PY
 cmake -S "$eden" -B "$build" -G Ninja \
     -DCMAKE_C_COMPILER="$host_cc" -DCMAKE_CXX_COMPILER="$host_cxx" \
-    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -DEDEN_HOST_ASAN=OFF \
+    "${scan_deps[@]}" \
+    "${stdlib_flags[@]}" \
+    -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DEDEN_HOST_ASAN=OFF \
     -DCMAKE_PROJECT_yuzu_INCLUDE="$root/headless/inject.cmake" \
     -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF \
     -DYUZU_TESTS=OFF -DBUILD_TESTING=OFF -DENABLE_OPENGL=OFF -DENABLE_CUBEB=OFF \

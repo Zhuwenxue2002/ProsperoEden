@@ -3,6 +3,10 @@
 let
   llvm18 = pkgs.llvmPackages_18;
   llvm21 = pkgs.llvmPackages_21;
+  # CMake runs clang-scan-deps directly for C++20 module scanning, outside the cc-wrapper, so it
+  # does not see the libc++/libc search paths the compiler wrapper injects (NixOS/nixpkgs#452260).
+  # nixpkgs' clang-tools wrapper exports the same paths; enableLibcxx keeps it on libc++ 21.
+  clangTools = llvm21.clang-tools.override { enableLibcxx = true; };
   # Unwrapped Cross Drivers
   clang21u = pkgs.llvmPackages_21.clang-unwrapped;
   clang18u = pkgs.llvmPackages_18.clang-unwrapped;
@@ -78,6 +82,8 @@ CLANGSHIM
     done
     ln -sf ${clang21u}/bin/clang      $out/bin/clang-21
     ln -sf ${clang21u}/bin/clang++    $out/bin/clang++-21
+    # Eden's external FFmpeg build invokes `gmake` by name; nixpkgs only installs `make`.
+    ln -sf ${pkgs.gnumake}/bin/make    $out/bin/gmake
     ln -sf ${llvm18.lld}/bin/ld.lld    $out/bin/ld.lld-18
     ln -sf ${llvm21.lld}/bin/ld.lld    $out/bin/ld.lld-21
     # Unversioned ld.lld (Payload SDK resolver); re-add -z nodynamic-undefined-weak for
@@ -177,6 +183,7 @@ pkgs.mkShell {
     pkgs.nasm
     pkgs.bison
     pkgs.flex
+    pkgs.autoconf
     pkgs.pkg-config
     pkgs.util-linux
     pkgs.curl
@@ -191,6 +198,7 @@ pkgs.mkShell {
     pkgs.spirv-headers
     pkgs.xxd
     pkgs.which
+    clangTools
     llvm21.clang
     llvm21.llvm
     llvm21.lld
@@ -212,10 +220,14 @@ pkgs.mkShell {
     HOST_CXX = "${llvm21.libcxxClang}/bin/clang++";
     CC = "${llvm21.libcxxClang}/bin/clang";
     CXX = "${llvm21.libcxxClang}/bin/clang++";
+    # CMake finds llvm21.clang's unwrapped scanner before PATH; hand it the wrapper that
+    # carries the same libc++/libc search paths as HOST_CXX for `make test`'s module scan.
+    HOST_CLANG_SCAN_DEPS = "${clangTools}/bin/clang-scan-deps";
     # Payload SDK wrappers select the LLVM install; the shim reports our bindir/libdir
     LLVM_CONFIG = "${shimBin}/bin/llvm-config";
-    # shimLib/llvmspirv for LLVM 21 host tools; gcc runtime for -fuse-ld=lld links
-    LD_LIBRARY_PATH = "${shimLib}/lib:${llvmspirv}/lib:${pkgs.stdenv.cc.cc.lib}/lib";
+    # shimLib/llvmspirv for LLVM 21 host tools; libc++/OpenSSL for the built host binaries,
+    # gcc runtime for -fuse-ld=lld links
+    LD_LIBRARY_PATH = "${shimLib}/lib:${llvmspirv}/lib:${llvm21.libcxx}/lib:${pkgs.openssl.out}/lib:${pkgs.zlib}/lib:${pkgs.stdenv.cc.cc.lib}/lib";
     # nixpkgs' cc-wrapper hardening (FORTIFY, stack protector) differs from Ubuntu's toolchain
     NIX_HARDENING_ENABLE = "";
   };

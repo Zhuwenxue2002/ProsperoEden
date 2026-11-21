@@ -128,9 +128,9 @@ What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into t
 `make toolchain` checks them: `clang-18` and the LLVM 18 tools for FFmpeg, `clang-21`, `lld-21`
 and libc++ 21 for the host test build (Eden needs Clang 19 and up), `cmake`, `ninja`,
 `ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
-`flex`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
+`flex`, `autoconf`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
 
-**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the Linux host test build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path.
+**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the Linux host test build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path. `HOST_CLANG_SCAN_DEPS` hands CMake's C++20 module scanner the nixpkgs `clang-tools` wrapper for the same toolchain, so scanning finds the libc++ and libc headers too.
 
 The PS5 target compiles its C++ against the libc++ headers shipped by the Payload SDK
 (`tools/ps5.cmake`: `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`); it does not pass
