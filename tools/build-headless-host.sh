@@ -57,11 +57,28 @@ printf '%s\n' 'd85bad89248fcae68f812d7e1c937436261404cb' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # Same patch step as make prepare: a clean host cache gets the fixes too.
 bash "$root/tools/apply-eden-patches.sh" "$eden" "$eden_archive"
-# A build directory belongs to the source tree it was configured from. Archives keep the
-# sources' original timestamps, so a build left from an older Eden can consider the new sources
-# older than its objects and skip them. Drop it when the source or the archive changes.
+# A build directory belongs to the source tree and toolchain it was configured from. Archives
+# keep the sources' original timestamps, so a build left from an older Eden can consider the new
+# sources older than its objects and skip them. CMake also discards its cache when the compiler
+# path changes, and then loses the include hook, module scanner and options this script passes.
+# Drop the build directory for either change; the source cache below it keeps the downloads.
 build="$scratch/build"
-if [[ $source_changed == 1 || $(cat "$build/.eden-archive" 2>/dev/null) != "$eden_archive" ]]; then
+resolve_build_tool() {
+    local tool=$1 resolved
+    resolved=$(command -v -- "$tool" 2>/dev/null || true)
+    printf '%s' "${resolved:-$tool}"
+}
+scan_deps_tool=${HOST_CLANG_SCAN_DEPS:-}
+if [[ -z $scan_deps_tool ]]; then
+    scan_deps_tool=$(command -v clang-scan-deps-21 2>/dev/null || command -v clang-scan-deps 2>/dev/null || true)
+fi
+build_toolchain=$(printf '%s\n' \
+    "$(resolve_build_tool "$host_cc")" \
+    "$(resolve_build_tool "$host_cxx")" \
+    "$(resolve_build_tool "$scan_deps_tool")")
+if [[ $source_changed == 1 ]] ||
+   [[ $(cat "$build/.eden-archive" 2>/dev/null) != "$eden_archive" ]] ||
+   [[ $(cat "$build/.toolchain" 2>/dev/null) != "$build_toolchain" ]]; then
     rm -rf "$build"
 fi
 mkdir -p "$build"
@@ -97,6 +114,8 @@ cmake -S "$eden" -B "$build" -G Ninja \
     -DDYNARMIC_ENABLE_NO_EXECUTE_SUPPORT=ON -DDYNARMIC_IGNORE_ASSERTS=OFF \
     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF \
     -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF
+# Configure succeeded with this toolchain; keep resuming this directory until it changes again.
+printf '%s\n' "$build_toolchain" > "$build/.toolchain"
 python3 -B "$root/headless/check_slab_lifetime.py" \
     "$build/headless/include/core/hle/kernel/slab_helpers.h" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"
