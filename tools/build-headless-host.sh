@@ -16,10 +16,12 @@ if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
     scan_deps=(-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$HOST_CLANG_SCAN_DEPS")
 fi
 # nixpkgs' libcxxClang wrapper already selects libc++; passing -stdlib=libc++ again
-# only makes the driver warn, which sirit's -Werror turns into a hard failure.
+# only makes the driver warn, which sirit's -Werror turns into a hard failure. Set the
+# cache entries to empty instead of omitting them: CMake would otherwise keep the values
+# an earlier build of this directory wrote, and the warning would come back on reuse.
 stdlib_flags=(-DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++)
 if [[ -n ${HOST_CLANG_SCAN_DEPS:-} ]]; then
-    stdlib_flags=()
+    stdlib_flags=(-DCMAKE_CXX_FLAGS= -DCMAKE_EXE_LINKER_FLAGS=)
 fi
 mkdir -p .local build/headless-host build/fixture
 bash tools/build-core-fixture.sh
