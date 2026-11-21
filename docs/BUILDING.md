@@ -230,8 +230,10 @@ To cut a release:
 
 1. Bump `contentVersion` in `sce_sys/param.json` (the launcher is built with it, and the package
    carries the file).
-2. Add the version's section at the top of [the changelog](CHANGELOG.md), and name the version as the
-   current release in the README.
+2. Add the new version's section at the top of [the changelog](CHANGELOG.md). Update the current
+   release version and its changelog link in both [README.md](../README.md) and
+   [README.en.md](../README.en.md) to use the new tag. The rollback section in `README.md` tracks
+   the stable baseline for the refactor.
 3. Test the build on a console.
 4. Push a `vX.Y.Z` tag.
 5. Keep `build/symbols/ProsperoEden-vX.Y.Z.elf` from the build that was published (crash reports

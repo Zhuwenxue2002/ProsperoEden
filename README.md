@@ -14,7 +14,11 @@
 
 本仓库分阶段升级 PS5 驱动栈、Eden 核心及其依赖。每个阶段按对应提交构建和真机验收，保留通过验收的 ZIP 供对照和回退。`main` 用于稳定发布，`beta` 用于集成和真机测试。
 
-- **版本回退** 可使用为本轮重构保留的稳定基线包 `v1.005.001`。关闭 ProsperoEden 后，用 ZIP 中的 `PPSA99008` 覆盖原安装目录中的应用文件。默认目录为 `/data/homebrew/PPSA99008`，USB 安装目录例如 `/mnt/usb0/homebrew/PPSA99008`。存档和设置位于独立的 `/data/prosperoeden`。如需恢复测试前的存档和设置，请在开始测试前备份其中的 `user` 和 `config`。[下载回退包与校验文件](https://github.com/Zhuwenxue2002/ProsperoEden/releases/tag/v1.005.001) · [回退说明](docs/INSTALL.md#going-back-to-the-previous-version)
+- **版本回退** 使用为本轮重构保留的稳定基线包 `v1.005.001`。关闭 ProsperoEden 后，解压稳定版 ZIP，
+  用其中 `PPSA99008` 目录下的文件覆盖原安装目录中的对应文件。默认目录为 `/data/homebrew/PPSA99008`，
+  USB 安装目录例如 `/mnt/usb0/homebrew/PPSA99008`。重新打开 ProsperoEden 后，在 **关于** 确认版本为 `v1.005.001`。
+  存档和设置位于独立的 `/data/prosperoeden`。如需恢复测试前的存档和设置，请在开始测试前备份其中的 `user` 和 `config`。
+  [下载回退包与校验文件](https://github.com/Zhuwenxue2002/ProsperoEden/releases/tag/v1.005.001)
 - **重置按键映射** 时，打开 **设置 > 操作 > 按键映射**，按方块键恢复默认映射。也可以从游戏库打开某个游戏的操作设置，单独调整该游戏使用的映射。[按键映射说明](docs/SETTINGS.md#button-mapping)
 
 **ProsperoEden 是 Eden 模拟器的非官方 PlayStation 5 移植版。** Eden 是一款注重准确性和性能的模拟器，模拟器核心的成果归 Eden 项目及其贡献者所有。本项目独立于 Eden 团队与 Sony，双方均未为本项目背书。[Eden 源码](https://github.com/eden-emulator/mirror)
