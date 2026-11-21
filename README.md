@@ -1,4 +1,4 @@
----
+[English](README.en.md)
 
 <p align="center">
   <img src="sce_sys/icon0.png" width="128" alt="ProsperoEden 图标">
@@ -14,12 +14,12 @@
 
 本仓库分阶段升级 PS5 驱动栈、Eden 核心及其依赖。每个阶段按对应提交构建和真机验收，保留通过验收的 ZIP 供对照和回退。`main` 用于稳定发布，`beta` 用于集成和真机测试。
 
-- **版本回退** 可使用为本轮重构保留的稳定基线包 `v1.005.001`。关闭 ProsperoEden 后，用 ZIP 中的 `PPSA99008` 覆盖 `/data/homebrew/PPSA99008` 中的应用文件。存档和设置位于独立的 `/data/prosperoeden`。如需把它们也恢复到测试前的状态，请在换包前单独备份其中的 `user` 和 `config`。[下载回退包与校验文件](https://github.com/Zhuwenxue2002/ProsperoEden/releases/tag/v1.005.001) · [回退说明](docs/INSTALL.md#going-back-to-the-previous-version)
+- **版本回退** 可使用为本轮重构保留的稳定基线包 `v1.005.001`。关闭 ProsperoEden 后，用 ZIP 中的 `PPSA99008` 覆盖原安装目录中的应用文件。默认目录为 `/data/homebrew/PPSA99008`，USB 安装目录例如 `/mnt/usb0/homebrew/PPSA99008`。存档和设置位于独立的 `/data/prosperoeden`。如需恢复测试前的存档和设置，请在开始测试前备份其中的 `user` 和 `config`。[下载回退包与校验文件](https://github.com/Zhuwenxue2002/ProsperoEden/releases/tag/v1.005.001) · [回退说明](docs/INSTALL.md#going-back-to-the-previous-version)
 - **重置按键映射** 时，打开 **设置 > 操作 > 按键映射**，按方块键恢复默认映射。也可以从游戏库打开某个游戏的操作设置，单独调整该游戏使用的映射。[按键映射说明](docs/SETTINGS.md#button-mapping)
 
 **ProsperoEden 是 Eden 模拟器的非官方 PlayStation 5 移植版。** Eden 是一款注重准确性和性能的模拟器，模拟器核心的成果归 Eden 项目及其贡献者所有。本项目独立于 Eden 团队与 Sony，双方均未为本项目背书。[Eden 源码](https://github.com/eden-emulator/mirror)
 
-项目目前处于早期 Alpha 阶段。视频、音频、手柄输入和存档均已验证可用，兼容性和性能因游戏而异。当前发布版本为 **v1.005.001**，各版本的改动见更新日志。[v1.005.001 更新日志](docs/CHANGELOG.md#v1005001)
+项目目前处于早期 Alpha 阶段。视频、音频、手柄输入和存档均已验证可用，兼容性和性能因游戏而异。当前发布版本为 **v1.005.001**。[v1.005.001 更新日志](https://github.com/Zhuwenxue2002/ProsperoEden/blob/v1.005.001/docs/CHANGELOG.md#v1005001)
 
 <a name="source-code"></a>
 
@@ -83,7 +83,7 @@
 - **从菜单更新** 时，如果 homebrew.page 上列有较新版本，ProsperoEden 每次打开都会提示安装。选择 **跳过** 可继续使用当前版本。在 **设置 > 诊断** 关闭 **更新通知** 可停止弹出提示，**关于** 仍会显示可用的新版本。[homebrew.page](https://homebrew.page/ps5) · [更新说明](docs/INSTALL.md#updating)
 - **崩溃报告** 会连同该会话的日志保存。应用重启后会显示报告位置，**设置 > 诊断** 也可查看 FTP 日志目录。反馈时请附上带日期的 `crash-*.txt` 和对应日志。
 - **手柄、音频与存档** 支持最多四个 DualSense 手柄，每个已登录的 PS5 用户对应一个。开箱即支持振动、体感、游戏音频和存档。游戏为某位玩家分配单只 Joy-Con 时，该玩家用一整只 DualSense 操作，图形键对应 Joy-Con 的四个按键，方向键和任一摇杆对应它的摇杆，L1/R1 和 L2/R2 对应它的肩键。游戏将 Joy-Con 作为横握手柄时，DualSense 仍可按平常方式握持，摇杆、按键和体感会按横握方向映射。
-- **按游戏选择控制器类型** 可为只接受 Pro Controller 的游戏手动选择该类型。打开 **游戏库 > 游戏设置 > 操作 > 控制器类型** 可选择 Pro Controller、掌机控制器、双 Joy-Con、左 Joy-Con 或右 Joy-Con。选择 **自动** 时会使用游戏支持的类型，优先考虑 Pro Controller。
+- **按游戏选择控制器类型**。有些游戏先接受 Pro Controller，随后需要切换到另一种控制器才能正常操作。打开 **游戏库 > 游戏设置 > 操作 > 控制器类型** 可选择 Pro Controller、掌机控制器、双 Joy-Con、左 Joy-Con 或右 Joy-Con。选择 **自动** 时会使用游戏支持的类型，优先考虑 Pro Controller。
 - **输入文字** 时，例如游戏要求输入角色名或事件答案，PS5 会打开系统屏幕键盘，并把输入交给游戏。主机支持的 USB 或蓝牙键盘也可以使用。
 
 <a name="install"></a>

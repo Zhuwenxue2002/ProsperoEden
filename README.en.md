@@ -1,3 +1,5 @@
+[简体中文](README.md)
+
 <p align="center">
   <img src="sce_sys/icon0.png" width="128" alt="ProsperoEden icon">
 </p>
@@ -10,7 +12,7 @@
 
 **ProsperoEden is an unofficial PlayStation 5 port of [Eden](https://github.com/eden-emulator/mirror)** - an accurate, high-performance emulator. All credit for the emulator core belongs to the Eden project and its contributors. ProsperoEden is not affiliated with or endorsed by the Eden team or Sony.
 
-This is an early alpha. Video, audio, controller input, and saves have been confirmed working. Compatibility and performance will vary between games. The current release is **v1.005.001**. What changed in it, and in every release before, is in the [changelog](docs/CHANGELOG.md#v1005001).
+This is an early alpha. Video, audio, controller input, and saves have been confirmed working. Compatibility and performance will vary between games. The current release is **v1.005.001**. See the [v1.005.001 changelog](https://github.com/Zhuwenxue2002/ProsperoEden/blob/v1.005.001/docs/CHANGELOG.md#v1005001).
 
 ## Source code
 
