@@ -1,6 +1,9 @@
         // Publish bounded, unconditional chains together without compiling
         // either unselected side of a conditional branch.
         // Do not follow indirect branches, supervisor calls or halt terminals.
+        // The upstream multicore gate brackets the whole batch: other cores lose the same
+        // time this core spends compiling, as they would on hardware without a JIT.
+        conf.callbacks->CompileBegin();
         const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };
         struct Publish {
             BlockOfCode& code;
@@ -39,4 +42,5 @@
             };
             if (const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&ir_block.terminal)) queue(*leaf);
         }
+        conf.callbacks->CompileEnd();
         return first;

@@ -290,6 +290,7 @@ private:
             const u64 start = EdenClockNs();
             // LocationDescriptor ctor() does important ops (like tflags) do not skip
             auto const arch_descriptor = A64::LocationDescriptor{descriptor};
+            conf.callbacks->CompileBegin();
             ir_block.Reset(arch_descriptor);
             A64::Translate(ir_block, arch_descriptor, conf);
             const u64 translated = EdenClockNs();
@@ -297,6 +298,7 @@ private:
             const u64 optimized = EdenClockNs();
             emitter.eden_pending_sites.clear();
             const auto emitted = emitter.Emit(ir_block, false);
+            conf.callbacks->CompileEnd();
             eden_state.store(previous, std::memory_order_seq_cst);
             EdenReportCompile(descriptor, start, translated, optimized);
             eden_space.store(block_of_code.SpaceRemaining(), std::memory_order_relaxed);

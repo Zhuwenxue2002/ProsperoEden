@@ -67,7 +67,7 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `d85bad89248fcae68f812d7e1c937436261404cb` (GitHub mirror archive), with
+- **Eden** at commit `4089cfcffd66a0907dd8b70293b8b954527a0973` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
@@ -78,7 +78,8 @@ Inside this repository, in `.deps/`:
   port's 1 MiB block cache and pread() instead.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
 - **PS5 OpenGL 4.6 SDK 1.0.2** (release archive), for the launcher and the OpenGL renderer.
-- **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.40.2.
+- **HarfBuzz 15.2.0** source release, compiled into the launcher for the console fonts that Montserrat does not cover.
+- **OpenSSL, zlib, libcurl and libpsl** from pacbrew v0.41.1.
 - **LLVM 18.1.8 compiler-rt** emulated-TLS sources and **nlohmann/json 3.12.0**, the
   port frontend's JSON (upstream moved to jacinth).
 Next to this repository (`../`), as git checkouts:

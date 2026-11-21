@@ -7,8 +7,9 @@ branch, one layer at a time — not read as a wish list. The bugs worth taking w
 
 ## What is actually being upgraded
 
-Only four inputs move. The rest are already at their newest, and saying so up front keeps the job
-from looking bigger than it is.
+Layers 0–3 move four inputs; Layer 4 then sweeps the remaining upstream lag (Eden's seven newer
+commits, HarfBuzz and pacbrew). The rest are already at their newest, and saying so up front keeps
+the job from looking bigger than it is.
 
 | Input | Now | Newest | Note |
 |---|---|---|---|
@@ -200,6 +201,41 @@ Three routes, in the order worth trying:
    liability, and it is the right answer only if upstream's newest features are needed soon.
 3. **Move the SDK.** If the console toolchain's standard library has `std::format` behind a newer
    SDK, this is the clean fix — folded into Layer 1, not done here.
+
+## Layer 4 — the latest stable sweep (2026-11-21)
+
+Layer 3 leaves Eden at `d85bad892`. Eden's master has moved seven commits further, and two
+secondary inputs are behind their latest release. This layer closes that gap; it does not move
+`PS5_PayloadSDK` (the PS5_Vulkan recipe pins its revision) or the three theme files taken from
+`ps5-homebrew-ui`.
+
+| Input | Now | Newest | Note |
+|---|---|---|---|
+| Eden (the emulator core) | `d85bad892` 2026-11-16 | `4089cfc` 2026-11-20 | 7 commits; two touch code the port runs |
+| HarfBuzz | 12.3.2 | 15.2.0 | launcher system-font shaping only |
+| pacbrew | v0.40.2 | v0.41.1 | the four libraries the port links are unchanged |
+
+- **Eden `d85bad892` → `4089cfc`.** The multicore fix (`CompileBegin`/`CompileEnd` callbacks in
+  dynarmic and the stall gate in `ArmDynarmic64::RunThread`) is the one with port work: PE
+  replaces dynarmic's `Jit::Impl` in `headless/dynarmic/jit_impl.inc`, so the callbacks have to
+  be called around its runtime compile and in `headless/jit-compile-batch.inc`. The other core
+  change folds Maxwell coarse quad derivatives in `constant_propagation_pass.cpp`; the remaining
+  five commits are desktop, Android and gamescope only. The performance overlay's per-run CPU
+  sampling has to follow the new gate loop; `tools/check-performance.py` and the generated
+  `RunThread` keep one reading per run.
+- **HarfBuzz 12.3.2 → 15.2.0.** Source release, same Old MIT licence, and the `hb_blob` /
+  `hb_face` / `hb_font` / `hb_buffer` / `hb_shape` API the launcher uses is unchanged. Only
+  `src/harfbuzz.cc` and `COPYING` are fetched; the launcher compiles it with `HB_LEAN`,
+  `HB_MINI` and `HB_NO_MT`.
+- **Cloud build inputs.** The CI runner may provide Vulkan headers while the matching utility
+  libraries are bundled; `tools/build-headless-native.sh` and `tools/build-headless-host.sh` now
+  force both bundled, so a runner image change cannot stop the configure step.
+- **pacbrew v0.40.2 → v0.41.1.** The release adds SDL2, yaml-cpp, GLU and GLEW, which the port
+  does not use. OpenSSL 3.5.2, zlib 1.3.2, libcurl 8.18.0 and libpsl are the same versions as
+  v0.40.2; this is a pin refresh, not a behaviour change.
+
+Green means everything Layer 3 required, plus the same smoke set on the console. Builds and host
+checks run on GitHub Actions only; the local checkout is not a build environment.
 
 ## The pin sweep, so nothing is missed
 

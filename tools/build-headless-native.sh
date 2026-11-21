@@ -38,7 +38,7 @@ if [[ ! -f "$scratch/sdk/.complete" ]]; then
 fi
 if [[ ! -f "$scratch/cdeps/.complete" ]]; then
     mkdir -p "$scratch/cdeps"
-    cp -a "${EDEN_CDEPS_SOURCE:-$root/.deps/pacbrew-0.40.2/opt/ps5-payload-sdk/target/user/homebrew}/." "$scratch/cdeps/"
+    cp -a "${EDEN_CDEPS_SOURCE:-$root/.deps/pacbrew-0.41.1/opt/ps5-payload-sdk/target/user/homebrew}/." "$scratch/cdeps/"
     touch "$scratch/cdeps/.complete"
 fi
 export PS5_PAYLOAD_SDK="$scratch/sdk"
@@ -70,7 +70,7 @@ cmake -S "$scratch/source" -B "$native" -G Ninja \
     -DOPENSSL_INCLUDE_DIR="$cdeps/include" -DOPENSSL_SSL_LIBRARY="$cdeps/lib/libssl.a" \
     -DOPENSSL_CRYPTO_LIBRARY="$cdeps/lib/libcrypto.a" -DOpenSSL_FORCE_SYSTEM=ON \
     -DZLIB_INCLUDE_DIR="$cdeps/include" -DZLIB_LIBRARY="$cdeps/lib/libz.a" \
-    -DENABLE_WERROR=OFF -Dzstd_FORCE_BUNDLED=ON -DBoost_FORCE_BUNDLED=ON \
+    -DENABLE_WERROR=OFF -Dzstd_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON -DBoost_FORCE_BUNDLED=ON \
     -DDYNARMIC_ENABLE_NO_EXECUTE_SUPPORT=ON -DDYNARMIC_IGNORE_ASSERTS=OFF \
     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF
 python3 -B "$root/headless/check_slab_lifetime.py" \

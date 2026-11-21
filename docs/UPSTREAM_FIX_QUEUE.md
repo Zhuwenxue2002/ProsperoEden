@@ -1,5 +1,7 @@
 # Upstream fix queue
 
+> **2026-11-21 L4 目标**：Eden master 已到 `4089cfc`（`d85bad892` 之后 7 个提交）；本文件仍以 2026-11-18 的 `67bada77` 调研为基线，L3/L4 的升级范围以 `UPSTREAM_BUMP_PLAN.md` 为准。
+>
 > **2026-11-20 边界修正**：按 `AGENTS.md`，本文件只作选版调研。原版 Eden 的通用缺陷由 Eden
 > 上游修复，PE 不把它们的补丁加进 `tools/eden-patches/`；下面的 “port / land” 措辞是调研
 > 当时的记录，保留作历史，执行时以 `AGENTS.md` 为准。
