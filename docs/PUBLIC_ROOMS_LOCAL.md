@@ -1,5 +1,8 @@
 # Public room browser
 
+> The host checks named below were removed with the host test suite. Current validation is the
+> cloud Release build and on-console sessions.
+
 Prepared locally and validated on .40; publication to the existing multiplayer PR was
 authorized after the G2 result below. Earlier local-only and deferred-test notes are historical.
 
@@ -28,8 +31,6 @@ and chat are deferred. Directory discovery does not fix the separately reported 
 - `python3 tools/check-multiplayer-directory.py`: ASan/UBSan parser bounds, malformed rows/documents,
   numeric ranges, nesting, protocol compatibility, cancellation, HTTPS policy and API-version header.
 - `python3 tools/check-remote.py`: existing HTTP/download/save-sync regression checks.
-- `tools/launcher/preview.sh`: public/private screens, incompatible join blocked, cancelled password,
-  private password isolation, existing connection/member list and leave behavior.
 - Normal native build and required audits before packaging.
 
 ## Hardware case G1: directory browsing on .30

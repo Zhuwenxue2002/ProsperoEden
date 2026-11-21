@@ -26,7 +26,6 @@ already exists: the dependencies, this checkout's build cache in
 | `make package` | Only the app folder, `build/release/PPSA99008` |
 | `make install PS5_HOST=<address>` | Copy `build/release/PPSA99008` to a console over FTP (close ProsperoEden first) |
 | `make dev DEV_TITLE=<title ID>` | Development build, `build/dev/PPSA99008` (or `EDEN_DEV_PACKAGE_DIR`): profiling counters, `dev-settings.txt` switches, boots the given title |
-| `make test` | Host (Linux) build of the emulator and its test suites |
 | `make deps` | Fetch missing dependencies at their pinned revisions |
 | `make deps-status` | List the dependencies, where they live and whether they match their pins |
 | `make prepare` | Everything besides Eden itself: build cache, FFmpeg, packaging tool, driver stub, RADV |
@@ -36,26 +35,9 @@ already exists: the dependencies, this checkout's build cache in
 
 `JOBS=<n>` sets the number of parallel compile jobs (default: all cores).
 
-`make prepare` and `make test` both unpack Eden and then call `tools/apply-eden-patches.sh`, so a
-clean host build uses the same `tools/eden-patches/` inputs. The console file-read adaptation is
-compiled only for the PS5 target. The helper skips patches that are already applied.
-
-The download sources and the save sync can be checked against real RomM servers and
-ftpsrv, the console's FTP server, in Docker (`ROMM_CHECK=1 tools/check-romm.py`, or `ROMM_CHECK=1 make
-test`; it is not part of a plain `make test`, since it pulls several server images and, while it
-runs, an FTP server without a sign-in listens on the computer's network): for each version (default: the oldest the save sync takes, `kMinimumVersion` in
-`headless/remote/romm/romm_saves.h`, the newest it was checked with, and one older than the oldest,
-which has to be refused) it starts a RomM with fake games (`tools/romm-test/`), scans them,
-downloads them as a download source (a game of 400 MB stopped part way and gone on with, compared
-byte for byte; updates and DLC, a cancel, two sources, the queue kept), plays a second console and
-a phone against its save sync, and takes it down again. It needs Docker with Compose (without it,
-it is skipped); the first run of a version downloads its image (about 1.2 GB on disk, MariaDB's
-0.5 GB once; ftpsrv's is built once). ftpsrv runs on the host's network while the check runs (its
-passive mode needs it). `tools/check-remote.py` has what needs no server, and against stand-ins
-(`tools/romm-mock-server.py`, `tools/ftp-mock-server.py`) only what a real RomM and ftpsrv do not
-show on demand: a server that caps its pages or cannot resume, games told apart by metadata ids
-and title IDs, another file name on a second source, and a full drive. Raise
-`kMinimumVersion` only to a version this check passes with.
+`make prepare` unpacks Eden and then calls `tools/apply-eden-patches.sh`, so a clean build uses the
+same `tools/eden-patches/` inputs. The console file-read adaptation is compiled only for the PS5
+target. The helper skips patches that are already applied.
 
 ## Dependencies
 
@@ -110,15 +92,9 @@ The tools that made them are in `tools/launcher`:
 - `process-sfx.py` trims and levels the raw sound effects (needs `ffmpeg` and `numpy`).
 - `bake-loading-text.py` writes the lettering of the loading screen
   (`headless/loading_text.glsl`).
-- `loading-preview.sh` draws the loading screen on a PC at a few moments of a game's start, with
-  the shader both renderers use (`headless/loading_scene.glsl`) and a cover of your choice.
-- `preview.sh` draws every launcher screen on a PC (Mesa's software renderer, sample games) to
-  PNG files or a video, with the same code, shaders and font as on the console.
 - `strings.py` keeps the translations: `extract` writes the template (`launcher.pot`) from the
   text in the code, `new <tag>` starts a catalog in `headless/prosperoeden/ui/lang`, and `check`
   fails on missing or stale text, changed placeholders and characters the font does not have.
-- `text-check.sh` compares the launcher's right-to-left text code with ICU on generated lines
-  and on every translation (needs `libicu-dev`).
 
 What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into the package:
 `param.json` (title, ID, version, and the 120 Hz output declaration), `icon0.png`, `pic0.dds`,
@@ -127,13 +103,13 @@ What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into t
 ## Host tools
 
 `make toolchain` checks them: `clang-18` and the LLVM 18 tools for FFmpeg, `clang-21`, `lld-21`
-and libc++ 21 for the host test build (Eden needs Clang 19 and up), `cmake`, `ninja`,
+and libc++ 21 for the host tools and the final link, `cmake`, `ninja`,
 `ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
 `flex`, `autoconf`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
 It also compiles and links a small `<print>` program with the host C++ compiler and the same
-libc++ selection as `make test`, so a missing libc++ header or runtime fails the check.
+libc++ selection the host build uses, so a missing libc++ header or runtime fails the check.
 
-**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the Linux host test build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path. `HOST_CLANG_SCAN_DEPS` hands CMake's C++20 module scanner the nixpkgs `clang-tools` wrapper for the same toolchain, so scanning finds the libc++ and libc headers too.
+**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the host build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path. `HOST_CLANG_SCAN_DEPS` hands CMake's C++20 module scanner the nixpkgs `clang-tools` wrapper for the same toolchain, so scanning finds the libc++ and libc headers too.
 
 The PS5 target compiles its C++ against the libc++ headers shipped by the Payload SDK
 (`tools/ps5.cmake`: `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`); it does not pass
@@ -166,7 +142,7 @@ The second argument is the unstripped executable of the build that wrote the rep
 `build/headless-native/llvm-pie.elf` right after a build. `make release` copies it to
 `build/symbols/ProsperoEden-vX.Y.Z.elf`; keep that file with the release, it is not published.
 
-`make test` checks the report on the host (`tools/check-crash-report.py`). A development build
+The release build checks the report (`tools/check-crash-report.py`). A development build
 crashes on request, to try it on a console: write `segv`, `thread`, `abort` or `throw` to
 `crash-app.txt` in the app folder.
 

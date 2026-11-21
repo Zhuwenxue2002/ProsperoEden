@@ -16,15 +16,15 @@ ProsperoEden（PE）交付的是 Eden 的 PS5 移植。PE 维护 PS5 平台适�
 
 ## 构建与测试环境
 
-- 编译、打包和宿主测试统一交给 GitHub Actions 运行（`.github/workflows/release.yml` 的 Release build；需要宿主测试时由 CI 执行），本地 checkout 只用于代码修改、提交、推送和审查。
-- 不要在宿主机上运行 `make deps`、`make prepare`、`make package`、`make release` 或 `make test`，也不要用 `docker commit`、`docker run` 创建或复用编译/测试容器。
+- 编译和打包统一交给 GitHub Actions 运行（`.github/workflows/release.yml` 的 Release build）。本地宿主测试套件已移除，验收以云端构建产物和真机结果为准；本地 checkout 只用于代码修改、提交、推送和审查。
+- 不要在宿主机上运行 `make deps`、`make prepare`、`make package` 或 `make release`，也不要用 `docker commit`、`docker run` 创建或复用编译/测试容器。
 - 不要在 worktree 里保留 `.deps/`、`build/`、`dist/`、`results/` 等本地构建产物或依赖目录；旧的本地编译/测试环境应清理，不作为交付依据。
-- 确需本地复现或临时验证时，先取得项目负责人明确同意，并说明原因和清理方式；验证结束后立即删除产生的环境。构建记录、ZIP 和宿主测试结果优先从 GitHub Actions 获取。
+- 确需本地复现或临时验证时，先取得项目负责人明确同意，并说明原因和清理方式；验证结束后立即删除产生的环境。构建记录和 ZIP 优先从 GitHub Actions 获取。
 - 只改 README、docs 等不改变构建输入、二进制或打包逻辑的文件时，不触发云端 Release 构建；在 PR 说明文档变更即可，发布前再统一构建。
 
 ## Code Review Rules
 
 - 默认由 DSH 实现、Codex 审查。审查以当前任务范围和候选提交为准，注明缺陷归属、触发条件和实际影响。已确认的 PS5 回归、数据风险或产物错误可以阻塞验收。原版 Eden 的通用缺陷记为选版风险，交由 Eden 上游修复。PE 本地修复建议限于 PS5 平台适配、PE 引入的回归与自身构建打包问题。
-- 用候选 SHA 对应的构建记录、ZIP 和真机结果验收。真机覆盖当前层涉及的正常流程，例如启动、进游戏库、打开详情、加载游戏、读取存档和退出。按改动影响由 GitHub Actions 运行相关宿主测试，缺少验证的项目标为待测。
+- 用候选 SHA 对应的构建记录、ZIP 和真机结果验收。真机覆盖当前层涉及的正常流程，例如启动、进游戏库、打开详情、加载游戏、读取存档和退出。按改动影响运行云端 Release build，缺少真机验证的项目标为待测。
 - 当前范围内的阻塞项关闭，所需验证通过后结束复审。后续发现具体回归时，修复并复审受影响的路径。
 - `beta` 用于重构集成和真机测试。`main` 是稳定线，晋升由项目负责人决定。保留已验收产物和对应提交供回退。

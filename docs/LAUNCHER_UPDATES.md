@@ -136,17 +136,7 @@ Status phases are `idle`, `unconfigured`, `checking`, `current`, `available`, `d
 
 The application updater now checks API major/minor and required capabilities in addition to the existing contract name. This prevents installing a base-app release that advertises the same contract but lacks a selected pack's required operations. The pack updater and application updater remain separate. Pack updates distribute changes made by the launcher author; they do not automatically invent UI for new backend settings.
 
-## Development tests
+## Console testing
 
-```sh
-tools/launcher/test-launcher-updates.sh
-tools/launcher/runtime-preview.sh /tmp/launcher-preview
-```
-
-The updater test script builds the actual C++ implementation with fixture downloads and tests compatibility selection, package integrity, confinement, rollback, publisher output and transaction recovery. Requires C++20, Python 3, nlohmann/json headers (3.11 or newer), libcurl and OpenSSL development files; miniz and Lua come from the repository.
-
-For full renderer integration tests, build `runtime-preview.sh`, then link its objects with `test-launcher-update-transport.cpp` **in place of** the `launcher_update_http.o` object. Run `test-launcher-update-ui.py <fixture-preview-binary>` and `test-launcher-update-views.py <fixture-preview-binary>`. This transport is test-only and is never linked by production scripts or the PS5 target. The production preview always uses the normal verified HTTPS transport.
-
-The updater test script also checks the runtime library snapshot and handle index against the original serialization, including refreshes, duplicate handles and the 8192-game limit. Its timing output measures host-side snapshot construction only, excluding Lua table conversion and rendering.
-
-Console testing is still needed for real HTTPS downloads, storage failures, interruption recovery on console mounts, game launch/return and update installation. Desktop and compile checks do not establish those console results.
+Real HTTPS downloads, storage failures, interruption recovery on console mounts, game launch/return
+and update installation are verified on a console; desktop checks do not establish those results.

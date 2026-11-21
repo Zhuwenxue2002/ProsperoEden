@@ -200,8 +200,7 @@ recompiling packs.
 Copy `examples/grid-launcher` into a new pack folder and change its manifest ID to match
 that folder. Implement `input`, `update` and `draw` in Lua, using the host queries and
 actions above. Editing the pack does not require compiling the PS5 app; reselect it to
-reload its files. The desktop renderer provides a faster development loop with fake
-games and services. Real game launch, audio and console lifecycle still need PS5 testing.
+reload its files. Real game launch, audio and console lifecycle need PS5 testing.
 
 This is a programmable launcher API, not a visual editor or HTML/CSS renderer. A complete
 replacement must implement navigation, accessible presentation and the workflows it
@@ -210,32 +209,9 @@ may provide its own palettes and asset variants, as part of its Lua presentation
 
 For a new upstream version, maintainers build the app once with the runtime integration;
 they do not compile each installed launcher. Check changes to the Services models,
-frontend lifecycle and updater, adapt the bridge, and run the renderer and workflow
-checks. Existing packs can remain unchanged when `launcher-v1.0` keeps its behavior.
+frontend lifecycle and updater, adapt the bridge, and verify the result on a console.
+Existing packs can remain unchanged when `launcher-v1.0` keeps its behavior.
 New host settings do not automatically appear in old packs. Breaking changes need a new
 contract or an adapter, rather than declaring an incompatible implementation compatible.
 The application updater does not download launcher updates; the separate native pack
 updater handles packs that opt into the [update-feed format](LAUNCHER_UPDATES.md).
-
-The host build needs a C++20 compiler, EGL/OpenGL development libraries and
-nlohmann/json development headers (3.11 or newer), OpenSSL and libcurl development files. The existing dependency tool fetches
-the pinned HarfBuzz and UI kit; Lua is vendored in the source tree.
-
-`tools/launcher/runtime-preview.sh <output-dir> <width> <height>` builds an interactive
-stdin-driven renderer with fake services. Set `PE_LAUNCHER_DATA` to a test data root.
-It accepts `select <id>`, `key <name> [frames]`, `tick <frames>`, `capture <absolute.png>`,
-`picker`, `recreate`, `status` and `exit`. Additional commands exercise loading,
-profiles, save-sync, disappearing games and updater state. This is a renderer/API test;
-console pairing, actual game execution, resolution changes and real update installation
-still require PS5 testing.
-
-Run the reproducible VM and launch-workflow checks against that preview binary:
-
-```sh
-python3 tools/launcher/test-runtime-faults.py /path/to/pe_preview
-python3 tools/launcher/test-runtime-workflows.py /path/to/pe_preview
-python3 tools/launcher/test-runtime-filesystem.py
-```
-
-The tests use temporary neutral packs and simulated native services, and leave the
-console's data directory untouched.

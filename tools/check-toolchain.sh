@@ -24,8 +24,8 @@ need "host C++ compiler" "$host_cxx"
 echo "Host C++ <print>:"
 print_flags=(-std=c++23)
 if [[ -z ${HOST_CLANG_SCAN_DEPS:-} ]]; then
-    # Same selection as tools/build-headless-host.sh: the distro compilers need libc++ named,
-    # while nixpkgs' libcxxClang wrapper already selects it.
+    # The distro compilers need libc++ named, while nixpkgs' libcxxClang wrapper already
+    # selects it.
     print_flags+=(-stdlib=libc++)
 fi
 if command -v "$host_cxx" >/dev/null 2>&1; then

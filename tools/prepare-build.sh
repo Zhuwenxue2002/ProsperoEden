@@ -37,8 +37,8 @@ if [[ ! -f $eden/CMakeLists.txt || $(cat "$eden/.unpacked-from" 2>/dev/null) != 
 fi
 printf '%s\n' '4089cfcffd66a0907dd8b70293b8b954527a0973' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
-# Fixes to Eden's own source (tools/eden-patches, in name order), each applied once. The host
-# build calls the same helper, so make test cannot build an unpatched tree from a clean cache.
+# Fixes to Eden's own source (tools/eden-patches, in name order), each applied once. The
+# build calls the same helper, so a clean cache cannot build an unpatched tree.
 step "Eden patches"
 bash tools/apply-eden-patches.sh "$eden" "$eden_archive"
 # Optional: seed Eden's package cache from another checkout's (CI reuses a development cache).

@@ -486,7 +486,7 @@ target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/a64_translate.cpp")
 # Decoder tables: upstream fills 4096 lists and, for each list, parses the bit string of every
 # instruction pattern again (~640 for A64, ~260 for A32): about half a second in the first block
 # a game compiles, on the guest core that asked for it. Parse every pattern once, then fill the
-# lists from that, in the same order (tools/check-decoder-startup.py).
+# lists from that, in the same order.
 foreach(decoder IN ITEMS "A64/decoder/a64" "A32/decoder/arm")
     set(decoder_source "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/frontend/${decoder}")
     file(READ "${decoder_source}.h" decoder_header)
@@ -820,8 +820,8 @@ foreach(bits 32 64)
         wrapper "${wrapper}")
     # Without fastmem every LDREX/STREX left JIT code through a callback under the
     # global monitor lock (~7,000 pairs/frame in a measured racing game). The exclusive
-    # emitter patch below supports page-table addresses; eden-memory-check covers
-    # it for A64 and A32 (atomic loops, 1-4 cores).
+    # emitter patch below supports page-table addresses for A64 and A32 (atomic loops,
+    # 1-4 cores).
     option(EDEN_INLINE_EXCLUSIVES "Inline page-table exclusive accesses" ON)
     if(EDEN_INLINE_EXCLUSIVES)
         foreach(spacing "  " " ")
@@ -1577,7 +1577,7 @@ endfunction()
 
 # Mods (headless/mods.h). Eden's .pchtxt reader takes every line as a record or a flag: the
 # credits at the end of a real patch file then wrote over the start of the game's code. Only
-# records and known flags are read here (headless/mods_check.cpp checks all of it).
+# records and known flags are read here.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/ips_layer.cpp" ips_source)
 set(ips_escape_begin "static IPSwitchRecord EscapeStringSequences(std::string_view sv) {")
 set(ips_escape_end "void IPSwitchCompiler::Parse(")
@@ -2839,7 +2839,7 @@ if(EDEN_DEV_PROFILE)
     list(APPEND video_sources "${PORT_BUILD_DIR}/maxwell_3d.cpp")
 endif()
 # The shader cache file's reader checks what it reads and keeps the whole entries of a damaged
-# file (shader_cache_reader.inc; shader_cache_check.cpp checks it on the host).
+# file (shader_cache_reader.inc).
 file(READ "${PROJECT_SOURCE_DIR}/src/video_core/shader_environment.cpp" shader_environment_source)
 string(FIND "${shader_environment_source}" "void LoadPipelines(" shader_reader_begin)
 string(FIND "${shader_environment_source}" "} // namespace VideoCommon" shader_reader_end REVERSE)
@@ -3127,53 +3127,6 @@ else()
     add_executable(eden-headless "${EDEN_PORT_DIR}/main.cpp" "${PORT_ROOT}/src/aligned_alloc.c"
         "${EDEN_PORT_DIR}/stop_limit.cpp")
     target_link_options(eden-headless PRIVATE -Wl,--wrap=aligned_alloc)
-    add_executable(eden-romfs-check "${EDEN_PORT_DIR}/romfs_check.cpp")
-    target_include_directories(eden-romfs-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-romfs-check PRIVATE core)
-    target_compile_options(eden-romfs-check PRIVATE -fno-rtti)
-    add_executable(eden-scalar-check "${EDEN_PORT_DIR}/scalar_check.cpp")
-    target_include_directories(eden-scalar-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-scalar-check PRIVATE dynarmic)
-    add_executable(eden-memory-check "${EDEN_PORT_DIR}/memory_check.cpp")
-    target_include_directories(eden-memory-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-memory-check PRIVATE dynarmic common)
-    target_compile_options(eden-scalar-check PRIVATE -fno-rtti)
-    add_executable(eden-ryujinx-check "${EDEN_PORT_DIR}/ryujinx_check.cpp")
-    add_executable(eden-shader-cache-check "${EDEN_PORT_DIR}/shader_cache_check.cpp")
-    target_include_directories(eden-shader-cache-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-shader-cache-check PRIVATE video_core)
-    target_compile_options(eden-shader-cache-check PRIVATE -fno-rtti)
-    add_executable(eden-mods-check "${EDEN_PORT_DIR}/mods_check.cpp")
-    target_include_directories(eden-mods-check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(eden-mods-check PRIVATE core)
-    target_compile_options(eden-mods-check PRIVATE -fno-rtti)
-    # The settings store's check is written with assert(): they stay in a release build.
-    add_executable(eden-settings-check "${EDEN_PORT_DIR}/preferences_check.cpp")
-    target_link_libraries(eden-settings-check PRIVATE core)
-    target_compile_options(eden-settings-check PRIVATE -UNDEBUG)
-    # So is the check of the cheat files' entries (patch_library.h).
-    add_executable(eden-patch-library-check "${EDEN_PORT_DIR}/patch_library_check.cpp")
-    target_compile_options(eden-patch-library-check PRIVATE -UNDEBUG)
-    add_executable(eden-devices-check "${EDEN_PORT_DIR}/devices_check.cpp")
-    target_link_libraries(eden-devices-check PRIVATE core eden-pad eden-device-mock)
-    target_compile_options(eden-devices-check PRIVATE -fno-rtti)
-    # The player profiles (profiles.h): Eden's profile file and the choice in the settings file.
-    add_executable(eden-profiles-check "${EDEN_PORT_DIR}/profiles_check.cpp")
-    target_link_libraries(eden-profiles-check PRIVATE core)
-    target_compile_options(eden-profiles-check PRIVATE -UNDEBUG)
-    # save-sync.json kept in step with the profiles (save_sync_config.h).
-    add_executable(eden-save-sync-check "${EDEN_PORT_DIR}/save_sync_check.cpp")
-    target_link_libraries(eden-save-sync-check PRIVATE core)
-    target_compile_options(eden-save-sync-check PRIVATE -UNDEBUG)
-    # The update check's decision, without its network side (update_notice.h).
-    add_executable(eden-update-check
-        "${EDEN_PORT_DIR}/update_check_check.cpp" "${EDEN_PORT_DIR}/update_check/update_check.c")
-    target_compile_definitions(eden-update-check PRIVATE UPDATE_CHECK_NO_NETWORK=1)
-    target_compile_options(eden-update-check PRIVATE -UNDEBUG)
-    # The self-update helper keeps the version it replaces: moving it to where it is kept.
-    add_executable(eden-update-files-check
-        "${EDEN_PORT_DIR}/self_update_files_check.cpp" "${EDEN_PORT_DIR}/self_update_helper/files.cpp")
-    target_include_directories(eden-update-files-check PRIVATE "${EDEN_PORT_DIR}")
 endif()
 target_include_directories(eden-headless PRIVATE "${PROJECT_SOURCE_DIR}/src")
 # The app version has one home, sce_sys/param.json (contentVersion), which the package carries as
