@@ -51,6 +51,7 @@ need glslangValidator glslangValidator
 need spirv-val spirv-val
 need "bison / flex" bison
 need flex flex
+need autoconf autoconf
 echo "Downloads and archives:"
 for tool in curl wget unzip tar sha256sum; do need "$tool" "$tool"; done
 echo "Python:"
