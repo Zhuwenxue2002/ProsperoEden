@@ -38,7 +38,7 @@ if [[ ! -f "$scratch/sdk/.complete" ]]; then
 fi
 if [[ ! -f "$scratch/cdeps/.complete" ]]; then
     mkdir -p "$scratch/cdeps"
-    cp -a "${EDEN_CDEPS_SOURCE:-$root/.deps/pacbrew-0.40.2/opt/ps5-payload-sdk/target/user/homebrew}/." "$scratch/cdeps/"
+    cp -a "${EDEN_CDEPS_SOURCE:-$root/.deps/pacbrew-0.41.1/opt/ps5-payload-sdk/target/user/homebrew}/." "$scratch/cdeps/"
     touch "$scratch/cdeps/.complete"
 fi
 export PS5_PAYLOAD_SDK="$scratch/sdk"

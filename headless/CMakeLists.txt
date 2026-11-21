@@ -40,6 +40,18 @@ function(write_derived path content)
     file(WRITE "${path}.in" "${content}")
     configure_file("${path}.in" "${path}" COPYONLY)
 endfunction()
+# Replace one named function in a source already read into a variable. Anchors are the
+# function signature lines, so the replacement does not depend on the body's formatting.
+function(eden_replace_function variable begin_anchor end_anchor replacement)
+    string(FIND "${${variable}}" "${begin_anchor}" begin)
+    string(FIND "${${variable}}" "${end_anchor}" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "Pinned function block changed: ${begin_anchor}")
+    endif()
+    string(SUBSTRING "${${variable}}" 0 ${begin} prefix)
+    string(SUBSTRING "${${variable}}" ${end} -1 suffix)
+    set(${variable} "${prefix}${replacement}${suffix}" PARENT_SCOPE)
+endfunction()
 # Each Vulkan pipeline locks its own std::mutex and signals its own std::condition_variable once,
 # when its build ends, and keeps both while it is cached. On the PS5 those are thread library
 # objects, of which a process has only so many: a game with thousands of pipelines used them up
@@ -716,7 +728,9 @@ endif()
     file(READ "${jit_interface}" jit_source)
     if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(compile_begin "        // LocationDescriptor ctor() does important ops (like tflags) do not skip")
-        set(compile_end "        return emitter.Emit(ir_block).entrypoint;")
+        # The upstream compile block now brackets translation and emission with the multicore
+        # stall gate. The batch overlay replaces the whole block, gate calls included.
+        set(compile_end "        conf.callbacks->CompileEnd();\n        return entrypoint;")
         string(FIND "${jit_source}" "${compile_begin}" begin)
         string(FIND "${jit_source}" "${compile_end}" end)
         if(begin LESS 0 OR end LESS begin)
@@ -854,34 +868,90 @@ foreach(bits 32 64)
     # can. The development build reads more at the same place (SampleCpu, below). Only the
     # console's app has the overlay and links performance.cpp; the PC checks link this core without it.
     if(PS5_NATIVE AND NOT EDEN_DEV_PROFILE)
-        string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/performance.h\"
-")
-        set(core_run_site "    return TranslateHaltReason(m_jit->Run());")
-        string(FIND "${wrapper}" "${core_run_site}" core_run_at)
-        if(core_run_at LESS 0)
-            message(FATAL_ERROR "Pinned RunThread dispatch changed; the overlay's core loads read there")
-        endif()
-        string(REPLACE "${core_run_site}"
-            "    const auto halt = m_jit->Run();
+        string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/performance.h\"\n")
+        if(bits EQUAL 64)
+            # Upstream now runs the core through a multicore compile gate. Keep one CPU-time
+            # reading after every JIT run, whether the core entered it directly or after a stall.
+            set(core_run_begin "HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {")
+            set(core_run_end "HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {")
+            set(core_run_body [=[HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
+    m_jit->ClearExclusiveState();
+    for (;;) {
+        if (m_gate != nullptr) {
+            while (m_gate->stalls.load(std::memory_order_acquire) != 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+                _mm_pause();
+#endif
+            }
+        }
+        const auto halt = m_jit->Run();
+        ::Eden::Performance::SampleCoreCpu(m_core_index);
+        if (m_gate == nullptr) {
+            return TranslateHaltReason(halt);
+        }
+        if (halt != StallHalt) {
+            return TranslateHaltReason(halt & ~StallHalt);
+        }
+    }
+}
+
+]=])
+            eden_replace_function(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
+        else()
+            set(core_run_site "    return TranslateHaltReason(m_jit->Run());")
+            string(FIND "${wrapper}" "${core_run_site}" core_run_at)
+            if(core_run_at LESS 0)
+                message(FATAL_ERROR "Pinned RunThread dispatch changed; the overlay's core loads read there")
+            endif()
+            string(REPLACE "${core_run_site}"
+                "    const auto halt = m_jit->Run();
     ::Eden::Performance::SampleCoreCpu(m_core_index);
     return TranslateHaltReason(halt);"
-            wrapper "${wrapper}")
+                wrapper "${wrapper}")
+        endif()
     endif()
     if(EDEN_DEV_PROFILE)
         string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/performance.h\"\n")
         if(bits EQUAL 64)
-            set(sample_pc "m_jit->GetPC()")
-            set(sample_fp "m_jit->GetFpcr()")
+            # The development build samples after every JIT run too; the gate adds a wait
+            # before the run, not a second run.
+            set(core_run_begin "HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {")
+            set(core_run_end "HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {")
+            set(core_run_body [=[HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
+    m_jit->ClearExclusiveState();
+    const auto guest_tid = thread ? thread->GetThreadId() : 0;
+    for (;;) {
+        if (m_gate != nullptr) {
+            while (m_gate->stalls.load(std::memory_order_acquire) != 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+                _mm_pause();
+#endif
+            }
+        }
+        ::Eden::Performance::NoteRunning(guest_tid, ::Eden::Performance::NowNs());
+        const auto halt = m_jit->Run();
+        ::Eden::Performance::SampleCpu(m_core_index, guest_tid, m_jit->GetPC(), GetSvcNumber(), m_jit->GetFpcr());
+        if (m_gate == nullptr) {
+            return TranslateHaltReason(halt);
+        }
+        if (halt != StallHalt) {
+            return TranslateHaltReason(halt & ~StallHalt);
+        }
+    }
+}
+
+]=])
+            eden_replace_function(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
         else()
             set(sample_pc "m_jit->Regs()[15]")
             set(sample_fp "m_jit->Fpscr()")
+            # NoteRunning must sit before Run(): stamped at SetState, consumed on entry, so the
+            # delta is time spent runnable-but-unscheduled. After Run() it would also count the
+            # slice the thread then executes, which for a main loop is the larger half.
+            string(REPLACE "    return TranslateHaltReason(m_jit->Run());"
+                "    const auto guest_tid = thread ? thread->GetThreadId() : 0;\n    ::Eden::Performance::NoteRunning(guest_tid, ::Eden::Performance::NowNs());\n    const auto halt = m_jit->Run();\n    ::Eden::Performance::SampleCpu(m_core_index, guest_tid, ${sample_pc}, GetSvcNumber(), ${sample_fp});\n    return TranslateHaltReason(halt);"
+                wrapper "${wrapper}")
         endif()
-        # NoteRunning must sit before Run(): stamped at SetState, consumed on entry, so the delta
-        # is time spent runnable-but-unscheduled. After Run() it would also count the slice the
-        # thread then executes, which for a main loop is the larger half of the reading.
-        string(REPLACE "    return TranslateHaltReason(m_jit->Run());"
-            "    const auto guest_tid = thread ? thread->GetThreadId() : 0;\n    ::Eden::Performance::NoteRunning(guest_tid, ::Eden::Performance::NowNs());\n    const auto halt = m_jit->Run();\n    ::Eden::Performance::SampleCpu(m_core_index, guest_tid, ${sample_pc}, GetSvcNumber(), ${sample_fp});\n    return TranslateHaltReason(halt);"
-            wrapper "${wrapper}")
         string(FIND "${wrapper}" "NoteRunning(guest_tid" note_running_at)
         if(note_running_at LESS 0)
             message(FATAL_ERROR "Pinned RunThread dispatch sampling changed")
@@ -3380,7 +3450,7 @@ endif()
                 PROPERTIES COMPILE_DEFINITIONS "${launcher_definitions}")
             # Text in the scripts the baked font lacks: the console's own fonts, shaped by HarfBuzz
             # (a pinned source release, tools/deps.json) and drawn through stb_truetype.
-            set(harfbuzz_dir "${PORT_ROOT}/.deps/harfbuzz-12.3.2/src")
+            set(harfbuzz_dir "${PORT_ROOT}/.deps/harfbuzz-15.2.0/src")
             if(NOT EXISTS "${harfbuzz_dir}/harfbuzz.cc")
                 message(FATAL_ERROR "HarfBuzz is missing (${harfbuzz_dir}): run make deps")
             endif()

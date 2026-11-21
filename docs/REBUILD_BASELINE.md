@@ -358,3 +358,10 @@
   `f6cff223fecd12ff19fa797a5c534c795399c6b168f5df0cb802599de24ba19e`
   ；ZIP 校验、NSO/内存、音频关闭、mods、profiles、save-sync 等构建后检查通过
 - 真机：待测（同一台 PS5、同一组场景；L2 最终回滚提交的复测也仍待补）。
+
+### L4 最新稳定收尾 — 待验收
+
+- 依赖变化：Eden `d85bad892` → `4089cfc`（7 个提交）；HarfBuzz `12.3.2` → `15.2.0`；pacbrew `v0.40.2` → `v0.41.1`；PS5_PayloadSDK 保持 `b83202be`。
+- 适配：上游 `CompileBegin`/`CompileEnd` 多核 gate 接进 `headless/dynarmic/jit_impl.inc` 和 `headless/jit-compile-batch.inc`；`RunThread` 的 gate 循环保留每次 JIT run 后的性能采样；HarfBuzz 路径改为 15.2.0。
+- 云端构建：待 GitHub Actions Release build。
+- 真机：待测（同一台 PS5、同一组场景）。

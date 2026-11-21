@@ -5,11 +5,11 @@
       "name": "eden",
       "about": "Eden emulator source at the pinned commit (GitHub mirror archive)",
       "kind": "archive",
-      "url": "https://github.com/eden-emulator/mirror/archive/d85bad89248fcae68f812d7e1c937436261404cb.tar.gz",
-      "sha256": "7491f0d7e6958c37bb7408f3b67ee05458671249bfdba83ab2ceb2a2f4df2084",
-      "save": ".deps/eden-d85bad892.tar.gz",
+      "url": "https://github.com/eden-emulator/mirror/archive/4089cfcffd66a0907dd8b70293b8b954527a0973.tar.gz",
+      "sha256": "a347ea6526995dc325f916cf1eedd433569803bed7748c3f4d748ac518920168",
+      "save": ".deps/eden-4089cfc.tar.gz",
       "extract": ".deps",
-      "creates": ".deps/mirror-d85bad89248fcae68f812d7e1c937436261404cb/CMakeLists.txt"
+      "creates": ".deps/mirror-4089cfcffd66a0907dd8b70293b8b954527a0973/CMakeLists.txt"
     },
     {
       "name": "ffmpeg",
@@ -48,12 +48,12 @@
     },
     {
       "name": "pacbrew",
-      "about": "OpenSSL and zlib for the PS5 from pacbrew v0.40.2",
+      "about": "OpenSSL and zlib for the PS5 from pacbrew v0.41.1",
       "kind": "archive",
-      "url": "https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.40.2/ps5-payload-dev.tar.gz",
-      "sha256": "a85f65de418a8e6a898c6c3e3c870d50fff7618a200e4dd59ea9692af6ecec4d",
-      "extract": ".deps/pacbrew-0.40.2",
-      "creates": ".deps/pacbrew-0.40.2/opt/ps5-payload-sdk/target/user/homebrew/lib/libcrypto.a"
+      "url": "https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.41.1/ps5-payload-dev.tar.gz",
+      "sha256": "e811bc2e4676c5bb7f80a8fe928d2985dce599996a5ca6b54da3e72699287887",
+      "extract": ".deps/pacbrew-0.41.1",
+      "creates": ".deps/pacbrew-0.41.1/opt/ps5-payload-sdk/target/user/homebrew/lib/libcrypto.a"
     },
     {
       "name": "opengl-sdk",
@@ -66,14 +66,14 @@
     },
     {
       "name": "harfbuzz",
-      "about": "HarfBuzz 12.3.2 source (MIT): shapes the launcher's Arabic, Thai and other non-Latin text. Only src/ and the licence are kept",
+      "about": "HarfBuzz 15.2.0 source (MIT): shapes the launcher's Arabic, Thai and other non-Latin text. Only src/ and the licence are kept",
       "kind": "archive",
-      "url": "https://github.com/harfbuzz/harfbuzz/releases/download/12.3.2/harfbuzz-12.3.2.tar.xz",
-      "sha256": "6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8",
-      "extract": ".deps/harfbuzz-12.3.2",
+      "url": "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
+      "sha256": "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb",
+      "extract": ".deps/harfbuzz-15.2.0",
       "strip": 1,
       "only": ["src", "COPYING"],
-      "creates": ".deps/harfbuzz-12.3.2/src/harfbuzz.cc"
+      "creates": ".deps/harfbuzz-15.2.0/src/harfbuzz.cc"
     },
     {
       "name": "ui-kit",

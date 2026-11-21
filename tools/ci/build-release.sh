@@ -16,7 +16,7 @@ if [[ -n ${EDEN_DEV_CHECKOUT:-} ]]; then
             fi
         done
         mkdir -p .deps build
-        for input in "$dev"/.deps/eden-d85bad892.tar.gz "$dev"/.deps/mirror-* "$dev"/.deps/ffmpeg-* \
+        for input in "$dev"/.deps/eden-4089cfc.tar.gz "$dev"/.deps/mirror-* "$dev"/.deps/ffmpeg-* \
                      "$dev"/.deps/nlohmann-json-* "$dev"/.deps/compiler-rt-18.1.8 "$dev"/.deps/pacbrew-* \
                      "$dev"/.deps/ps5-opengl-sdk-*; do
             [[ -e $input && ! -e .deps/${input##*/} ]] && ln -s "$input" ".deps/${input##*/}"
