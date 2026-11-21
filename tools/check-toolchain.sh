@@ -17,8 +17,32 @@ need() {
 echo "Compilers and LLVM 18:"
 for tool in clang-18 clang++-18 ld.lld-18 llvm-ar-18 llvm-ranlib-18 llvm-nm-18 llvm-readobj-18 llvm-objcopy-18 llvm-objdump-18 llvm-symbolizer-18; do need "$tool" "$tool"; done
 echo "Host compilers:"
-need "host C compiler" "${HOST_CC:-clang-21}"
-need "host C++ compiler" "${HOST_CXX:-clang++-21}"
+host_cc=${HOST_CC:-clang-21}
+host_cxx=${HOST_CXX:-clang++-21}
+need "host C compiler" "$host_cc"
+need "host C++ compiler" "$host_cxx"
+echo "Host C++ <print>:"
+print_flags=(-std=c++23)
+if [[ -z ${HOST_CLANG_SCAN_DEPS:-} ]]; then
+    # Same selection as tools/build-headless-host.sh: the distro compilers need libc++ named,
+    # while nixpkgs' libcxxClang wrapper already selects it.
+    print_flags+=(-stdlib=libc++)
+fi
+if command -v "$host_cxx" >/dev/null 2>&1; then
+    print_dir=$(mktemp -d)
+    printf '%s\n' '#include <print>' 'int main() { std::print("ok"); }' > "$print_dir/print.cc"
+    if "$host_cxx" "${print_flags[@]}" "$print_dir/print.cc" -o "$print_dir/print" >"$print_dir/print.log" 2>&1 &&
+        "$print_dir/print" >/dev/null; then
+        printf '  %-28s %s\n' "host C++ <print>" "ok"
+    else
+        printf '  %-28s MISSING (libc++ 21 headers and runtime for <print>)\n' "host C++ <print>"
+        sed 's/^/    /' "$print_dir/print.log" | head -20
+        missing=$((missing + 1))
+    fi
+    rm -rf "$print_dir"
+else
+    printf '  %-28s MISSING (host C++ compiler)\n' "host C++ <print>"
+fi
 echo "LLVM 21:"
 for tool in clang-21 clang++-21 ld.lld-21 llvm-ar-21 llvm-ranlib-21 llvm-nm-21 llvm-readobj-21 llvm-objcopy-21; do need "$tool" "$tool"; done
 echo "Build tools:"
