@@ -87,6 +87,18 @@ inline void FrameQueued(int swap_interval) noexcept {
         SetRate(kOne);
         return;
     }
+    // One refresh per frame is a 60 Hz game, not one that has stepped down. The give exists to
+    // keep a game from dropping 30 to 20; at 60 Hz it would only turn 60 into 51 and run the
+    // game 15% slow. Leave such a game at the real clock, and let a later 30 Hz mode start a
+    // new baseline instead of reading as a step down from 60.
+    if (swap_interval == 1) {
+        SetRate(kOne);
+        fast_interval = 0;
+        fast_seen_ns = now_ns;
+        last_interval = 1;
+        filled = at = 0;
+        return;
+    }
     const std::uint64_t target = static_cast<std::uint64_t>(swap_interval) * 16'666'667;
     if (fast_interval == 0 || swap_interval <= fast_interval || now_ns - fast_seen_ns > 3'000'000'000ull) {
         fast_interval = swap_interval;
