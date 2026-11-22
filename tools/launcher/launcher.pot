@@ -1680,6 +1680,10 @@ msgstr ""
 msgid "Saved. Reopen ProsperoEden to use this folder."
 msgstr ""
 
+#: pe/ui/game_options.cpp
+msgid "Saved. Turn Custom RTC on to use it."
+msgstr ""
+
 #. About the Update notices switch; homebrew.page is a site's name and stays as it is; About is the menu's last section (use its translation).
 #: pe/ui/settings.cpp
 msgid "Says when homebrew.page has a newer version. Off, only About names it."

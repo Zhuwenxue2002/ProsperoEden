@@ -1624,10 +1624,6 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("Loader status " + std::to_string(static_cast<unsigned>(loaded)) +
                         ". Check this ROM, its keys and firmware; see stderr.log.");
                 }
-                // Eden applies the custom RTC in ApplySettings (core.cpp's RefreshTime), and only
-                // then sets the emulated clocks; the system is powered on from this load. Its other
-                // work is updating the framebuffer layout, so a session without one needs no call.
-                if (custom_rtc_on) system.ApplySettings();
 #ifdef PS5_NATIVE
                 if (game) {
                     const auto filename = std::filesystem::path(guest).filename().string();
@@ -1673,6 +1669,12 @@ int main(int argc, char** argv) {
 #endif
                 system.GetCpuManager().OnGpuReady();
                 passed("cpu_manager_ready");
+                // Library > Game settings > System > Custom RTC: Eden applies the offset in
+                // ApplySettings (core.cpp's RefreshTime) by setting the emulated clocks, and it
+                // needs the CPU/GPU ready first: calling it between Load and OnGpuReady hung the
+                // boot. Its other work is the framebuffer layout, which is why a session without
+                // an offset needs no call.
+                if (custom_rtc_on) system.ApplySettings();
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
                 Eden::Stall::Trace("main shader_cache");
 #endif
@@ -1800,6 +1802,9 @@ int main(int argc, char** argv) {
                     completion->return_to_menu = true;
                 }
 #endif
+                // A speed chord pressed while the game loaded is not carried into play: the
+                // loader's own controller reader may have seen one (pad.cpp).
+                if (pad) (void)pad->TakeSpeedShortcut();
                 const auto session_start = std::chrono::steady_clock::now();
                 [[maybe_unused]] double session_seconds = 0;  // guest-fault relaunch (PS5 only)
                 std::jthread input_worker;

@@ -398,9 +398,12 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         constexpr ButtonMask standard_chord = kButtonTouchPad | kButtonLeft;
         const bool menu = !slot.touch_right && (pressed & menu_chord) == menu_chord;
         const bool hud = !slot.touch_right && (pressed & hud_chord) == hud_chord;
-        const bool turbo = !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
-        const bool slow = !slot.touch_right && (pressed & slow_chord) == slow_chord;
-        const bool standard = !slot.touch_right && (pressed & standard_chord) == standard_chord;
+        // A speed chord is read only when no other shortcut chord matched: with R1 held for the
+        // HUD, a D-pad press is not also a Turbo request. One speed chord at a time, too.
+        const bool turbo = !menu && !hud && !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
+        const bool slow = !menu && !hud && !turbo && !slot.touch_right && (pressed & slow_chord) == slow_chord;
+        const bool standard = !menu && !hud && !turbo && !slow && !slot.touch_right &&
+                              (pressed & standard_chord) == standard_chord;
         if (menu && (last_buttons & menu_chord) != menu_chord)
             return_to_menu = true;
         if (hud && (last_buttons & hud_chord) != hud_chord)
@@ -411,9 +414,16 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::slow));
         if (standard && (last_buttons & standard_chord) != standard_chord)
             speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::standard));
-        if (menu || hud || turbo || slow || standard)
-            sample.buttons &= ~(kButtonTouchPad | kButtonL1 | kButtonR1 | kButtonUp | kButtonDown | kButtonLeft);
-        if (menu || hud || turbo || slow || standard) {
+        // Only the buttons of the chord that matched are taken from the game: a HUD press must not
+        // also swallow a D-pad press the game is using.
+        ButtonMask shortcut_buttons = 0;
+        if (menu) shortcut_buttons |= menu_chord;
+        if (hud) shortcut_buttons |= hud_chord;
+        if (turbo) shortcut_buttons |= turbo_chord;
+        if (slow) shortcut_buttons |= slow_chord;
+        if (standard) shortcut_buttons |= standard_chord;
+        if (shortcut_buttons) sample.buttons &= ~shortcut_buttons;
+        if (shortcut_buttons) {
             slot.touch_chord = true;
             slot.select_held = false;
         }

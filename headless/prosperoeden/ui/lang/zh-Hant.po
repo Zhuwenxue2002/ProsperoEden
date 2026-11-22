@@ -2380,3 +2380,7 @@ msgstr "時間偏移"
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Turbo speed"
 msgstr "加速檔"
+
+#: pe/ui/game_options.cpp
+msgid "Saved. Turn Custom RTC on to use it."
+msgstr "已儲存。開啟自訂 RTC 後生效。"

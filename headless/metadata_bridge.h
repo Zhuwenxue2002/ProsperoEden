@@ -20,6 +20,12 @@ enum {
 const char* eden_startup_error(void);
 uint64_t eden_game_title_id(const char* rom_path);
 
+// Whether the Library may take a game file: 1 when its container can be read (an NSZ or XCZ must
+// hold block-compressed NCZ only), 0 when it cannot (solid NCZ, or a file that does not open).
+// An NSP or XCI is 1: it carries no NCZ to check. The Library scan and its installed count both
+// use this, so a file left out is counted nowhere.
+int eden_container_supported(const char* rom_path, const char* keys_dir);
+
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* cover_tga_path, char* title,
                                size_t title_capacity);

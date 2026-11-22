@@ -285,8 +285,9 @@ bool AddOnInGameFolder(const std::string& path) {
 }
 
 // The games in roms/, by their paths in it: its NSP, XCI, NSZ and XCZ files, and those in its game
-// folders (one level down, issue 168) that hold a game and not its update or DLC. Called with the
-// metadata reader held.
+// folders (one level down, issue 168) that hold a game and not its update or DLC. A container the
+// Library cannot read (a solid-compressed NSZ/XCZ) is left out here too, so the installed count
+// says the same number the Library lists. Called with the metadata reader held.
 std::vector<std::string> GameFiles() {
     const auto rom = [](const std::string& name) {
         std::string lower = name;
@@ -295,16 +296,21 @@ std::vector<std::string> GameFiles() {
                lower.ends_with(".xcz");
     };
     const std::string roms = Eden::AssetsPath("roms");
+    const std::string keys = Eden::AssetsPath("keys");
+    const auto supported = [&](const std::string& file) {
+        return eden_container_supported(Eden::AssetsPath("roms/" + file).c_str(), keys.c_str()) != 0;
+    };
     std::vector<std::string> files;
     bool ok = false;
     for (const std::string& name : ListEntries(roms, false, ok))
-        if (rom(name) && Eden::ValidRomPath(name)) files.push_back(name);
+        if (rom(name) && Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
     for (const std::string& folder : ListEntries(roms, true, ok)) {
         if (folder.empty() || folder[0] == '.') continue;
         bool listed = false;
         for (const std::string& name : ListEntries(JoinPath(roms, folder), false, listed)) {
             const std::string file = folder + "/" + name;
-            if (rom(name) && Eden::ValidRomPath(file) && !AddOnInGameFolder(JoinPath(roms, file)))
+            if (rom(name) && Eden::ValidRomPath(file) && supported(file) &&
+                !AddOnInGameFolder(JoinPath(roms, file)))
                 files.push_back(file);
         }
     }

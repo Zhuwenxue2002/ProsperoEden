@@ -72,7 +72,7 @@ While a game runs, **Touchpad + D-pad up** switches to Turbo, **Touchpad + D-pad
 
 **Library > Game settings > System > Custom RTC** moves the clock one game sees, for a game whose events wait for a date or an hour: a festival, a daily reset, a timed shop. Turn it on, then choose a **Time offset** of 30, 7 or 1 day, 12, 6 or 1 hour either way. The console's own clock and every other game are untouched; the offset is applied when the game starts, so leave the game and start it again after a change.
 
-In the settings file it is `"custom_rtc": true` and `"rtc_offset_minutes"` in the game's entry: `1440` is a day ahead, `-1440` a day back. `"custom_rtc": false` (or no entry) leaves the clock alone.
+In the settings file it is `"custom_rtc": true` and `"rtc_offset_minutes"` in the game's entry: `1440` is a day ahead, `-1440` a day back. `"custom_rtc": false` (or no entry) leaves the clock alone; the offset is kept while the switch is off, so turning it on later uses the value the menu shows.
 
 ### Console memory
 

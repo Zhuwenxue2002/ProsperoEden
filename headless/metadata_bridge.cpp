@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -117,6 +118,16 @@ bool FullyBlockCompressed(const Container& container) {
         if (!Core::Crypto::IsBlockCompressedNCZ(entry)) return false;
     }
     return true;
+}
+
+// A file name the Library takes as a game container (settings_store.h's ValidRomPath): used to
+// keep backups such as "Game.nsp.bak" out of the update and DLC scan.
+bool HasGameExtension(const std::string& name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.ends_with(".nsp") || lower.ends_with(".xci") || lower.ends_with(".nsz") ||
+           lower.ends_with(".xcz");
 }
 
 // The game's control RomFS; with `packed_update`, also that of an update packed in the same file.
@@ -259,6 +270,55 @@ uint64_t eden_game_title_id(const char* rom_path) {
     return container ? container.package->GetProgramTitleID() : 0;
 }
 
+namespace {
+// eden_container_supported's answers, by path and the file's size and write time: the home
+// screen's installed count, the Library scan and a re-scan ask about the same compressed files,
+// and opening one is not cheap.
+struct SupportEntry {
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type modified{};
+    bool supported = true;
+};
+std::map<std::string, SupportEntry>& SupportCache() {
+    static std::map<std::string, SupportEntry> cache;
+    return cache;
+}
+} // namespace
+
+int eden_container_supported(const char* rom_path, const char* keys_dir) {
+    if (!rom_path || !keys_dir) return 0;
+    // Only an NSZ or XCZ can carry .ncz content; an NSP or XCI has nothing to check here and is
+    // left to the metadata pass.
+    std::string name = rom_path;
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!name.ends_with(".nsz") && !name.ends_with(".xcz")) return 1;
+    std::error_code size_error;
+    const std::uintmax_t size = std::filesystem::file_size(rom_path, size_error);
+    std::error_code time_error;
+    const auto modified = std::filesystem::last_write_time(rom_path, time_error);
+    const bool stamped = !size_error && !time_error;
+    auto& cache = SupportCache();
+    if (stamped)
+        if (const auto found = cache.find(rom_path);
+            found != cache.end() && found->second.size == size && found->second.modified == modified)
+            return found->second.supported ? 1 : 0;
+    bool supported = false;
+    try {
+        Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
+        FileSys::RealVfsFilesystem vfs;
+        const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
+        if (file) {
+            const auto container = OpenContainer(file);
+            supported = container && FullyBlockCompressed(container);
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] library: %s\n", error.what());
+    }
+    if (stamped) cache[rom_path] = {size, modified, supported};
+    return supported ? 1 : 0;
+}
+
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* cover_tga_path, char* title,
                                size_t title_capacity) {
@@ -270,12 +330,13 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     if (!file) return 0;
     const auto container = OpenContainer(file);
     if (!container) return 0;
+    // Every .ncz the container holds must be block-compressed before the Library takes the game:
+    // a solid one cannot be read where a game asks for it, and the file would be listed only to
+    // fail to start (Eden's own game list leaves such a container out).
+    if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
     FileSys::VirtualDir packed_update;
     const auto romfs = OpenControlRomFs(container, &packed_update);
-    // A solid .nsz/.xcz has no control data to read: it would show in the Library and then fail
-    // to start, so leave it out, as Eden's own game list does. Only a container that could not be
-    // read is looked at again here, so the check costs nothing for a game that reads.
-    if (!romfs) return FullyBlockCompressed(container) ? 0 : EDEN_METADATA_UNSUPPORTED;
+    if (!romfs) return 0;
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
 
     int result = 0;
@@ -410,7 +471,7 @@ int FindAddOnFiles(const FileSys::VirtualDir& directory, uint64_t base, eden_fou
     if (!directory || depth > 8) return 0;
     int count = 0;
     for (const auto& file : directory->GetFiles())
-        if (HoldsContentOf(file, base)) {
+        if (HasGameExtension(file->GetName()) && HoldsContentOf(file, base)) {
             found(user, file->GetFullPath().c_str());
             ++count;
         }

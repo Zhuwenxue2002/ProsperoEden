@@ -808,14 +808,13 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
     if (value.turbo_speed < 0) performance.erase("turbo_speed");
     else performance["turbo_speed"] = kTurboSpeedKeys[value.turbo_speed];
     if (performance.empty()) game.erase("performance");
-    if (value.rtc_enabled) {
-        game["custom_rtc"] = true;
-        if (value.rtc_offset_minutes != 0) game["rtc_offset_minutes"] = value.rtc_offset_minutes;
-        else game.erase("rtc_offset_minutes");
-    } else {
-        game.erase("custom_rtc");
-        game.erase("rtc_offset_minutes");
-    }
+    // The offset is kept while the switch is off, so the value the menu showed stays after the
+    // game is opened again and is there when the switch is turned on. Only the switch itself is
+    // stored as absent when off.
+    if (value.rtc_enabled) game["custom_rtc"] = true;
+    else game.erase("custom_rtc");
+    if (value.rtc_offset_minutes != 0) game["rtc_offset_minutes"] = value.rtc_offset_minutes;
+    else game.erase("rtc_offset_minutes");
     return Settings::Write(document, file);
 }
 

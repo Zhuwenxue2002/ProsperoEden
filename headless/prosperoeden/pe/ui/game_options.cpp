@@ -248,8 +248,10 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
         rows.push_back({tr("Custom RTC"), off_on, game.rtc_enabled ? 1 : 0, tr("Off")});
         {
             const std::vector<std::string> offsets(std::begin(kRtcOffsetNames), std::end(kRtcOffsetNames));
-            rows.push_back({tr("Time offset"), offsets, game.rtc_enabled ? offset_choice(game.rtc_offset_minutes) : -1,
-                            "0"});
+            // The offset is shown even while Custom RTC is off: it is kept, and turning the
+            // switch on uses it. 0 shows as the default (no offset).
+            rows.push_back({tr("Time offset"), offsets,
+                            game.rtc_offset_minutes != 0 ? offset_choice(game.rtc_offset_minutes) : -1, "0"});
         }
         break;
     default:
@@ -338,7 +340,7 @@ int Launcher::game_overrides(int category) const
     case category_controls:
         return (game.vibration >= 0) + game.own_mapping + (game.controller >= 0);
     case category_system:
-        return (game.rng_seed >= 0) + game.rtc_enabled + (game.rtc_enabled && game.rtc_offset_minutes != 0);
+        return (game.rng_seed >= 0) + game.rtc_enabled + (game.rtc_offset_minutes != 0);
     default:
         return game.language >= 0;
     }
@@ -479,7 +481,12 @@ void Launcher::press_game_options(Key key)
     // Held decoded, these textures take four times the memory they take compressed.
     const bool full = saved && game_options_ == category_video && row == kAstcRow &&
                       (game_settings_.astc >= 0 ? game_settings_.astc : prefs_.astc) == 1;
-    say(fast ? tr("Saved. A display that cannot show 120 Hz stays at 60 Hz.") :
+    // An offset saved while Custom RTC is off is kept but not used yet: say so, rather than that
+    // it applies on the next launch.
+    const bool rtc_off = saved && game_options_ == category_system && row == kRtcOffsetRow &&
+                         !game_settings_.rtc_enabled;
+    say(rtc_off ? tr("Saved. Turn Custom RTC on to use it.") :
+        fast ? tr("Saved. A display that cannot show 120 Hz stays at 60 Hz.") :
         full ? tr("Saved. Full quality uses four times the graphics memory for these textures and can run out "
                   "above 1x.") :
         saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
