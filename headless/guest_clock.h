@@ -37,6 +37,9 @@ inline constexpr unsigned kBaselineFrames = 12;
 // is a scene change: the old interval is stale and the new scene starts on the real clock.
 inline constexpr std::uint64_t kShortStopNs = 500'000'000ull;
 inline constexpr std::uint64_t kSceneStopNs = 3'000'000'000ull;
+// After a failed probe, the known-good rate is held for one normal frame-rate retry cycle
+// (about a second) before the controller lowers it again.
+inline constexpr std::uint64_t kProbeSettleNs = 1'500'000'000ull;
 inline std::atomic<std::uint32_t> sequence{0};                   // odd while the three below change
 inline std::atomic<std::uint64_t> host_base{0}, guest_base{0};
 inline std::atomic<std::uint32_t> rate{kOne};
@@ -219,7 +222,7 @@ inline void FrameQueued(int swap_interval) noexcept {
                     SetRate(state.probe_base_rate);
                 }
                 state.last_change_ns = now_ns;
-                state.downshift_lower_after_ns = now_ns + 500'000'000ull;
+                state.downshift_lower_after_ns = now_ns + kProbeSettleNs;
                 return;
             }
             if (state.next_probe_ns <= now_ns) state.next_probe_ns = now_ns + 2'000'000'000ull;
