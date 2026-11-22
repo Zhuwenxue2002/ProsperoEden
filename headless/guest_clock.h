@@ -122,11 +122,21 @@ inline void FrameQueued(int swap_interval) noexcept {
     }
 
     // The fastest interval the game has asked for lately. A slower mode for more than three
-    // seconds is a new baseline, not a step down from the old one.
+    // seconds is a new baseline, not a step down from the old one: the game has settled at that
+    // rate, so it runs at the real clock and the search state of the old rate is dropped.
     if (state.fast_interval == 0 || swap_interval <= state.fast_interval ||
         now_ns - state.fast_seen_ns > 3'000'000'000ull) {
+        const bool new_baseline = state.fast_interval != 0 && swap_interval > state.fast_interval;
         state.fast_interval = swap_interval;
         state.fast_seen_ns = now_ns;
+        if (new_baseline) {
+            state.in_downshift = false;
+            state.probe_pending = false;
+            state.probe_failures = 0;
+            state.last_downshift_rate = 0;
+            state.next_probe_ns = 0;
+            SetRate(kOne);
+        }
     }
 
     const std::uint32_t current = rate.load(std::memory_order_relaxed);
