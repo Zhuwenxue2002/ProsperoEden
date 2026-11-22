@@ -45,6 +45,7 @@ struct State {
     std::uint32_t last_downshift_rate{};
     unsigned probe_failures{};
     int fast_interval{};
+    bool in_downshift{};
 };
 inline State state;
 
@@ -128,25 +129,30 @@ inline void FrameQueued(int swap_interval) noexcept {
 
     const std::uint32_t current = rate.load(std::memory_order_relaxed);
     if (swap_interval > state.fast_interval) {
-        // The game has stepped down. Remember the rate that was too fast and give a little more
-        // clock time, at most every 250 ms, until it asks for the fast interval again.
-        if (now_ns - state.last_change_ns >= 250'000'000ull) {
+        // One step down is one failure. The rate keeps falling every 250 ms while the game stays
+        // at the slower interval, but the failure count and the rate it started from are recorded
+        // only when the step begins.
+        if (!state.in_downshift) {
+            state.in_downshift = true;
             state.probe_failures = state.probe_failures < 6 ? state.probe_failures + 1 : 6;
             state.last_downshift_rate = current;
             state.last_downshift_ns = now_ns;
             state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures);
+        }
+        if (now_ns - state.last_change_ns >= 250'000'000ull) {
             SetRate(current > kLowest + kOne / 20 ? current - kOne / 20 : kLowest);
             state.last_change_ns = now_ns;
         }
         return;
     }
+    state.in_downshift = false;
 
     // A long stable stretch at the fast interval means the scene may have changed; forget the
     // old failure ceiling and let the search try the real clock again.
-    if (state.probe_failures > 0 && now_ns - state.last_downshift_ns >= 30'000'000'000ull) {
+    if (state.last_downshift_rate != 0 && now_ns - state.last_downshift_ns >= 30'000'000'000ull) {
         // Keep the failure history: a scene that keeps answering probes with a step down must
-        // wait longer each time. Only the rate ceiling is forgotten, so a lighter scene can
-        // still climb back.
+        // wait longer each time. Only the rate ceiling is forgotten, once, so a lighter scene
+        // can still climb back and the scheduled probe is not pushed forward every frame.
         state.last_downshift_rate = 0;
         state.next_probe_ns = now_ns + 2'000'000'000ull;
     }
