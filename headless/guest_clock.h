@@ -51,7 +51,9 @@ struct State {
     std::uint64_t last_change_ns{};
     std::uint64_t next_probe_ns{};
     std::uint64_t last_downshift_ns{};
+    std::uint64_t downshift_lower_after_ns{};
     std::uint32_t last_downshift_rate{};
+    std::uint32_t probe_base_rate{};
     unsigned probe_failures{};
     unsigned slow_frames{};
     int fast_interval{};
@@ -211,11 +213,20 @@ inline void FrameQueued(int swap_interval) noexcept {
                 state.probe_failures = state.probe_failures < 6 ? state.probe_failures + 1 : 6;
                 state.last_downshift_rate = current;
                 state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures);
-            } else if (state.next_probe_ns <= now_ns) {
-                state.next_probe_ns = now_ns + 2'000'000'000ull;
+                // The probe rate failed; the rate before it was known to hold the fast interval.
+                // Go back there first and only lower further if the game stays down.
+                if (state.probe_base_rate != 0 && state.probe_base_rate < current) {
+                    SetRate(state.probe_base_rate);
+                }
+                state.last_change_ns = now_ns;
+                state.downshift_lower_after_ns = now_ns + 500'000'000ull;
+                return;
             }
+            if (state.next_probe_ns <= now_ns) state.next_probe_ns = now_ns + 2'000'000'000ull;
+            state.downshift_lower_after_ns = now_ns;
         }
-        if (now_ns - state.last_change_ns >= 250'000'000ull) {
+        if (now_ns >= state.downshift_lower_after_ns &&
+            now_ns - state.last_change_ns >= 250'000'000ull) {
             SetRate(current > kLowest + kOne / 20 ? current - kOne / 20 : kLowest);
             state.last_change_ns = now_ns;
         }
@@ -240,6 +251,7 @@ inline void FrameQueued(int swap_interval) noexcept {
         std::uint32_t next = current + kOne / 50;
         if (next > ceiling) next = ceiling;
         if (next > current) {
+            state.probe_base_rate = current;
             SetRate(next);
             state.last_change_ns = now_ns;
             state.next_probe_ns = now_ns + 2'000'000'000ull;
