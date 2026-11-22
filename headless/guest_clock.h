@@ -30,6 +30,9 @@
 namespace Eden::GuestClock {
 inline constexpr std::uint32_t kOne = 1u << 16;                  // rates are 16.16
 inline constexpr std::uint32_t kLowest = (kOne * 85 + 50) / 100; // 15% is the most it gives
+// A slower interval is a new baseline only after this many consecutive frames at it. Frames, not
+// elapsed time: a loading gap submits nothing and must not count as time spent at the new rate.
+inline constexpr unsigned kBaselineFrames = 12;
 inline std::atomic<std::uint32_t> sequence{0};                   // odd while the three below change
 inline std::atomic<std::uint64_t> host_base{0}, guest_base{0};
 inline std::atomic<std::uint32_t> rate{kOne};
@@ -38,12 +41,14 @@ inline std::atomic_flag writing = ATOMIC_FLAG_INIT;
 // What the frame-rate search remembers between frames. Reset() clears it before a new game, so
 // one game's give cannot follow another into its first seconds.
 struct State {
-    std::uint64_t fast_seen_ns{};
+    std::uint64_t last_frame_ns{};
+    std::uint64_t slow_since_ns{};
     std::uint64_t last_change_ns{};
     std::uint64_t next_probe_ns{};
     std::uint64_t last_downshift_ns{};
     std::uint32_t last_downshift_rate{};
     unsigned probe_failures{};
+    unsigned slow_frames{};
     int fast_interval{};
     bool in_downshift{};
     bool probe_pending{};
@@ -117,19 +122,37 @@ inline void FrameQueued(int swap_interval) noexcept {
     if (swap_interval == 1) {
         SetRate(kOne);
         state = State{};
-        state.fast_seen_ns = now_ns;
+        state.last_frame_ns = now_ns;
         return;
     }
 
-    // The fastest interval the game has asked for lately. A slower mode for more than three
-    // seconds is a new baseline, not a step down from the old one: the game has settled at that
-    // rate, so it runs at the real clock and the search state of the old rate is dropped.
-    if (state.fast_interval == 0 || swap_interval <= state.fast_interval ||
-        now_ns - state.fast_seen_ns > 3'000'000'000ull) {
-        const bool new_baseline = state.fast_interval != 0 && swap_interval > state.fast_interval;
+    // A gap with no frames (a loading screen) is not time spent at a slow frame rate: it resets
+    // the baseline counters instead of making the first frame after the load look like a mode
+    // that has already lasted for seconds.
+    if (state.last_frame_ns != 0 && now_ns - state.last_frame_ns > 500'000'000ull) {
+        state.slow_frames = 0;
+        state.slow_since_ns = 0;
+        state.in_downshift = false;
+        state.probe_pending = false;
+    }
+    state.last_frame_ns = now_ns;
+
+    // The fastest interval the game has asked for lately. A slower mode that arrives frame after
+    // frame for long enough is a new baseline, not a step down from the old one: the game has
+    // settled at that rate, so it runs at the real clock and the search state of the old rate is
+    // dropped.
+    if (state.fast_interval == 0 || swap_interval <= state.fast_interval) {
         state.fast_interval = swap_interval;
-        state.fast_seen_ns = now_ns;
-        if (new_baseline) {
+        state.slow_frames = 0;
+        state.slow_since_ns = 0;
+    } else {
+        if (state.slow_frames == 0) state.slow_since_ns = now_ns;
+        ++state.slow_frames;
+        if (state.slow_frames >= kBaselineFrames &&
+            now_ns - state.slow_since_ns >= 3'000'000'000ull) {
+            state.fast_interval = swap_interval;
+            state.slow_frames = 0;
+            state.slow_since_ns = 0;
             state.in_downshift = false;
             state.probe_pending = false;
             state.probe_failures = 0;
