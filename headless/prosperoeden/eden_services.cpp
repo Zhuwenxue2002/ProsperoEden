@@ -767,7 +767,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
-                Eden::Report("library", (file + " is solid-compressed (NSZ without -B); not listed").c_str());
+                Eden::Report("library", (file + " is solid-compressed (not the block form); not listed").c_str());
                 continue;
             }
             if (metadata & EDEN_METADATA_TITLE) {
