@@ -57,6 +57,7 @@
 #include "native_directory.h"
 #include "cache_budget.h"
 #include "performance.h"
+#include "guest_clock.h"
 #include "stall_watchdog.h"
 #include "dev_vulkan.h"
 #include "../src/fastmem.h"
@@ -1581,6 +1582,11 @@ int main(int argc, char** argv) {
 #endif
                 Eden::Loading::Set(Eden::Loading::Step::game);
                 Eden::BootTrace::Line("loading the game");
+                // A new game starts on the real clock with no state from the previous game's
+                // frame-rate search; otherwise one game's 85% rate would follow the next.
+#ifdef PS5_NATIVE
+                Eden::GuestClock::Reset();
+#endif
                 Core::SystemResultStatus loaded;
                 try {
                     loaded = system.Load(window, guest, params);
@@ -1790,6 +1796,9 @@ int main(int argc, char** argv) {
                     unsigned command_poll = 0;
 #endif
                     while (!stop.stop_requested()) {
+                        // Rate changes are logged here, not from QueueBuffer, so an immediate
+                        // log write cannot hold up a frame submission.
+                        Eden::GuestClock::LogChanges();
                         if (auto error = Eden::TakeGpuFailure()) {
                             std::lock_guard lock(completion->mutex);
                             completion->failure = std::move(error);
