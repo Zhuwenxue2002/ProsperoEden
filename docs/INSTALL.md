@@ -15,7 +15,7 @@ Only these subfolders matter; the folder itself can have any name and location.
 │   └── *.nca                           # extracted firmware NCAs
 ├── roms/
 │   └── <Game>/                         # one folder per game
-│       ├── <game>.nsp                  # the game (NSP or XCI)
+│       ├── <game>.nsp                  # the game (NSP, XCI, NSZ or XCZ)
 │       ├── <game> update.nsp           # optional: its update and DLC files, beside it
 │       ├── <game> DLC.nsp
 │       ├── mods/                       # optional: its mods, one folder each (see Mods and cheats)
@@ -33,6 +33,8 @@ Only these subfolders matter; the folder itself can have any name and location.
 ├── save-export/                        # written by "Export a copy"
 └── .remote-downloads/                  # downloads that are not finished yet (see Download sources)
 ```
+
+A game can be an NSP or XCI, or a block-compressed NSZ or XCZ. An NSZ or XCZ made with solid compression (`nsz` without `-B`) cannot be read where a game asks for its data, so it is left out of the Library, as Eden's own game list does; make it again with `-B` (block compression) to use it. Updates and DLC can be NSZ too.
 
 Each game sits in a folder of its own in `roms/`, with everything that belongs to it: its update and DLC files, its mods, its cheats and its post-processing presets. ProsperoEden tells the game from its update and DLC by what each file holds, not by its name, so the files can have any names. Folders inside a game folder are not searched for games, and folders whose names start with a dot are skipped. **Delete from console** also deletes the update and DLC files in the game's folder, and the folder once it is empty.
 

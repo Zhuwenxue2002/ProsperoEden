@@ -103,7 +103,8 @@ assert 'speed.memory_layout = std::clamp(preferences.memory_layout,' in save
 assert 'speed.memory_layout = preferences.memory_layout;' not in save
 assert 'prefs_.memory_layout =' in ui and 'TR("Memory")' in ui
 # A change is worth a line on where it arrives, and the words for that are already translated.
-assert 'else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row))' in ui
+assert ('else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||' in ui
+        and 'option_ == speed_slow_row || option_ == speed_turbo_row))' in ui)
 assert 'Saved. Applies when a game starts.' in ui
 # The switches keep their own count: the dialog's rows are the switches, the speed limit and this
 # one, and the line under them describes the switches and the speed limit only.

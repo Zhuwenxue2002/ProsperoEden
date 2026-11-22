@@ -85,7 +85,11 @@ pack falls back to follows it.
 
 `choices.speed_limit` lists the speed-limit steps as percentages, `0` meaning no limit.
 `preferences.speed_limit` and a game setting's `speed_limit` are indexes into that list;
-the game setting is `-1` while the game follows Settings.
+the game setting is `-1` while the game follows Settings. `choices.slow_speed` and
+`choices.turbo_speed` do the same for the Slow and Turbo modes, with `preferences.slow_speed`,
+`preferences.turbo_speed`, and a game setting's `slow_speed` and `turbo_speed` as indexes.
+A game setting's `rtc_enabled` and `rtc_offset_minutes` are its custom RTC: the clock the game sees
+is moved by that many minutes from the console's own when it starts.
 
 Three functions cross the host boundary:
 

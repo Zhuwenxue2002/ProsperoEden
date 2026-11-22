@@ -88,7 +88,7 @@ NOTES = {
     "STARTING": "Shown over a game's cover while it starts.",
     "Make it yours.": "Headline of the Settings screen.",
     "Your next adventure": "Headline when no game has been played yet.",
-    "{0}/ (NSP or XCI)": "{0} is a folder; NSP and XCI are file types.",
+    "{0}/ (NSP, XCI, NSZ or XCZ)": "{0} is a folder; NSP, XCI, NSZ and XCZ are file types.",
     "Docked": "Console mode: the console as if connected to a TV. Keep it short (about 9 letters).",
     "Handheld": "Console mode: the console as if held in the hands. Keep it short (about 9 letters).",
     "Update {0}": "A game update; {0} is its version, for example 1.2.0.",
@@ -291,7 +291,7 @@ def write_catalog(path, texts, translations, language):
     lines = [f"# ProsperoEden launcher - {language}",
              "# English text is the key (msgid); msgstr is the translation. Keep {0} {1} as they are,",
              "# keep UPPERCASE labels uppercase, and keep names (ProsperoEden, Eden, PS5, Vulkan, OpenGL,",
-             "# AMD FSR, DLC, NSP, XCI, prod.keys, Ryujinx) unchanged.",
+             "# AMD FSR, DLC, NSP, XCI, NSZ, XCZ, prod.keys, Ryujinx) unchanged.",
              ""]
     for text in sorted(texts, key=str.lower):
         if text in NOTES:

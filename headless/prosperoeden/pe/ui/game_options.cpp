@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -52,11 +54,22 @@ constexpr int kFrameGenRow = 9, kFrameGenMethodRow = 10, kFrameGenTargetRow = 11
 constexpr int kVibrationRow = 0;
 constexpr int kMappingRow = 1;
 constexpr int kControllerRow = 2;
-// The Performance category's row after its eight switches: the row Settings > Performance has
-// there too (settings.cpp's speed_limit_row), so performance_about() describes it.
+// The Performance category's rows after its eight switches: the rows Settings > Performance has
+// there too (settings.cpp's speed_limit_row), so performance_about() describes them.
 constexpr int kSpeedLimitRow = 8;
-// The System category's row.
+constexpr int kSlowSpeedRow = 9;
+constexpr int kTurboSpeedRow = 10;
+// The System category's rows.
 constexpr int kSeedRow = 0;
+constexpr int kRtcSwitchRow = 1;
+constexpr int kRtcOffsetRow = 2;
+// The clock the game sees, in minutes from the console's own: days and hours either way, the
+// offsets games' time events are usually moved by. The list is fixed so no keyboard is needed.
+constexpr int kRtcOffsetsMinutes[] = {-43200, -10080, -1440, -720, -360, -60, 0,
+                                       60,     360,    720,   1440, 10080, 43200};
+constexpr const char *kRtcOffsetNames[] = {"-30d", "-7d", "-1d", "-12h", "-6h", "-1h", "0",
+                                           "+1h",  "+6h", "+12h", "+1d", "+7d", "+30d"};
+static_assert(std::size(kRtcOffsetsMinutes) == std::size(kRtcOffsetNames));
 
 // The game's buttons and the DualSense buttons, in the mapping's order (services.hpp). The game's
 // are its own names; the stick presses and the DualSense's named buttons are translated.
@@ -84,6 +97,16 @@ std::string pick(const std::vector<std::string> &values, int index)
 {
     return index >= 0 && index < static_cast<int>(values.size()) ? values[static_cast<std::size_t>(index)] :
                                                                    std::string{"-"};
+}
+
+// The row's choice for a clock offset: its own step, or the nearest one when the saved value is
+// not one of the menu's steps.
+int offset_choice(int minutes)
+{
+    int best = 0;
+    for (int i = 1; i < static_cast<int>(std::size(kRtcOffsetsMinutes)); ++i)
+        if (std::abs(kRtcOffsetsMinutes[i] - minutes) < std::abs(kRtcOffsetsMinutes[best] - minutes)) best = i;
+    return best;
 }
 
 // The speed limits as the menu writes them (settings.cpp): percentages, then Unlimited.
@@ -184,9 +207,15 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
                             game.performance[static_cast<std::size_t>(i)],
                             on_off(*performance_switch(prefs, i))});
         }
-        // How fast this game may run (kSpeedLimitRow).
+        // How fast this game may run (kSpeedLimitRow), and what its Slow and Turbo modes run at.
         const std::vector<std::string> speeds = speed_limit_names();
         rows.push_back({tr("Speed limit"), speeds, game.speed_limit, pick(speeds, prefs.speed_limit)});
+        std::vector<std::string> slow;
+        for (const int value : kSlowSpeedPercents) slow.push_back(percent(value));
+        rows.push_back({tr("Slow speed"), slow, game.slow_speed, pick(slow, prefs.slow_speed)});
+        std::vector<std::string> turbo;
+        for (const int value : kTurboSpeedPercents) turbo.push_back(percent(value));
+        rows.push_back({tr("Turbo speed"), turbo, game.turbo_speed, pick(turbo, prefs.turbo_speed)});
         break;
     }
     case category_audio:
@@ -215,6 +244,13 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
         // Cross). Without a seed the game is loaded at a new random address at every start.
         rows.push_back({tr("RNG seed"), {std::to_string(std::max<std::int64_t>(game.rng_seed, 0))},
                         game.rng_seed >= 0 ? 0 : -1, tr("Random")});
+        // The clock the game sees, moved from the console's own (kRtcSwitchRow, kRtcOffsetRow).
+        rows.push_back({tr("Custom RTC"), off_on, game.rtc_enabled ? 1 : 0, tr("Off")});
+        {
+            const std::vector<std::string> offsets(std::begin(kRtcOffsetNames), std::end(kRtcOffsetNames));
+            rows.push_back({tr("Time offset"), offsets, game.rtc_enabled ? offset_choice(game.rtc_offset_minutes) : -1,
+                            "0"});
+        }
         break;
     default:
         rows.push_back({tr("Language"), services.language_labels(), game.language,
@@ -240,6 +276,10 @@ GameSettings with_option(GameSettings game, int category, int row, int value, co
     case category_performance:
         if (row == kSpeedLimitRow)
             game.speed_limit = value;
+        else if (row == kSlowSpeedRow)
+            game.slow_speed = value;
+        else if (row == kTurboSpeedRow)
+            game.turbo_speed = value;
         else
             game.performance[static_cast<std::size_t>(std::clamp(row, 0, 7))] = value;
         break;
@@ -263,7 +303,12 @@ GameSettings with_option(GameSettings game, int category, int row, int value, co
         }
         break;
     case category_system:
-        game.rng_seed = value < 0 ? -1 : std::max<std::int64_t>(game.rng_seed, 0);
+        if (row == kSeedRow) game.rng_seed = value < 0 ? -1 : std::max<std::int64_t>(game.rng_seed, 0);
+        else if (row == kRtcSwitchRow) game.rtc_enabled = value == 1;
+        else if (row == kRtcOffsetRow)
+            game.rtc_offset_minutes = value >= 0 && value < static_cast<int>(std::size(kRtcOffsetsMinutes))
+                                          ? kRtcOffsetsMinutes[value]
+                                          : 0;
         break;
     default:
         game.language = value;
@@ -287,13 +332,13 @@ int Launcher::game_overrides(int category) const
     case category_performance:
         return static_cast<int>(
                    std::count_if(game.performance.begin(), game.performance.end(), [](int v) { return v >= 0; })) +
-               (game.speed_limit >= 0);
+               (game.speed_limit >= 0) + (game.slow_speed >= 0) + (game.turbo_speed >= 0);
     case category_audio:
         return (game.volume >= 0) + (game.mute >= 0);
     case category_controls:
         return (game.vibration >= 0) + game.own_mapping + (game.controller >= 0);
     case category_system:
-        return game.rng_seed >= 0;
+        return (game.rng_seed >= 0) + game.rtc_enabled + (game.rtc_enabled && game.rtc_offset_minutes != 0);
     default:
         return game.language >= 0;
     }

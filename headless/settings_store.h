@@ -18,7 +18,7 @@
 //     "performance": { "block_list": false, "async_shaders": false, "fast_gpu": false,
 //                      "unsafe_cpu": false, "unsafe_dma": false, "reactive_flushing": true,
 //                      "skip_invalidation": false, "compact_memory": false, "memory_layout": "4Gb",
-//                      "speed_limit": "100" },
+//                      "speed_limit": "100", "slow_speed": "50", "turbo_speed": "200" },
 //     "game_files": "/mnt/ext1/eden",
 //     "library": { "last_game": "Game [id].nsp", "recent": ["Game [id].nsp"] },
 //     "games": { "0100000000010000": { "console_mode": "handheld", "renderer": "opengl",
@@ -34,6 +34,7 @@
 //                                      "mods_off": ["A mod's folder name"],
 //                                      "cheats_on": ["A mod's folder name#A cheat's name"],
 //                                      "cheats_off": ["A mod's folder name#Its one cheat's name"],
+//                                      "custom_rtc": true, "rtc_offset_minutes": 1440,
 //                                      "performance": { "fast_gpu": true } } }
 //   }
 //
@@ -187,7 +188,8 @@ inline int KeyIndex(const std::string& value, const char* const* keys, int count
 
 // A game's file as the Library names it: its path in the game files folder's roms/, either its
 // name ("Game.nsp") or a game folder and its name ("Game/Game.nsp", the game's update and DLC
-// beside it). Readable characters, one folder at most, never a hidden folder, "." or "..".
+// beside it). Readable characters, one folder at most, never a hidden folder, "." or "..". The
+// extensions are the containers Eden loads: NSP and XCI, and the block-compressed NSZ and XCZ.
 inline bool ValidRomPath(std::string_view name) {
     if (name.size() < 5 || name.size() > 511) return false;
     for (unsigned char c : name)
@@ -200,7 +202,7 @@ inline bool ValidRomPath(std::string_view name) {
     }
     std::string extension(name.substr(name.size() - 4));
     for (char& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return extension == ".nsp" || extension == ".xci";
+    return extension == ".nsp" || extension == ".xci" || extension == ".nsz" || extension == ".xcz";
 }
 
 // A wallpaper's file name: the name alone (the image lives in the wallpapers folder), readable
@@ -606,6 +608,22 @@ static_assert(std::size(kMemoryLayoutKeys) == std::size(kMemoryLayoutGib));
 inline constexpr const char* kSpeedLimitKeys[] = {"100", "150", "200", "300", "unlimited"};
 inline constexpr int kSpeedLimitPercent[] = {100, 150, 200, 300, 0};
 static_assert(std::size(kSpeedLimitKeys) == std::size(kSpeedLimitPercent));
+// Settings > Performance > Slow and Turbo speed: what a session runs at while that mode is on
+// (Eden's slow_speed_limit and turbo_speed_limit). Percentages of the console's own pace; the menu
+// writes them by key. Slow is 50% and Turbo 200% until the player chooses otherwise, Eden's own
+// defaults, so switching a mode on does something sensible without setting anything first.
+inline constexpr const char* kSlowSpeedKeys[] = {"25", "33", "50", "75", "90"};
+inline constexpr int kSlowSpeedPercent[] = {25, 33, 50, 75, 90};
+static_assert(std::size(kSlowSpeedKeys) == std::size(kSlowSpeedPercent));
+inline constexpr const char* kTurboSpeedKeys[] = {"125", "150", "200", "300", "400"};
+inline constexpr int kTurboSpeedPercent[] = {125, 150, 200, 300, 400};
+static_assert(std::size(kTurboSpeedKeys) == std::size(kTurboSpeedPercent));
+inline constexpr int kSlowSpeedDefault = 2;   // 50%
+inline constexpr int kTurboSpeedDefault = 2;  // 200%
+// Library > Game settings > System > Custom RTC: how far the clock a game sees can be moved from
+// the console's own. The limit is ten years either way, in minutes; a time event that needs more
+// than that is not a thing a game asks for.
+inline constexpr int kRtcOffsetLimitMinutes = 3650 * 24 * 60;
 
 // Library > Game settings: what one game does differently from Settings. Each value is -1 (absent
 // from the file) while the game follows Settings; switches are 0 off, 1 on.
@@ -633,6 +651,12 @@ struct GameSettings {
     std::array<int, kPerformanceSwitches> performance{-1, -1, -1, -1, -1, -1, -1, -1};  // kPerformanceKeys
     int64_t rng_seed = -1;      // 0 to 4294967295, or -1: no seed (load_address.h)
     int speed_limit = -1;       // index into kSpeedLimitKeys ("performance" / "speed_limit")
+    int slow_speed = -1;        // index into kSlowSpeedKeys ("performance" / "slow_speed")
+    int turbo_speed = -1;       // index into kTurboSpeedKeys ("performance" / "turbo_speed")
+    // The clock the game sees, moved from the console's own (Eden's custom_rtc_offset): off, or
+    // an offset in minutes. Eden reads it when the core starts (core.cpp).
+    bool rtc_enabled = false;
+    int rtc_offset_minutes = 0;
 };
 // The seed a typed text names: digits and nothing else, 0 to 4294967295. -1 for any other text.
 inline int64_t RngSeedFromText(std::string_view text) {
@@ -689,6 +713,14 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
         result.performance[i] = flag(std::string("/performance/") + kPerformanceKeys[i]);
     result.speed_limit = KeyIndex(key("performance/speed_limit"), kSpeedLimitKeys,
                                   int(std::size(kSpeedLimitKeys)), -1);
+    result.slow_speed = KeyIndex(key("performance/slow_speed"), kSlowSpeedKeys,
+                                 int(std::size(kSlowSpeedKeys)), -1);
+    result.turbo_speed = KeyIndex(key("performance/turbo_speed"), kTurboSpeedKeys,
+                                  int(std::size(kTurboSpeedKeys)), -1);
+    result.rtc_enabled = flag("/custom_rtc") == 1;
+    result.rtc_offset_minutes = std::clamp(
+        Settings::Int(document, Json::json_pointer(base + "/rtc_offset_minutes"), 0),
+        -kRtcOffsetLimitMinutes, kRtcOffsetLimitMinutes);
     const int volume = Settings::Int(document, Json::json_pointer(base + "/volume"), -1);
     result.volume = volume >= 0 && volume <= 100 ? volume : -1;
     const Json::json_pointer seed_at(base + "/rng_seed");
@@ -720,6 +752,10 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
         value.hud_size >= int(std::size(kHudSizeKeys)) ||
         value.hud_corner >= int(std::size(kHudCornerKeys)) ||
         value.speed_limit >= int(std::size(kSpeedLimitKeys)) ||
+        value.slow_speed >= int(std::size(kSlowSpeedKeys)) ||
+        value.turbo_speed >= int(std::size(kTurboSpeedKeys)) ||
+        value.rtc_offset_minutes < -kRtcOffsetLimitMinutes ||
+        value.rtc_offset_minutes > kRtcOffsetLimitMinutes ||
         !flag_ok(value.hud) || !flag_ok(value.frame_gen) ||
         !flag_ok(value.mute) ||
         !flag_ok(value.vibration) ||
@@ -767,7 +803,19 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
     for (int i = 0; i < kPerformanceSwitches; ++i) flag(performance, kPerformanceKeys[i], value.performance[i]);
     if (value.speed_limit < 0) performance.erase("speed_limit");
     else performance["speed_limit"] = kSpeedLimitKeys[value.speed_limit];
+    if (value.slow_speed < 0) performance.erase("slow_speed");
+    else performance["slow_speed"] = kSlowSpeedKeys[value.slow_speed];
+    if (value.turbo_speed < 0) performance.erase("turbo_speed");
+    else performance["turbo_speed"] = kTurboSpeedKeys[value.turbo_speed];
     if (performance.empty()) game.erase("performance");
+    if (value.rtc_enabled) {
+        game["custom_rtc"] = true;
+        if (value.rtc_offset_minutes != 0) game["rtc_offset_minutes"] = value.rtc_offset_minutes;
+        else game.erase("rtc_offset_minutes");
+    } else {
+        game.erase("custom_rtc");
+        game.erase("rtc_offset_minutes");
+    }
     return Settings::Write(document, file);
 }
 
@@ -817,6 +865,8 @@ struct PerformanceSettings {
     bool compact_memory = false;     // the guest's memory in 16 KiB pages where it is mostly zeroes
     int memory_layout = 0;           // index into kMemoryLayoutKeys (0 is the Switch's own 4 GiB)
     int speed_limit = 0;             // index into kSpeedLimitKeys (0 is 100%, the console's own pace)
+    int slow_speed = kSlowSpeedDefault;   // index into kSlowSpeedKeys: what Slow mode runs at
+    int turbo_speed = kTurboSpeedDefault; // index into kTurboSpeedKeys: what Turbo mode runs at
 };
 
 inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string& file = SettingsFile()) {
@@ -842,6 +892,12 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
         result.speed_limit = KeyIndex(Settings::String(document,
                                                        Json::json_pointer(base + "/performance/speed_limit")),
                                       kSpeedLimitKeys, int(std::size(kSpeedLimitKeys)), result.speed_limit);
+        result.slow_speed = KeyIndex(Settings::String(document,
+                                                      Json::json_pointer(base + "/performance/slow_speed")),
+                                     kSlowSpeedKeys, int(std::size(kSlowSpeedKeys)), result.slow_speed);
+        result.turbo_speed = KeyIndex(Settings::String(document,
+                                                       Json::json_pointer(base + "/performance/turbo_speed")),
+                                      kTurboSpeedKeys, int(std::size(kTurboSpeedKeys)), result.turbo_speed);
     };
     read("");
     if (title_id) read("/games/" + Settings::TitleKey(title_id));
@@ -852,7 +908,9 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
 inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
                             const std::string& file = SettingsFile()) {
     if (value.memory_layout < 0 || value.memory_layout >= int(std::size(kMemoryLayoutKeys)) ||
-        value.speed_limit < 0 || value.speed_limit >= int(std::size(kSpeedLimitKeys))) return false;
+        value.speed_limit < 0 || value.speed_limit >= int(std::size(kSpeedLimitKeys)) ||
+        value.slow_speed < 0 || value.slow_speed >= int(std::size(kSlowSpeedKeys)) ||
+        value.turbo_speed < 0 || value.turbo_speed >= int(std::size(kTurboSpeedKeys))) return false;
     Settings::Json document = Settings::Load(file);
     document["version"] = 1;
     auto& owner = title_id ? document["games"][Settings::TitleKey(title_id)] : document;
@@ -863,7 +921,9 @@ inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
                             {"skip_invalidation", value.skip_invalidation},
                             {"compact_memory", value.compact_memory},
                             {"memory_layout", kMemoryLayoutKeys[value.memory_layout]},
-                            {"speed_limit", kSpeedLimitKeys[value.speed_limit]}};
+                            {"speed_limit", kSpeedLimitKeys[value.speed_limit]},
+                            {"slow_speed", kSlowSpeedKeys[value.slow_speed]},
+                            {"turbo_speed", kTurboSpeedKeys[value.turbo_speed]}};
     return Settings::Write(document, file);
 }
 

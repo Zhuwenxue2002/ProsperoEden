@@ -391,15 +391,29 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         // Only the Select (left) side owns shortcuts; the right side remains game input.
         constexpr ButtonMask menu_chord = kButtonTouchPad | kButtonL1;
         constexpr ButtonMask hud_chord = kButtonTouchPad | kButtonR1;
+        // Speed modes: D-pad up is faster, down slower, left back to the standard speed. The same
+        // touchpad press keeps them out of the game's input.
+        constexpr ButtonMask turbo_chord = kButtonTouchPad | kButtonUp;
+        constexpr ButtonMask slow_chord = kButtonTouchPad | kButtonDown;
+        constexpr ButtonMask standard_chord = kButtonTouchPad | kButtonLeft;
         const bool menu = !slot.touch_right && (pressed & menu_chord) == menu_chord;
         const bool hud = !slot.touch_right && (pressed & hud_chord) == hud_chord;
+        const bool turbo = !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
+        const bool slow = !slot.touch_right && (pressed & slow_chord) == slow_chord;
+        const bool standard = !slot.touch_right && (pressed & standard_chord) == standard_chord;
         if (menu && (last_buttons & menu_chord) != menu_chord)
             return_to_menu = true;
         if (hud && (last_buttons & hud_chord) != hud_chord)
             hud_toggle = true;
-        if (menu || hud)
-            sample.buttons &= ~(kButtonTouchPad | kButtonL1 | kButtonR1);
-        if (menu || hud) {
+        if (turbo && (last_buttons & turbo_chord) != turbo_chord)
+            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::turbo));
+        if (slow && (last_buttons & slow_chord) != slow_chord)
+            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::slow));
+        if (standard && (last_buttons & standard_chord) != standard_chord)
+            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::standard));
+        if (menu || hud || turbo || slow || standard)
+            sample.buttons &= ~(kButtonTouchPad | kButtonL1 | kButtonR1 | kButtonUp | kButtonDown | kButtonLeft);
+        if (menu || hud || turbo || slow || standard) {
             slot.touch_chord = true;
             slot.select_held = false;
         }

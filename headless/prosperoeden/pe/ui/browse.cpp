@@ -554,8 +554,8 @@ void Launcher::draw_about(Canvas &c)
     // the Library show it (and create it).
     line(384.0f, tr("KEYS"), short_path(folder + "/keys/prod.keys", 36));
     line(450.0f, tr("FIRMWARE"), short_path(folder + "/firmware/*.nca", 36));
-    line(516.0f, tr("GAMES"), fill(tr("{0}/ (NSP or XCI)"), {short_path(folder + "/roms", 36)}));
-    line(582.0f, tr("UPDATES, DLC"), fill(tr("{0}/ (NSP or XCI)"), {short_path(folder + "/updates", 36)}));
+    line(516.0f, tr("GAMES"), fill(tr("{0}/ (NSP, XCI, NSZ or XCZ)"), {short_path(folder + "/roms", 36)}));
+    line(582.0f, tr("UPDATES, DLC"), fill(tr("{0}/ (NSP, XCI, NSZ or XCZ)"), {short_path(folder + "/updates", 36)}));
     line(648.0f, tr("MODS"), fill(tr("{0}/ (one folder per game ID)"), {short_path(folder + "/mods", 36)}));
     list.rounded_rect({1016.0f, 712.0f, 748.0f, 1.0f}, 0.0f, th().rule);
     text_block(c,
