@@ -10,13 +10,15 @@
 // steps its frame rate down (a longer swap interval than the fastest one seen lately), the rate
 // is lowered in 5% steps, by up to 15%, so that the game times the frames at its fast interval
 // again: it keeps that interval and the frames are shown as they come (27 to 28 a second in
-// those scenes instead of 20 to 22). At the fast interval the rate climbs back 2% every two
-// seconds, so a game with headroom returns to the real clock and one that needs the give steps
-// down again. Only what the guest reads from the counter stretches; the kernel's timeouts, the
-// display and the audio keep the clock.
+// those scenes instead of 20 to 22). At the fast interval the rate climbs back in 2% steps, so a
+// game with headroom returns to the real clock and one that needs the give steps down again.
+// Only what the guest reads from the counter stretches; the kernel's timeouts, the display and
+// the audio keep the clock.
 //
 // The rate follows the game's own swap interval, never the host frame time: a slowed clock makes
-// host frames later, and measuring that would keep the rate down for ever.
+// host frames later, and measuring that would keep the rate down for ever. A probe that steps
+// the rate up and is answered by a step down remembers that rate and backs off before trying it
+// again, so a heavy scene is not dropped to 20 every two seconds.
 #pragma once
 
 #include <atomic>
@@ -32,6 +34,19 @@ inline std::atomic<std::uint32_t> sequence{0};                   // odd while th
 inline std::atomic<std::uint64_t> host_base{0}, guest_base{0};
 inline std::atomic<std::uint32_t> rate{kOne};
 inline std::atomic_flag writing = ATOMIC_FLAG_INIT;
+
+// What the frame-rate search remembers between frames. Reset() clears it before a new game, so
+// one game's give cannot follow another into its first seconds.
+struct State {
+    std::uint64_t fast_seen_ns{};
+    std::uint64_t last_change_ns{};
+    std::uint64_t next_probe_ns{};
+    std::uint64_t last_downshift_ns{};
+    std::uint32_t last_downshift_rate{};
+    unsigned probe_failures{};
+    int fast_interval{};
+};
+inline State state;
 
 // The guest's reading for a reading of the clock's counter.
 inline std::uint64_t Scale(std::uint64_t host) noexcept {
@@ -65,16 +80,27 @@ inline void SetRate(std::uint32_t next) noexcept {
     }
 }
 
+// A new game starts on the real clock and with no memory of the previous game's probes.
+inline void Reset() noexcept {
+    state = State{};
+    SetRate(kOne);
+}
+
+// How long to wait before trying a rate again after 1, 2, ... failures: 4 s, 8 s, ... 60 s.
+inline std::uint64_t ProbeBackoffNs(unsigned failures) noexcept {
+    const unsigned shift = failures > 5 ? 5 : failures;
+    const std::uint64_t backoff = 2'000'000'000ull << shift;
+    return backoff > 60'000'000'000ull ? 60'000'000'000ull : backoff;
+}
+
 // The game hands a frame in (BufferQueueProducer::QueueBuffer), asking for it to be shown
 // `swap_interval` refreshes of the guest's 60 Hz display after the last. One thread calls this.
 //
 // A longer interval than the fastest one seen lately means the game has stepped its frame rate
 // down. The rate then falls 5% at a time (never below the floor) until the game asks for the fast
-// interval again; at the fast interval it climbs 2% every two seconds, so the least give that
-// keeps the game at that interval is found from the game's own behaviour, not from host timing.
+// interval again; at the fast interval it climbs 2% at a time, so the least give that keeps the
+// game at that interval is found from the game's own behaviour, not from host timing.
 inline void FrameQueued(int swap_interval) noexcept {
-    static std::uint64_t fast_seen_ns = 0, last_change_ns = 0;
-    static int fast_interval = 0;
     const std::uint64_t now_ns = static_cast<std::uint64_t>(Common::g_wall_clock.GetTimeNS().count());
 
     if (swap_interval < 1 || swap_interval > 4) {
@@ -87,35 +113,57 @@ inline void FrameQueued(int swap_interval) noexcept {
     // new baseline instead of reading as a step down from 60.
     if (swap_interval == 1) {
         SetRate(kOne);
-        fast_interval = 0;
-        fast_seen_ns = now_ns;
+        state = State{};
+        state.fast_seen_ns = now_ns;
         return;
     }
 
     // The fastest interval the game has asked for lately. A slower mode for more than three
     // seconds is a new baseline, not a step down from the old one.
-    if (fast_interval == 0 || swap_interval <= fast_interval ||
-        now_ns - fast_seen_ns > 3'000'000'000ull) {
-        fast_interval = swap_interval;
-        fast_seen_ns = now_ns;
+    if (state.fast_interval == 0 || swap_interval <= state.fast_interval ||
+        now_ns - state.fast_seen_ns > 3'000'000'000ull) {
+        state.fast_interval = swap_interval;
+        state.fast_seen_ns = now_ns;
     }
 
     const std::uint32_t current = rate.load(std::memory_order_relaxed);
-    if (swap_interval > fast_interval) {
-        // The game has stepped down: give a little more clock time, at most every 250 ms, until
-        // it asks for the fast interval again.
-        if (now_ns - last_change_ns >= 250'000'000ull) {
+    if (swap_interval > state.fast_interval) {
+        // The game has stepped down. Remember the rate that was too fast and give a little more
+        // clock time, at most every 250 ms, until it asks for the fast interval again.
+        if (now_ns - state.last_change_ns >= 250'000'000ull) {
+            state.probe_failures = state.probe_failures < 6 ? state.probe_failures + 1 : 6;
+            state.last_downshift_rate = current;
+            state.last_downshift_ns = now_ns;
+            state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures);
             SetRate(current > kLowest + kOne / 20 ? current - kOne / 20 : kLowest);
-            last_change_ns = now_ns;
+            state.last_change_ns = now_ns;
         }
         return;
     }
 
-    // At the fast interval, try to return to the real clock. A game with headroom keeps the fast
-    // interval and climbs; one that needs the give steps down again and is caught above.
-    if (current < kOne && now_ns - last_change_ns >= 2'000'000'000ull) {
-        SetRate(current + kOne / 50 < kOne ? current + kOne / 50 : kOne);
-        last_change_ns = now_ns;
+    // A long stable stretch at the fast interval means the scene may have changed; forget the
+    // old failure ceiling and let the search try the real clock again.
+    if (state.probe_failures > 0 && now_ns - state.last_downshift_ns >= 30'000'000'000ull) {
+        // Keep the failure history: a scene that keeps answering probes with a step down must
+        // wait longer each time. Only the rate ceiling is forgotten, so a lighter scene can
+        // still climb back.
+        state.last_downshift_rate = 0;
+        state.next_probe_ns = now_ns + 2'000'000'000ull;
+    }
+
+    if (current < kOne && now_ns >= state.next_probe_ns) {
+        const std::uint32_t ceiling = state.last_downshift_rate
+            ? state.last_downshift_rate - kOne / 100
+            : kOne;
+        std::uint32_t next = current + kOne / 50;
+        if (next > ceiling) next = ceiling;
+        if (next > current) {
+            SetRate(next);
+            state.last_change_ns = now_ns;
+            state.next_probe_ns = now_ns + 2'000'000'000ull;
+        } else {
+            state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures ? state.probe_failures : 1);
+        }
     }
 }
 } // namespace Eden::GuestClock
