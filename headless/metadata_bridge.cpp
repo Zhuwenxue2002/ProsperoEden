@@ -272,8 +272,8 @@ uint64_t eden_game_title_id(const char* rom_path) {
 
 namespace {
 // eden_container_supported's answers, by path and the file's size and write time: the home
-// screen's installed count, the Library scan and a re-scan ask about the same compressed files,
-// and opening one is not cheap.
+// screen's installed count, the Library scan and a re-scan ask about the same files, and opening
+// one is not cheap.
 struct SupportEntry {
     std::uintmax_t size = 0;
     std::filesystem::file_time_type modified{};
@@ -287,12 +287,9 @@ std::map<std::string, SupportEntry>& SupportCache() {
 
 int eden_container_supported(const char* rom_path, const char* keys_dir) {
     if (!rom_path || !keys_dir) return 0;
-    // Only an NSZ or XCZ can carry .ncz content; an NSP or XCI has nothing to check here and is
-    // left to the metadata pass.
-    std::string name = rom_path;
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (!name.ends_with(".nsz") && !name.ends_with(".xcz")) return 1;
+    // Any of the four containers can carry .ncz: an NSP or NSZ is a PFS0 package, and an XCI or
+    // XCZ may be a card image or a PFS0 package (OpenContainer tries both). Open once and check
+    // the whole container, so the installed count follows the same rule as the Library's list.
     std::error_code size_error;
     const std::uintmax_t size = std::filesystem::file_size(rom_path, size_error);
     std::error_code time_error;
@@ -303,18 +300,24 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
         if (const auto found = cache.find(rom_path);
             found != cache.end() && found->second.size == size && found->second.modified == modified)
             return found->second.supported ? 1 : 0;
-    bool supported = false;
+    // A container the metadata pass cannot open is still listed by its file name; only one whose
+    // .ncz is solid is left out. This keeps the count and the Library's list the same.
+    bool supported = true;
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
         FileSys::RealVfsFilesystem vfs;
         const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
         if (file) {
             const auto container = OpenContainer(file);
-            supported = container && FullyBlockCompressed(container);
+            if (container) supported = FullyBlockCompressed(container);
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] library: %s\n", error.what());
     }
+    if (!supported)
+        std::fprintf(stderr,
+                     "[ProsperoEden] library: %s is solid-compressed (not the block form); not listed\n",
+                     rom_path);
     if (stamped) cache[rom_path] = {size, modified, supported};
     return supported ? 1 : 0;
 }
@@ -457,14 +460,24 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
 }
 
 namespace {
-// Whether an NSP or XCI holds content of the game: its update (base | 0x800) or one of its DLC
-// (base + 0x1000 + n) have the game's base title ID.
+// Whether an NSP or XCI holds an update (base | 0x800) or DLC (base + 0x1000 + n) of the game.
+// A second base copy of the game in the same folder is a game of its own, not an add-on: the
+// caller deletes this list, so a file that also holds Application content stays.
 bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
     const auto container = OpenContainer(file);
     if (!container || !FullyBlockCompressed(container)) return false;
-    for (const auto& [title_id, contents] : container.package->GetNCAs())
-        if (FileSys::GetBaseTitleID(title_id) == base) return true;
-    return false;
+    bool has_application = false;
+    bool has_addon = false;
+    for (const auto& [title_id, contents] : container.package->GetNCAs()) {
+        if (FileSys::GetBaseTitleID(title_id) != base) continue;
+        for (const auto& [record, nca] : contents) {
+            (void)nca;
+            if (record.first == FileSys::TitleType::Application) has_application = true;
+            else if (record.first == FileSys::TitleType::Update ||
+                     record.first == FileSys::TitleType::AOC) has_addon = true;
+        }
+    }
+    return has_addon && !has_application;
 }
 
 int FindAddOnFiles(const FileSys::VirtualDir& directory, uint64_t base, eden_found_file found, void* user, int depth) {

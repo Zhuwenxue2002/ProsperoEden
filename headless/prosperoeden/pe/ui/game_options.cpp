@@ -127,6 +127,9 @@ struct Option
     int value = -1;
     std::string usual;
     bool locked = false; // shown greyed out: it cannot be changed now
+    // Whether -1, "follow Settings", is one of this row's states. The custom RTC has a concrete
+    // value (off / an offset), so cycling it must not pass through the default state.
+    bool has_default = true;
 };
 
 bool *performance_switch(Preferences &prefs, int index)
@@ -245,13 +248,14 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
         rows.push_back({tr("RNG seed"), {std::to_string(std::max<std::int64_t>(game.rng_seed, 0))},
                         game.rng_seed >= 0 ? 0 : -1, tr("Random")});
         // The clock the game sees, moved from the console's own (kRtcSwitchRow, kRtcOffsetRow).
-        rows.push_back({tr("Custom RTC"), off_on, game.rtc_enabled ? 1 : 0, tr("Off")});
+        // Neither row has a "follow Settings" state: the switch is off or on, and the offset's
+        // zero is the ordinary 0 step, so Left and Right walk the list without a default stop.
+        rows.push_back({tr("Custom RTC"), off_on, game.rtc_enabled ? 1 : 0, tr("Off"), false, false});
         {
             const std::vector<std::string> offsets(std::begin(kRtcOffsetNames), std::end(kRtcOffsetNames));
             // The offset is shown even while Custom RTC is off: it is kept, and turning the
-            // switch on uses it. 0 shows as the default (no offset).
-            rows.push_back({tr("Time offset"), offsets,
-                            game.rtc_offset_minutes != 0 ? offset_choice(game.rtc_offset_minutes) : -1, "0"});
+            // switch on uses it.
+            rows.push_back({tr("Time offset"), offsets, offset_choice(game.rtc_offset_minutes), "0", false, false});
         }
         break;
     default:
@@ -467,10 +471,13 @@ void Launcher::press_game_options(Key key)
         cue(Cue::error);
         return;
     }
-    // Settings' value (-1), then each of the game's choices.
+    // Settings' value (-1), then each of the game's choices; a row with no Settings state cycles
+    // its choices only.
     const int count = static_cast<int>(option.values.size());
     const int step = key == Key::left ? -1 : 1;
-    const int value = (option.value + 1 + step + count + 1) % (count + 1) - 1;
+    const int value = option.has_default
+                          ? (option.value + 1 + step + count + 1) % (count + 1) - 1
+                          : (option.value + step + count) % count;
     const GameSettings next = with_option(game_settings_, game_options_, row, value, prefs_);
     const bool saved = services_.set_game_settings(game.title_id, next);
     if (saved)

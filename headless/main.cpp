@@ -1080,8 +1080,6 @@ int main(int argc, char** argv) {
         // standard mode restores exactly these (Touchpad + D-pad, pad.cpp).
         int session_speed_percent = 100;
         bool session_speed_limited = true;
-        // Whether this session moves the clock a game sees (Library > Game settings > System).
-        bool custom_rtc_on = false;
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
         {
             // Settings > Video: internal resolution and the filter scaling it to the output.
@@ -1504,11 +1502,13 @@ int main(int argc, char** argv) {
                 }
                 // Library > Game settings > System > Custom RTC: Eden adds this offset to the
                 // console's clock when the core starts (core.cpp). Set for every session, so a
-                // game without one sees the console's own time.
+                // game without one sees the console's own time. Eden's time service reads these
+                // while it starts (standard_steady_clock_resource.cpp's GetTimeInSeconds); do
+                // not re-apply them with System::ApplySettings after Load, which runs before
+                // system.Run() resumes CoreTiming and can block on the paused timer.
                 Settings::values.custom_rtc_enabled.SetValue(game_settings.rtc_enabled);
                 Settings::values.custom_rtc_offset.SetValue(
                     static_cast<std::int64_t>(game_settings.rtc_offset_minutes) * 60);
-                custom_rtc_on = game_settings.rtc_enabled;
                 if (game_settings.rtc_enabled)
                     Eden::Report("launch", ("Custom RTC: " + std::to_string(game_settings.rtc_offset_minutes) +
                                             " minutes from the console's clock").c_str());
@@ -1669,12 +1669,6 @@ int main(int argc, char** argv) {
 #endif
                 system.GetCpuManager().OnGpuReady();
                 passed("cpu_manager_ready");
-                // Library > Game settings > System > Custom RTC: Eden applies the offset in
-                // ApplySettings (core.cpp's RefreshTime) by setting the emulated clocks, and it
-                // needs the CPU/GPU ready first: calling it between Load and OnGpuReady hung the
-                // boot. Its other work is the framebuffer layout, which is why a session without
-                // an offset needs no call.
-                if (custom_rtc_on) system.ApplySettings();
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
                 Eden::Stall::Trace("main shader_cache");
 #endif
