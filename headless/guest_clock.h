@@ -133,7 +133,16 @@ inline void FrameQueued(int swap_interval) noexcept {
     // A probe is only "failed" when the game steps down inside the observation window after the
     // rate was raised. A game that steps down on its own still gets the 5% give, but does not
     // lengthen the retry interval: only the controller's own experiments may do that.
-    if (state.probe_pending && now_ns >= state.probe_window_end_ns) state.probe_pending = false;
+    if (state.probe_pending && now_ns >= state.probe_window_end_ns) {
+        state.probe_pending = false;
+        // A full-speed observation that survives its window is a stronger result than a slower
+        // probe: the old failure history no longer describes the scene, so the next failure
+        // starts from the shortest backoff again.
+        if (current == kOne) {
+            state.probe_failures = 0;
+            state.last_downshift_rate = 0;
+        }
+    }
     if (swap_interval > state.fast_interval) {
         if (!state.in_downshift) {
             state.in_downshift = true;
