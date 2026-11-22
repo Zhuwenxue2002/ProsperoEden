@@ -476,10 +476,38 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
 }
 
 namespace {
+// A content file's name without its extension: "<nca id>.nca", or "<nca id>.ncz" when the NCA is
+// block-compressed, and both are the same NCA to Eden.
+std::string ContentStem(const std::string& name) {
+    for (const char* extension : {".nca", ".ncz"})
+        if (name.ends_with(extension)) return name.substr(0, name.size() - 4);
+    return {};
+}
+
+// Whether every content file of the package could be read. Eden reads a package one .cnmt.nca at a
+// time and leaves out each one it cannot open (a title key the installed keys do not cover, for
+// one) with nothing but a program-status entry; the content that cnmt lists then never reaches
+// GetNCAs(). A package that also holds another game's files can therefore look like this game's
+// alone. Deletion waits for a package in which every stored content file is accounted for.
+bool EveryContentFileRead(const FileSys::NSP& package) {
+    std::set<std::string> read;
+    for (const auto& title : package.GetNCAs())
+        for (const auto& content : title.second)
+            if (const auto& nca = content.second; nca && nca->GetBaseFile())
+                if (auto stem = ContentStem(nca->GetBaseFile()->GetName()); !stem.empty())
+                    read.insert(std::move(stem));
+    for (const auto& file : package.GetFiles()) {
+        if (!file) continue;
+        const auto stem = ContentStem(file->GetName());
+        if (!stem.empty() && !read.contains(stem)) return false;
+    }
+    return true;
+}
+
 // Whether an NSP or XCI holds only add-on content of the game: an update (base | 0x800) or DLC
-// (base + 0x1000 + n), with no content of another title and no Application content. The caller
-// deletes this list, so a mixed package is left alone: deleting it would take the other game's
-// files, or a second base copy, with it.
+// (base + 0x1000 + n), with no content of another title and no Application content, and with every
+// file of the package read (EveryContentFileRead). The caller deletes this list, so a mixed package
+// is left alone: deleting it would take the other game's files, or a second base copy, with it.
 bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
     const auto container = OpenContainer(file);
     if (!container || !FullyBlockCompressed(container)) return false;
@@ -492,6 +520,12 @@ bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
             if (record.first == FileSys::TitleType::Update ||
                 record.first == FileSys::TitleType::AOC) has_addon = true;
         }
+    }
+    if (has_addon && !EveryContentFileRead(*container.package)) {
+        std::fprintf(stderr,
+                     "[ProsperoEden] updates: %s holds files that could not be read; keeping it\n",
+                     file->GetName().c_str());
+        return false;
     }
     return has_addon;
 }
