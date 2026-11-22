@@ -33,6 +33,10 @@ inline constexpr std::uint32_t kLowest = (kOne * 85 + 50) / 100; // 15% is the m
 // A slower interval is a new baseline only after this many consecutive frames at it. Frames, not
 // elapsed time: a loading gap submits nothing and must not count as time spent at the new rate.
 inline constexpr unsigned kBaselineFrames = 12;
+// A short stop (a shader being built, a hitch) keeps the old search and its backoff. A long stop
+// is a scene change: the old interval is stale and the new scene starts on the real clock.
+inline constexpr std::uint64_t kShortStopNs = 500'000'000ull;
+inline constexpr std::uint64_t kSceneStopNs = 3'000'000'000ull;
 inline std::atomic<std::uint32_t> sequence{0};                   // odd while the three below change
 inline std::atomic<std::uint64_t> host_base{0}, guest_base{0};
 inline std::atomic<std::uint32_t> rate{kOne};
@@ -136,18 +140,26 @@ inline void FrameQueued(int swap_interval) noexcept {
         return;
     }
 
-    // A gap with no frames (a loading screen) is not time spent at a slow frame rate: it resets
-    // the baseline counters instead of making the first frame after the load look like a mode
-    // that has already lasted for seconds.
-    if (state.last_frame_ns != 0 && now_ns - state.last_frame_ns > 500'000'000ull) {
-        state.slow_frames = 0;
-        state.slow_since_ns = 0;
-        state.in_downshift = false;
-        state.probe_pending = false;
-        // A loading gap is a scene change: let a fresh probe run soon after the game resumes,
-        // but keep the failure count so repeated failures still back off.
-        state.last_downshift_rate = 0;
-        state.next_probe_ns = now_ns + 2'000'000'000ull;
+    // A gap with no frames is not time spent at a slow frame rate: it resets the baseline
+    // counters instead of making the first frame after the stop look like a mode that has
+    // already lasted for seconds.
+    if (state.last_frame_ns != 0) {
+        const std::uint64_t gap_ns = now_ns - state.last_frame_ns;
+        if (gap_ns > kShortStopNs) {
+            state.slow_frames = 0;
+            state.slow_since_ns = 0;
+            state.in_downshift = false;
+            state.probe_pending = false;
+            if (gap_ns > kSceneStopNs) {
+                // A long stop is a scene change: the old interval and its probe history are
+                // stale. Start the new scene on the real clock and let its first frame set the
+                // baseline again.
+                state = State{};
+                SetRate(kOne);
+            }
+            // A short stop keeps the rate ceiling, the failure count and the scheduled probe:
+            // a shader being built must not turn a 60 s backoff into a 2 s retry.
+        }
     }
     state.last_frame_ns = now_ns;
 
