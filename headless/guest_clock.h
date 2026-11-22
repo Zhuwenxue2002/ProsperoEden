@@ -151,10 +151,10 @@ inline void FrameQueued(int swap_interval) noexcept {
     // old failure ceiling and let the search try the real clock again.
     if (state.last_downshift_rate != 0 && now_ns - state.last_downshift_ns >= 30'000'000'000ull) {
         // Keep the failure history: a scene that keeps answering probes with a step down must
-        // wait longer each time. Only the rate ceiling is forgotten, once, so a lighter scene
-        // can still climb back and the scheduled probe is not pushed forward every frame.
+        // wait longer each time. Only the rate ceiling is forgotten, once: a probe already
+        // scheduled further out keeps its time, so a 60 s backoff is not shortened to 2 s.
         state.last_downshift_rate = 0;
-        state.next_probe_ns = now_ns + 2'000'000'000ull;
+        if (state.next_probe_ns <= now_ns) state.next_probe_ns = now_ns + 2'000'000'000ull;
     }
 
     if (current < kOne && now_ns >= state.next_probe_ns) {
