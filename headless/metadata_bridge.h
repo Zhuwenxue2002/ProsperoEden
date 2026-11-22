@@ -11,7 +11,8 @@ enum {
     EDEN_METADATA_TITLE = 1,
     EDEN_METADATA_COVER = 2,
     // A container the emulator cannot open: a solid .nsz/.xcz (only block-compressed NCZ reads
-    // where it is asked for), the way Eden's own game list leaves it out. Not a bit of a result.
+    // where it is asked for), the way Eden's own game list leaves it out. Returned on its own, not
+    // as a bit of a result.
     EDEN_METADATA_UNSUPPORTED = -1,
 };
 
