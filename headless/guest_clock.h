@@ -1,4 +1,4 @@
-// Eden PS5 port: a guest tick counter that gives when a frame is a little late.
+// Eden PS5 port: a guest tick counter that gives when the game steps its frame rate down.
 //
 // Some games time their own frames with the system tick counter and choose their frame rate by
 // it: a large open-world game shows a frame every two display refreshes while its frames take
@@ -6,19 +6,22 @@
 // On the console its heavy scenes need 34 to 37 ms a frame: a few percent over, for which the
 // game gave up a third of its frame rate, tried again a second later, and gave up again.
 //
-// The counter the guest reads follows the clock at a rate of its own (Scale). While the game
-// hands its frames in on time the rate is 1. When frames come later than the interval the game
-// asked for, the rate is lowered, by up to 15%, so that the game times them at just under that
-// interval: it keeps its frame rate, and the frames are shown as they come (27 to 28 a second
-// in those scenes instead of 20 to 22). Frames later than that read late even so, and the game
-// goes down a step as it would on its own. Only what the guest reads from the counter
-// stretches; the kernel's timeouts, the display and the audio keep the clock.
+// The counter the guest reads follows the clock at a rate of its own (Scale). When the game
+// steps its frame rate down (a longer swap interval than the fastest one seen lately), the rate
+// is lowered in 5% steps, by up to 15%, so that the game times the frames at its fast interval
+// again: it keeps that interval and the frames are shown as they come (27 to 28 a second in
+// those scenes instead of 20 to 22). At the fast interval the rate climbs back 2% every two
+// seconds, so a game with headroom returns to the real clock and one that needs the give steps
+// down again. Only what the guest reads from the counter stretches; the kernel's timeouts, the
+// display and the audio keep the clock.
+//
+// The rate follows the game's own swap interval, never the host frame time: a slowed clock makes
+// host frames later, and measuring that would keep the rate down for ever.
 #pragma once
 
-#include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 
 #include "common/cpu_features.h"
 
@@ -46,7 +49,8 @@ inline std::uint64_t Scale(std::uint64_t host) noexcept {
 // The counter goes on from where it is, at a new rate.
 inline void SetRate(std::uint32_t next) noexcept {
     while (writing.test_and_set(std::memory_order_acquire)) {}
-    if (rate.load(std::memory_order_relaxed) != next) {
+    const bool changed = rate.load(std::memory_order_relaxed) != next;
+    if (changed) {
         const std::uint64_t host = static_cast<std::uint64_t>(Common::g_wall_clock.GetCNTPCT());
         const std::uint64_t guest = Scale(host);
         sequence.fetch_add(1, std::memory_order_acq_rel);
@@ -56,33 +60,23 @@ inline void SetRate(std::uint32_t next) noexcept {
         sequence.fetch_add(1, std::memory_order_acq_rel);
     }
     writing.clear(std::memory_order_release);
-}
-
-// The rate for frames that came `period_ns` apart when the game asked for `target_ns`: 1 on
-// time, otherwise the share that makes the period read 2% under the target, and no lower than
-// the most the counter gives.
-constexpr std::uint32_t RateFor(std::uint64_t period_ns, std::uint64_t target_ns) noexcept {
-    if (target_ns == 0 || period_ns * 1000 <= target_ns * 1003) return kOne;
-    const std::uint64_t wanted = target_ns * 98 / 100 * kOne / period_ns;
-    return wanted < kLowest ? kLowest : static_cast<std::uint32_t>(wanted);
+    if (changed) {
+        std::printf("EDEN_GUEST_CLOCK rate_permille=%u\n", static_cast<unsigned>(next) * 1000u / kOne);
+    }
 }
 
 // The game hands a frame in (BufferQueueProducer::QueueBuffer), asking for it to be shown
 // `swap_interval` refreshes of the guest's 60 Hz display after the last. One thread calls this.
 //
-// While the game shows frames at the fastest interval it has used lately, the rate follows how
-// late they come. When it has just gone down a step (a longer interval than three seconds ago),
-// the counter gives all it can: timed honestly there, the game would wait for frames that take
-// less than the shorter interval before it comes back up, and stay down in scenes that need a
-// few percent more. When it comes back up the rate stays as it is until four frames tell.
+// A longer interval than the fastest one seen lately means the game has stepped its frame rate
+// down. The rate then falls 5% at a time (never below the floor) until the game asks for the fast
+// interval again; at the fast interval it climbs 2% every two seconds, so the least give that
+// keeps the game at that interval is found from the game's own behaviour, not from host timing.
 inline void FrameQueued(int swap_interval) noexcept {
-    static std::uint64_t last_ns = 0, fast_seen_ns = 0;
-    static int last_interval = 0, fast_interval = 0;
-    static std::array<std::uint64_t, 4> periods{};
-    static unsigned filled = 0, at = 0;
+    static std::uint64_t fast_seen_ns = 0, last_change_ns = 0;
+    static int fast_interval = 0;
     const std::uint64_t now_ns = static_cast<std::uint64_t>(Common::g_wall_clock.GetTimeNS().count());
-    const std::uint64_t period = now_ns - last_ns;
-    last_ns = now_ns;
+
     if (swap_interval < 1 || swap_interval > 4) {
         SetRate(kOne);
         return;
@@ -95,33 +89,33 @@ inline void FrameQueued(int swap_interval) noexcept {
         SetRate(kOne);
         fast_interval = 0;
         fast_seen_ns = now_ns;
-        last_interval = 1;
-        filled = at = 0;
         return;
     }
-    const std::uint64_t target = static_cast<std::uint64_t>(swap_interval) * 16'666'667;
-    if (fast_interval == 0 || swap_interval <= fast_interval || now_ns - fast_seen_ns > 3'000'000'000ull) {
+
+    // The fastest interval the game has asked for lately. A slower mode for more than three
+    // seconds is a new baseline, not a step down from the old one.
+    if (fast_interval == 0 || swap_interval <= fast_interval ||
+        now_ns - fast_seen_ns > 3'000'000'000ull) {
         fast_interval = swap_interval;
         fast_seen_ns = now_ns;
     }
-    if (swap_interval != last_interval) {
-        last_interval = swap_interval;
-        filled = at = 0;
-    }
+
+    const std::uint32_t current = rate.load(std::memory_order_relaxed);
     if (swap_interval > fast_interval) {
-        SetRate(kLowest);
+        // The game has stepped down: give a little more clock time, at most every 250 ms, until
+        // it asks for the fast interval again.
+        if (now_ns - last_change_ns >= 250'000'000ull) {
+            SetRate(current > kLowest + kOne / 20 ? current - kOne / 20 : kLowest);
+            last_change_ns = now_ns;
+        }
         return;
     }
-    // A hitch (loading, a shader being built) is not what the game's frames take: it is left out.
-    if (period > target * 16 / 10) return;
-    periods[at] = period;
-    at = (at + 1) % periods.size();
-    filled = (std::min)(filled + 1, static_cast<unsigned>(periods.size()));
-    const std::uint32_t current = rate.load(std::memory_order_relaxed);
-    if (filled < periods.size() && current != kOne) return;
-    const std::uint64_t worst = *std::max_element(periods.begin(), periods.begin() + filled);
-    const std::uint32_t next = RateFor(worst, target);
-    // Small changes are not worth a new base for every reader.
-    if (next == kOne ? current != kOne : (next > current ? next - current : current - next) > kOne / 400) SetRate(next);
+
+    // At the fast interval, try to return to the real clock. A game with headroom keeps the fast
+    // interval and climbs; one that needs the give steps down again and is caught above.
+    if (current < kOne && now_ns - last_change_ns >= 2'000'000'000ull) {
+        SetRate(current + kOne / 50 < kOne ? current + kOne / 50 : kOne);
+        last_change_ns = now_ns;
+    }
 }
 } // namespace Eden::GuestClock
