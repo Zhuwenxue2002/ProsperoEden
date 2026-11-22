@@ -92,7 +92,8 @@ Container OpenContainer(const FileSys::VirtualFile& file) {
     std::string name = file->GetName();
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    // A package-shaped .xcz is not a card image at all and fails here without reading much.
+    // A package-shaped .xcz (or an .xci with PFS0 content) is not a card image at all and fails
+    // here without reading much; the package below is tried then.
     if (name.ends_with(".xci") || name.ends_with(".xcz")) {
         auto image = std::make_shared<FileSys::XCI>(file);
         if (image->GetStatus() == Loader::ResultStatus::Success) {
@@ -100,7 +101,6 @@ Container OpenContainer(const FileSys::VirtualFile& file) {
                 secure && secure->GetStatus() == Loader::ResultStatus::Success)
                 return {std::move(image), std::move(secure)};
         }
-        if (!name.ends_with(".xcz")) return {};
     }
     auto package = std::make_shared<FileSys::NSP>(file);
     if (package->GetStatus() != Loader::ResultStatus::Success) return {};
