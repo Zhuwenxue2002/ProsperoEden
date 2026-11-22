@@ -1796,6 +1796,9 @@ int main(int argc, char** argv) {
                     unsigned command_poll = 0;
 #endif
                     while (!stop.stop_requested()) {
+                        // Rate changes are logged here, not from QueueBuffer, so an immediate
+                        // log write cannot hold up a frame submission.
+                        Eden::GuestClock::LogChanges();
                         if (auto error = Eden::TakeGpuFailure()) {
                             std::lock_guard lock(completion->mutex);
                             completion->failure = std::move(error);

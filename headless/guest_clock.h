@@ -36,6 +36,7 @@ inline constexpr unsigned kBaselineFrames = 12;
 inline std::atomic<std::uint32_t> sequence{0};                   // odd while the three below change
 inline std::atomic<std::uint64_t> host_base{0}, guest_base{0};
 inline std::atomic<std::uint32_t> rate{kOne};
+inline std::atomic<std::uint32_t> pending_log_rate{0};
 inline std::atomic_flag writing = ATOMIC_FLAG_INIT;
 
 // What the frame-rate search remembers between frames. Reset() clears it before a new game, so
@@ -83,7 +84,16 @@ inline void SetRate(std::uint32_t next) noexcept {
         sequence.fetch_add(1, std::memory_order_acq_rel);
     }
     writing.clear(std::memory_order_release);
-    if (changed) {
+    // The frame submission path must not wait for a log write (a small console write can take
+    // ~25 ms, close to a 30 Hz frame). Leave the last rate for LogChanges(), called by a thread
+    // that is not submitting frames.
+    if (changed) pending_log_rate.store(next, std::memory_order_release);
+}
+
+// Writes the last rate change, if any, from a thread outside the frame submission path.
+inline void LogChanges() noexcept {
+    const std::uint32_t next = pending_log_rate.exchange(0, std::memory_order_acq_rel);
+    if (next != 0) {
         std::printf("EDEN_GUEST_CLOCK rate_permille=%u\n", static_cast<unsigned>(next) * 1000u / kOne);
     }
 }
@@ -134,6 +144,10 @@ inline void FrameQueued(int swap_interval) noexcept {
         state.slow_since_ns = 0;
         state.in_downshift = false;
         state.probe_pending = false;
+        // A loading gap is a scene change: let a fresh probe run soon after the game resumes,
+        // but keep the failure count so repeated failures still back off.
+        state.last_downshift_rate = 0;
+        state.next_probe_ns = now_ns + 2'000'000'000ull;
     }
     state.last_frame_ns = now_ns;
 
