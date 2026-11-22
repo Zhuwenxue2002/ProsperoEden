@@ -298,6 +298,18 @@ release, because the port now depends on its mount behaviour:
 - **ps5-opengl**: pin is the head of `main` and the v1.0.2 tag. Nothing to take.
 - **PS5_MihawkGen**: pin is the head of `main`. Nothing to take.
 
+## Carried upstream defects (no fix to take)
+
+Defects the port meets in the pinned Eden that upstream has not fixed, so there is nothing to
+port. Per `AGENTS.md` a generic Eden defect is Eden's to fix; this table records the pin, the
+trigger and the effect on the console so a later bump can check whether it is gone.
+
+| Eden | Trigger | What happens | Effect on the console |
+|---|---|---|---|
+| `4089cfc` | A speed change while a game runs: the port's Touchpad + D-pad Turbo/Slow/standard chord, and Eden's own desktop **Toggle Turbo/Slow Speed** shortcuts and Android speed toggles | `current_speed_mode`, `use_speed_limit`, `speed_limit`, `turbo_speed_limit` and `slow_speed_limit` are plain fields (`Setting::value` in `common/settings_setting.h`). The front end writes them while `Conductor::GetNextTicks`/`GetFramePeriodNs` (the VSync thread), `SpeedLimiter::DoSpeedLimiting` (`perf_stats.cpp`), `CoreTiming::GetClockTicks` (guest threads, when `sync_core_speed` is on) and `VkScheduler::Wait` (the GPU thread) read them, and `vk_swapchain.cpp` reads two of them when it chooses the present mode. No lock or atomic is involved, so the pairs are unsynchronized reads and writes — undefined behaviour, not a stale value by design. | A frame can be paced with a stale or half-applied limit (one frame at the previous or a mixed speed) right after a chord. No crash or data loss seen; the race comes from static review and the console has not shown a symptom yet. On a bump, check whether upstream makes these settings atomic or gives their reads one owner; until then the port keeps the accepted pin and does not patch Eden for it. |
+
+Recorded 2026-11-22 from the P2 finding on the v1.005.002 Beta 1 candidate (`7a07c9a`).
+
 ## Patch or bump?
 
 Both ways of taking an upstream fix are legitimate; they cost in different places.
