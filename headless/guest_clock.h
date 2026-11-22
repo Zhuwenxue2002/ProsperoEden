@@ -46,6 +46,8 @@ struct State {
     unsigned probe_failures{};
     int fast_interval{};
     bool in_downshift{};
+    bool probe_pending{};
+    std::uint64_t probe_window_end_ns{};
 };
 inline State state;
 
@@ -128,16 +130,22 @@ inline void FrameQueued(int swap_interval) noexcept {
     }
 
     const std::uint32_t current = rate.load(std::memory_order_relaxed);
+    // A probe is only "failed" when the game steps down inside the observation window after the
+    // rate was raised. A game that steps down on its own still gets the 5% give, but does not
+    // lengthen the retry interval: only the controller's own experiments may do that.
+    if (state.probe_pending && now_ns >= state.probe_window_end_ns) state.probe_pending = false;
     if (swap_interval > state.fast_interval) {
-        // One step down is one failure. The rate keeps falling every 250 ms while the game stays
-        // at the slower interval, but the failure count and the rate it started from are recorded
-        // only when the step begins.
         if (!state.in_downshift) {
             state.in_downshift = true;
-            state.probe_failures = state.probe_failures < 6 ? state.probe_failures + 1 : 6;
-            state.last_downshift_rate = current;
             state.last_downshift_ns = now_ns;
-            state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures);
+            if (state.probe_pending) {
+                state.probe_pending = false;
+                state.probe_failures = state.probe_failures < 6 ? state.probe_failures + 1 : 6;
+                state.last_downshift_rate = current;
+                state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures);
+            } else if (state.next_probe_ns <= now_ns) {
+                state.next_probe_ns = now_ns + 2'000'000'000ull;
+            }
         }
         if (now_ns - state.last_change_ns >= 250'000'000ull) {
             SetRate(current > kLowest + kOne / 20 ? current - kOne / 20 : kLowest);
@@ -167,6 +175,8 @@ inline void FrameQueued(int swap_interval) noexcept {
             SetRate(next);
             state.last_change_ns = now_ns;
             state.next_probe_ns = now_ns + 2'000'000'000ull;
+            state.probe_pending = true;
+            state.probe_window_end_ns = now_ns + 2'000'000'000ull;
         } else {
             state.next_probe_ns = now_ns + ProbeBackoffNs(state.probe_failures ? state.probe_failures : 1);
         }
