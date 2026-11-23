@@ -19,6 +19,9 @@ public:
     void draw(gfx::DrawList&);
     std::vector<audio::Cue> take_cues();
     int menu_volume() const;
+    // Settings > Appearance > Menu language: an index into kMenuLanguages. The frontend loads
+    // the catalog it names while the launcher runs.
+    int menu_language() const;
     int output() const;
     bool done() const;
     const std::string& selected_game() const;

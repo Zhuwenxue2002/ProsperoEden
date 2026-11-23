@@ -352,6 +352,9 @@ struct Preferences
     bool vibration = true;
     int vibration_strength = 100; // percent of what a game asks for: 25, 50, 75 or 100
     int language = 0;
+    // Settings > Appearance > Menu language: the language of this menu, an index into
+    // kMenuLanguages (menu_languages.hpp); 0 follows the console.
+    int menu_language = 0;
     int menu_volume = 70; // launcher sounds, 0-100
     std::string theme = "canopy"; // the launcher's look (theme.hpp); one this build lacks reads as the first
     std::string accent;           // Settings > Colour: one of the theme's accent presets ("": its own colours)

@@ -683,6 +683,10 @@ msgstr ""
 msgid "FOLDERS"
 msgstr ""
 
+#: pe/ui/menu_languages.hpp
+msgid "Follow the console"
+msgstr ""
+
 #. A kind of setting that this game takes from the launcher's Settings menu.
 #: pe/ui/home.cpp, pe/ui/library.cpp
 msgid "Follows Settings"
@@ -1047,6 +1051,10 @@ msgstr ""
 
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Menu keybinds"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Menu language"
 msgstr ""
 
 #: pe/ui/browse.cpp
@@ -1933,6 +1941,10 @@ msgstr ""
 
 #: pe/ui/library.cpp, pe/ui/settings.cpp
 msgid "The language games use when they offer it."
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "The language of this menu."
 msgstr ""
 
 #. Under the title Theme: what a theme changes.

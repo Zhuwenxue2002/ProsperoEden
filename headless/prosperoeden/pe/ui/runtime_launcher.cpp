@@ -412,6 +412,8 @@ struct RuntimeLauncher::Impl {
             for (auto it=args.begin();it!=args.end();++it) { if (!values.contains(it.key()) || (values[it.key()].is_boolean()!=it.value().is_boolean()) || (values[it.key()].is_array()!=it.value().is_array())) throw std::runtime_error("Invalid preference field/type"); values[it.key()]=it.value(); }
             // Preserve native fields added after this API contract was defined.
             auto v=before;from_json(values,v);
+            // Not part of the pack contract: a pack's own text has its own language.
+            v.menu_language=before.menu_language;
             if (v.volume<0 || v.volume>100 || v.menu_volume<0 || v.menu_volume>100 || v.renderer<0 || v.renderer>1 || v.output<0 || v.output>2 || v.resolution<0 || v.resolution>=static_cast<int>(services.resolution_labels().size()) || v.filter<0 || v.filter>=static_cast<int>(services.filter_labels().size()) || v.astc<0 || v.astc>1 || v.language<0 || v.language>=static_cast<int>(services.language_labels().size()) || v.refresh<0 || v.refresh>1 || (v.vibration_strength!=25 && v.vibration_strength!=50 && v.vibration_strength!=75 && v.vibration_strength!=100) || v.hud_size<0 || v.hud_size>2 || v.hud_corner<0 || v.hud_corner>3 || v.frame_gen_method<0 || v.frame_gen_method>1 || v.frame_gen_target<0 || v.frame_gen_target>5 || v.frame_gen_multiplier<0 || v.frame_gen_multiplier>2) throw std::runtime_error("Preference is out of range");
             if(!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
             if(v.post_processing<0 || v.post_processing>=static_cast<int>(services.post_processing_labels().size())) throw std::runtime_error("Invalid post-processing");
@@ -721,6 +723,7 @@ void RuntimeLauncher::update(float dt){impl_->update(dt);}
 void RuntimeLauncher::draw(gfx::DrawList& list){impl_->draw(list);}
 std::vector<audio::Cue> RuntimeLauncher::take_cues(){return impl_->builtin?impl_->builtin->take_cues():std::vector<audio::Cue>{};}
 int RuntimeLauncher::menu_volume()const{return impl_->cached_preferences.menu_volume;}
+int RuntimeLauncher::menu_language()const{return impl_->cached_preferences.menu_language;}
 int RuntimeLauncher::output()const{return impl_->cached_preferences.output;}
 bool RuntimeLauncher::done()const{
     const auto& h=*impl_;

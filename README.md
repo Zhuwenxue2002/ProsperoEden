@@ -83,7 +83,7 @@ Local-wireless multiplayer through Eden rooms is new in v1.000.110 and experimen
 - **Profiles** - everyone who plays has their own save data, settings and recently played games: **Settings > Profiles**; see [Profiles](docs/SETTINGS.md#profiles).
 - **Settings per game** - a game can differ from Settings in its video, performance, audio, controls and language, and has its own Handheld / Docked mode (Triangle in the Library); see [Settings per game](docs/SETTINGS.md#settings-per-game).
 - **Button mapping** - choose which DualSense button presses each of the game's buttons, for every controller, in **Settings > Controls**, or for one game in its settings; see [Button mapping](docs/SETTINGS.md#button-mapping).
-- **Your language** - the launcher follows the language the PS5 is set to (29 languages; English otherwise).
+- **Your language** - the launcher follows the language the PS5 is set to, or another one chosen in **Settings > Appearance > Menu language** (30 languages; English otherwise).
 - **Accessibility** - larger text, high contrast and reduced motion, in **Settings > Accessibility**.
 - **Save data in and out** - import a game's save from a folder or from a Ryujinx data folder, and export a copy (Triangle in the Library, then **Save data**).
 - **NSZ and XCZ** - block-compressed `.nsz` and `.xcz` games work like NSP and XCI: Library, details, launch, saves, updates and DLC. Only the block form is supported (`nsz -B`, or an `.xcz` made the same way); a solid-compressed file is left out of the Library, as in Eden, because it cannot be read where the game asks for it.

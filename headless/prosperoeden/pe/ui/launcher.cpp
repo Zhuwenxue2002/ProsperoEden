@@ -43,6 +43,7 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     apply_look();
     read_profiles();
     read_home();
+    menu_language_generation_ = pe::catalog().generation();
     home_session_ = session_line(home_.last_title_id);
     home_focus_ = 0;
     home_springs_[0].snap(1.0f);
@@ -312,6 +313,19 @@ void Launcher::update(float dt)
     }
     screen_time_ += dt;
     message_age_ += dt;
+    // Settings > Appearance > Menu language loaded another catalog: the text the screens keep
+    // from their last read is read again — the home screen's status and last game, and the
+    // Library's language labels (a scan reads them for the language chosen here).
+    if (menu_language_generation_ != pe::catalog().generation())
+    {
+        menu_language_generation_ = pe::catalog().generation();
+        // read_home() takes the metadata reader's lock, which a running scan holds for its whole
+        // run: the frame would stop until it ends. Both are done below once no scan runs.
+        home_text_stale_ = true;
+        // The games' language labels came from a scan that read the old catalog: scan again once
+        // no scan is in flight, so they are read in the language chosen here.
+        language_rescan_ = true;
+    }
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
     // nothing, so the choice is only read when it changed.
@@ -331,6 +345,22 @@ void Launcher::update(float dt)
     }
     textures_.pump(dt);
     finish_scan(false);
+    if (!scan_.valid())
+    {
+        // A scan just read this game's metadata: home() says its language, update and DLC from
+        // what the scan kept, so this does not read the game again.
+        if (home_text_stale_)
+        {
+            home_text_stale_ = false;
+            read_home();
+            name_home_games();
+        }
+        if (language_rescan_)
+        {
+            language_rescan_ = false;
+            start_scan();
+        }
+    }
     poll_sources(dt);
     poll_save_sync(dt);
     poll_pairing(dt);
@@ -386,6 +416,7 @@ void Launcher::update(float dt)
     controls_rows_.update(dt);
     accent_rows_.update(dt);
     wallpaper_rows_.update(dt);
+    menu_language_rows_.update(dt);
     game_rows_.update(dt);
     mod_rows_.update(dt);
     cheat_rows_.update(dt);

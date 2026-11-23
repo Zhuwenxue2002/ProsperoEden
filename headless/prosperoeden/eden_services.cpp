@@ -14,6 +14,7 @@
 #include "native_directory.h"
 #include "reshade_folder.h"
 #include "pe/core/strings.hpp"
+#include "pe/ui/menu_languages.hpp"
 #include "radio_input.h"
 #include "remote/backends.h"
 #include "remote/remote.h"
@@ -51,17 +52,35 @@ bool IsFile(const std::string& path) {
     return stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
-// A game's update and DLC: "Update 1.2.0, 2 DLC"; brief leaves the word out ("v1.2.0, 2 DLC") for
-// places with little room.
-std::string AddOnSummary(uint64_t title_id, bool brief = false) {
-    char update[64]{};
+// A game's update and DLC as the metadata reader gives them: the version it has (empty when
+// none) and how many DLC. The words are made from these, so the menu can say them again in
+// another language without reading the game (AddOnSummary).
+struct AddOns {
+    std::string update;
     unsigned dlc = 0;
-    eden_game_addons(title_id, update, sizeof(update), &dlc);
+};
+
+AddOns ReadAddOns(uint64_t title_id) {
+    char update[64]{};
+    AddOns result;
+    eden_game_addons(title_id, update, sizeof(update), &result.dlc);
+    result.update = update;
+    return result;
+}
+
+// "Update 1.2.0, 2 DLC"; brief leaves the word out ("v1.2.0, 2 DLC") for places with little room.
+std::string AddOnSummary(const AddOns& addons, bool brief = false) {
     std::string text;
-    if (update[0]) text = brief ? (update[0] == 'v' ? std::string{update} : "v" + std::string{update}) :
-                                  fill(tr("Update {0}"), {update});
-    if (dlc) text += (text.empty() ? "" : ", ") + fill(tr("{0} DLC"), {std::to_string(dlc)});
+    if (!addons.update.empty()) {
+        text = brief ? (addons.update[0] == 'v' ? addons.update : "v" + addons.update)
+                     : fill(tr("Update {0}"), {addons.update});
+    }
+    if (addons.dlc) text += (text.empty() ? "" : ", ") + fill(tr("{0} DLC"), {std::to_string(addons.dlc)});
     return text;
+}
+
+std::string AddOnSummary(uint64_t title_id, bool brief = false) {
+    return AddOnSummary(ReadAddOns(title_id), brief);
 }
 
 // The language a game will use for the chosen one (Settings > Language), and a note when the game
@@ -70,16 +89,22 @@ struct GameLanguage {
     std::string label;
     std::string note;
 };
-GameLanguage LanguageFor(const std::string& path, uint64_t title_id, int choice) {
-    const int chosen = Eden::kLanguageSettings[choice];
-    const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(), title_id, chosen);
+
+// The words for a choice and the language a game will use (Eden's Settings::Language code).
+GameLanguage LanguageWords(int choice, int used) {
     GameLanguage result{tr(Eden::kLanguageLabels[choice]), {}};
-    if (used == chosen) return result;
+    if (used == Eden::kLanguageSettings[choice]) return result;
     result.label = tr("Another language");
     for (std::size_t i = 0; i < std::size(Eden::kLanguageSettings); ++i)
         if (Eden::kLanguageSettings[i] == used) result.label = tr(Eden::kLanguageLabels[i]);
     result.note = fill(tr("{0} not available"), {tr(Eden::kLanguageLabels[choice])});
     return result;
+}
+
+GameLanguage LanguageFor(const std::string& path, uint64_t title_id, int choice) {
+    const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(), title_id,
+                                        Eden::kLanguageSettings[choice]);
+    return LanguageWords(choice, used);
 }
 
 // Why a game did not start, as headless/main.cpp reports it. The reasons that are whole sentences
@@ -332,6 +357,21 @@ std::vector<std::string> Labels(const char* const (&values)[N]) {
     for (const char* value : values) labels.emplace_back(tr(value));
     return labels;
 }
+
+// A label list built from the catalog, kept until the catalog changes: Settings > Appearance >
+// Menu language loads another one while the launcher runs, and then the list is built again.
+struct LabelCache {
+    std::vector<std::string> labels;
+    std::size_t built = static_cast<std::size_t>(-1);
+    template <std::size_t N>
+    const std::vector<std::string>& get(const char* const (&values)[N]) {
+        if (built != pe::catalog().generation()) {
+            labels = Labels(values);
+            built = pe::catalog().generation();
+        }
+        return labels;
+    }
+};
 
 // What is missing from the setup, as metadata_bridge.cpp words it, in the player's language. Each
 // message is one of these texts, with a folder or a code where it says {0}.
@@ -675,18 +715,42 @@ pe::ui::Home EdenServices::home() {
         if (has_cover) home.last_cover = cover;
     }
     // The last game's update and DLC and the language it will use; when it does not offer the
-    // chosen one, the caption says so.
+    // chosen one, the caption says so. A library scan remembers all of it: the menu can say it in
+    // another language without reading the game again (and without waiting for a scan that holds
+    // the metadata reader).
     if (home.setup_ready && home.last_exists) {
-        eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
-                         Eden::AssetsPath("keys").c_str());
-        const uint64_t title_id = eden_game_title_id(last_path.c_str());
-        const GameLanguage language = LanguageFor(last_path, title_id, Eden::PreferencesFor(title_id).language);
-        home.last_title_id = title_id;
-        home.last_addons = AddOnSummary(title_id);
-        home.last_language = language.label;
-        if (!language.note.empty()) {
-            home.last_caption = language.note;
-            home.last_caption_warning = true;
+        ScannedGame facts;
+        if (ScannedFacts(home.last_file, &facts)) {
+            const int chosen = Eden::PreferencesFor(facts.title_id).language;
+            int used = facts.used_language;
+            if (chosen != facts.chosen_language) {
+                // Settings > Language chose another one since the scan: read the game for this
+                // choice once, and keep it for the next look at this screen.
+                used = eden_game_language(last_path.c_str(), Eden::AssetsPath("keys").c_str(), facts.title_id,
+                                          Eden::kLanguageSettings[chosen]);
+                RememberScanned(home.last_file,
+                                ScannedGame{facts.title_id, facts.update, facts.dlc, chosen, used});
+            }
+            const GameLanguage language = LanguageWords(chosen, used);
+            home.last_title_id = facts.title_id;
+            home.last_addons = AddOnSummary(AddOns{facts.update, facts.dlc});
+            home.last_language = language.label;
+            if (!language.note.empty()) {
+                home.last_caption = language.note;
+                home.last_caption_warning = true;
+            }
+        } else {
+            eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
+                             Eden::AssetsPath("keys").c_str());
+            const uint64_t title_id = eden_game_title_id(last_path.c_str());
+            const GameLanguage language = LanguageFor(last_path, title_id, Eden::PreferencesFor(title_id).language);
+            home.last_title_id = title_id;
+            home.last_addons = AddOnSummary(title_id);
+            home.last_language = language.label;
+            if (!language.note.empty()) {
+                home.last_caption = language.note;
+                home.last_caption_warning = true;
+            }
         }
     }
 
@@ -727,7 +791,29 @@ std::string EdenServices::version() {
     return std::string("v") + text;
 }
 
+bool EdenServices::ScannedFacts(const std::string& file, ScannedGame* facts) const {
+    const std::lock_guard lock(scanned_lock_);
+    if (!scanned_valid_ || scanned_file_ != file) return false;
+    *facts = scanned_;
+    return true;
+}
+
+void EdenServices::RememberScanned(const std::string& file, ScannedGame facts) {
+    const std::lock_guard lock(scanned_lock_);
+    scanned_file_ = file;
+    scanned_ = std::move(facts);
+    scanned_valid_ = true;
+}
+
 std::vector<pe::ui::Game> EdenServices::games() {
+    // This runs on the scan thread. What it translates (a game's language, its update and DLC)
+    // stays in the catalog it started with while the menu can load another one (Settings >
+    // Appearance > Menu language): the snapshot keeps those entries alive for the whole scan.
+    const pe::CatalogSnapshot text;
+    {
+        const std::lock_guard lock(scanned_lock_);
+        scanned_valid_ = false;
+    }
     // The launcher reads the list beside its menu (pe/ui/library.cpp), so the metadata reader
     // is used by one thread at a time.
     const std::lock_guard lock(bridge_);
@@ -741,6 +827,8 @@ std::vector<pe::ui::Game> EdenServices::games() {
     // The download sources' games, each title once: one that is on the console can be downloaded
     // again, and is deleted from the console in its settings.
     const std::vector<Eden::Remote::Title> titles = Titles();
+    // The home screen shows the last game: what the scan reads of it is kept for another language.
+    const std::string last_file = Eden::LoadLastGame();
     const std::map<std::string, std::string> names = SourceNames();
     std::vector<bool> local(titles.size(), false);
     const auto sources_of = [&](const Eden::Remote::Title& title) {
@@ -790,11 +878,17 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 game_folders_[game.title_id] = folder;
             }
             // The game's own language (Library > Game settings > Language) or Settings > Language.
-            const GameLanguage language = LanguageFor(path, game.title_id, Eden::PreferencesFor(game.title_id).language);
-            game.addons = AddOnSummary(game.title_id);
-            game.addons_short = AddOnSummary(game.title_id, true);
+            const int chosen = Eden::PreferencesFor(game.title_id).language;
+            const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(),
+                                                game.title_id, Eden::kLanguageSettings[chosen]);
+            const GameLanguage language = LanguageWords(chosen, used);
+            const AddOns addons = ReadAddOns(game.title_id);
+            game.addons = AddOnSummary(addons);
+            game.addons_short = AddOnSummary(addons, true);
             game.language = language.label;
             game.language_note = language.note;
+            if (file == last_file)
+                RememberScanned(file, ScannedGame{game.title_id, addons.update, addons.dlc, chosen, used});
         } catch (const std::exception& error) {
             Eden::Report("library", (file + ": " + error.what()).c_str());
         }
@@ -1081,6 +1175,7 @@ pe::ui::Preferences EdenServices::preferences() {
     result.vibration = saved.vibration;
     result.vibration_strength = saved.vibration_strength;
     result.language = saved.language;
+    result.menu_language = pe::ui::menu_language_index(saved.menu_language);
     result.menu_volume = saved.menu_volume;
     result.large_text = saved.large_text;
     result.high_contrast = saved.high_contrast;
@@ -1133,6 +1228,7 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
     value.vibration = preferences.vibration;
     value.vibration_strength = preferences.vibration_strength;
     value.language = preferences.language;
+    value.menu_language = pe::ui::menu_language_tag(preferences.menu_language);
     value.menu_volume = preferences.menu_volume;
     value.large_text = preferences.large_text;
     value.high_contrast = preferences.high_contrast;
@@ -1169,13 +1265,13 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
 }
 
 const std::vector<std::string>& EdenServices::resolution_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kResolutionLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kResolutionLabels);
 }
 
 const std::vector<std::string>& EdenServices::resolution_keys() {
-    static const std::vector<std::string> labels = Labels(Eden::kResolutionKeys);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kResolutionKeys);
 }
 
 // The library is the user's own copy from Lossless Scaling: <user folder>/lossless/Lossless.dll.
@@ -1199,8 +1295,8 @@ int EdenServices::mihawkgen_state() {
 }
 
 const std::vector<std::string>& EdenServices::filter_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kUpscalingFilterLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kUpscalingFilterLabels);
 }
 
 void EdenServices::ReadPostPresets(std::optional<std::uint64_t> title_id) {
@@ -1220,6 +1316,7 @@ void EdenServices::ReadPostPresets(std::optional<std::uint64_t> title_id) {
     VideoCore::ReloadFxPresetCatalog();
     post_presets_ = {tr("Off")};
     names(post_presets_);
+    post_generation_ = pe::catalog().generation();
     post_shared_ = static_cast<int>(post_presets_.size());
     const std::string folder = post_title_ ? ModPlaces(post_title_).game_folder : std::string{};
     if (Eden::Reshade::SetGameFolder(folder)) {
@@ -1245,18 +1342,18 @@ std::string EdenServices::PostPresetName(int index) const {
 }
 
 const std::vector<std::string>& EdenServices::post_processing_labels() {
-    if (post_presets_.empty()) ReadPostPresets();
+    if (post_presets_.empty() || post_generation_ != pe::catalog().generation()) ReadPostPresets();
     return post_presets_;
 }
 
 const std::vector<std::string>& EdenServices::astc_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kAstcTextureLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kAstcTextureLabels);
 }
 
 const std::vector<std::string>& EdenServices::language_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kLanguageLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kLanguageLabels);
 }
 
 std::string EdenServices::language_region(int language) {
