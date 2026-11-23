@@ -177,6 +177,13 @@ void Launcher::name_home_games()
 
 void Launcher::read_home()
 {
+    // home() takes the metadata reader's lock, which a scan holds for its whole run: say the text
+    // is stale and let the frame update read it once the scan is done, rather than stop the frame.
+    if (scan_.valid())
+    {
+        home_text_stale_ = true;
+        return;
+    }
     home_ = services_.home();
     home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file);
     for (Recent &recent : home_.recents)

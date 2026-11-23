@@ -65,6 +65,9 @@ def main():
     # read_home() waits for the metadata reader, which a scan holds: the frame must not call it.
     if "home_text_stale_" not in launcher or "if (!scan_.valid())" not in launcher:
         problems.append("launcher.cpp reads the home text while a scan can hold the metadata reader")
+    library = (LAUNCHER / "pe/ui/library.cpp").read_text(encoding="utf-8")
+    if "home_text_stale_ = true;" not in library:
+        problems.append("library.cpp lets read_home() wait for a scan that holds the metadata reader")
     for problem in problems:
         print(f"check-menu-language: {problem}", file=sys.stderr)
     if problems:
