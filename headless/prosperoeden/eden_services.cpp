@@ -1583,9 +1583,16 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
     const std::string rom = Eden::AssetsPath("roms/" + game.file);
     const std::string keys = Eden::AssetsPath("keys");
     const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
+    // A file whose title ID cannot be read cannot be checked for other games: it can be listed by
+    // its file name and still be matched to a source, whose old same-named files are deleted below.
+    if (!title_id) {
+        Eden::Report("library", (game.file + " has no readable title ID; kept").c_str());
+        *message = fill(tr("Could not delete {0}."), {rom});
+        return false;
+    }
     // The Library lists a container by one Program Title ID, but it can hold more than one game:
     // deleting the file would take the other game with it. Nothing of the game is deleted then.
-    if (title_id && eden_game_file_deletable(rom.c_str(), title_id, keys.c_str()) == 0) {
+    if (eden_game_file_deletable(rom.c_str(), title_id, keys.c_str()) == 0) {
         Eden::Report("library", (game.file + " holds another game or could not be checked; kept").c_str());
         *message = fill(tr("Could not delete {0}."), {rom});
         return false;
@@ -1599,7 +1606,7 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
                 for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) {
                     // A source names a file; the one with that name on the console may have been
                     // put there by hand and hold another game. Check it like the game's own file.
-                    if (title_id && eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
+                    if (eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
                         Eden::Report("library",
                                      (path + " holds another game or could not be checked; kept").c_str());
                         continue;
