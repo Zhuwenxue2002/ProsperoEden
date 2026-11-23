@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -35,6 +36,8 @@
 #pragma GCC diagnostic pop
 
 #include "common/fs/path_util.h"
+#include "common/hex_util.h"
+#include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
@@ -76,23 +79,66 @@ FileSys::VirtualDir PackedUpdateControl(const FileSys::NSP& package) {
     return {};
 }
 
-// The game's control RomFS; with `packed_update`, also that of an update packed in the same file.
-FileSys::VirtualDir OpenControlRomFs(const FileSys::VirtualFile& file, bool xci,
-                                     FileSys::VirtualDir* packed_update = nullptr) {
-    if (xci) {
-        FileSys::XCI image(file);
-        if (image.GetStatus() != Loader::ResultStatus::Success) return {};
-        if (packed_update)
-            if (const auto secure = image.GetSecurePartitionNSP();
+// A game file's container: an .nsp is a PFS0 package whose .ncz content Eden opens as it is read,
+// and an .xci is a card image whose secure partition is such a package. An .nsz is a package; an
+// .xcz is either a card image or a package. Eden's loader tries the card image first and falls
+// back to the package for .xcz (loader.cpp), and this follows it.
+struct Container {
+    std::shared_ptr<FileSys::XCI> image;    // an .xci, or an XCI-shaped .xcz
+    std::shared_ptr<FileSys::NSP> package;  // the package, or the card image's own
+    explicit operator bool() const { return package != nullptr; }
+};
+
+Container OpenContainer(const FileSys::VirtualFile& file) {
+    if (!file) return {};
+    std::string name = file->GetName();
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // A package-shaped .xcz (or an .xci with PFS0 content) is not a card image at all and fails
+    // here without reading much; the package below is tried then.
+    if (name.ends_with(".xci") || name.ends_with(".xcz")) {
+        auto image = std::make_shared<FileSys::XCI>(file);
+        if (image->GetStatus() == Loader::ResultStatus::Success) {
+            if (auto secure = image->GetSecurePartitionNSP();
                 secure && secure->GetStatus() == Loader::ResultStatus::Success)
-                *packed_update = PackedUpdateControl(*secure);
-        return ExtractControl(image.GetNCAByType(FileSys::NCAContentType::Control));
+                return {std::move(image), std::move(secure)};
+        }
     }
-    FileSys::NSP package(file);
-    if (package.GetStatus() != Loader::ResultStatus::Success) return {};
-    if (packed_update) *packed_update = PackedUpdateControl(package);
-    return ExtractControl(package.GetNCA(FileSys::GetBaseTitleID(package.GetProgramTitleID()),
-                                         FileSys::ContentRecordType::Control));
+    auto package = std::make_shared<FileSys::NSP>(file);
+    if (package->GetStatus() != Loader::ResultStatus::Success) return {};
+    return {nullptr, std::move(package)};
+}
+
+// Eden's game list leaves out containers whose .ncz content is solid-compressed: only the block
+// form can be read where it is asked for (registered_cache.cpp's ContainerIsFullyBlockCompressed).
+// A plain NSP or XCI has no .ncz and passes.
+bool FullyBlockCompressed(const Container& container) {
+    if (!container) return false;
+    for (const auto& entry : container.package->GetFiles()) {
+        if (!entry || !entry->GetName().ends_with(".ncz")) continue;
+        if (!Core::Crypto::IsBlockCompressedNCZ(entry)) return false;
+    }
+    return true;
+}
+
+// A file name the Library takes as a game container (settings_store.h's ValidRomPath): used to
+// keep backups such as "Game.nsp.bak" out of the update and DLC scan.
+bool HasGameExtension(const std::string& name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.ends_with(".nsp") || lower.ends_with(".xci") || lower.ends_with(".nsz") ||
+           lower.ends_with(".xcz");
+}
+
+// The game's control RomFS; with `packed_update`, also that of an update packed in the same file.
+FileSys::VirtualDir OpenControlRomFs(const Container& container,
+                                     FileSys::VirtualDir* packed_update = nullptr) {
+    if (!container) return {};
+    if (packed_update) *packed_update = PackedUpdateControl(*container.package);
+    if (container.image) return ExtractControl(container.image->GetNCAByType(FileSys::NCAContentType::Control));
+    return ExtractControl(container.package->GetNCA(FileSys::GetBaseTitleID(container.package->GetProgramTitleID()),
+                                                    FileSys::ContentRecordType::Control));
 }
 
 std::string ReadTitle(const FileSys::VirtualDir& romfs) {
@@ -221,18 +267,76 @@ uint64_t eden_game_title_id(const char* rom_path) {
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
     if (!file) return 0;
-    std::string path = rom_path;
-    std::transform(path.begin(), path.end(), path.begin(),
+    const auto container = OpenContainer(file);
+    return container ? container.package->GetProgramTitleID() : 0;
+}
+
+namespace {
+// eden_container_supported's answers, by path and the file's size and write time: the home
+// screen's installed count, the Library scan and a re-scan ask about the same files, and opening
+// one is not cheap.
+struct SupportEntry {
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type modified{};
+    bool supported = true;
+};
+std::map<std::string, SupportEntry>& SupportCache() {
+    static std::map<std::string, SupportEntry> cache;
+    return cache;
+}
+} // namespace
+
+int eden_container_supported(const char* rom_path, const char* keys_dir) {
+    if (!rom_path || !keys_dir) return 0;
+    // A normal NSP or card-image XCI is left to the metadata pass: reading every one here made
+    // the home screen parse each game (NSP's constructor reads its NCAs) before its first frame.
+    // A plain NSP is the uncompressed form (NSZ is the compressed one). An XCI whose content is
+    // a PFS0 package is the exception the loader accepts; it can carry .ncz, so its magic is
+    // checked below. NSZ and XCZ are checked as before.
+    std::string name = rom_path;
+    std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (path.ends_with(".xci")) {
-        FileSys::XCI image(file);
-        return image.GetStatus() == Loader::ResultStatus::Success ? image.GetProgramTitleID() : 0;
+    const bool compressed = name.ends_with(".nsz") || name.ends_with(".xcz");
+    const bool package_xci = name.ends_with(".xci");
+    if (!compressed && !package_xci) return 1;
+    std::error_code size_error;
+    const std::uintmax_t size = std::filesystem::file_size(rom_path, size_error);
+    std::error_code time_error;
+    const auto modified = std::filesystem::last_write_time(rom_path, time_error);
+    const bool stamped = !size_error && !time_error;
+    auto& cache = SupportCache();
+    if (stamped)
+        if (const auto found = cache.find(rom_path);
+            found != cache.end() && found->second.size == size && found->second.modified == modified)
+            return found->second.supported ? 1 : 0;
+    // A container the metadata pass cannot open is still listed by its file name; only one whose
+    // .ncz is solid is left out. This keeps the count and the Library's list the same.
+    bool supported = true;
+    try {
+        Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
+        FileSys::RealVfsFilesystem vfs;
+        const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
+        if (file) {
+            bool check_content = compressed;
+            if (!check_content && package_xci) {
+                std::array<u8, 4> magic{};
+                check_content = file->Read(magic.data(), magic.size(), 0) == magic.size() &&
+                                std::memcmp(magic.data(), "PFS0", 4) == 0;
+            }
+            if (check_content) {
+                const auto container = OpenContainer(file);
+                if (container) supported = FullyBlockCompressed(container);
+            }
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] library: %s\n", error.what());
     }
-    if (path.ends_with(".nsp")) {
-        FileSys::NSP package(file);
-        return package.GetStatus() == Loader::ResultStatus::Success ? package.GetProgramTitleID() : 0;
-    }
-    return 0;
+    if (!supported)
+        std::fprintf(stderr,
+                     "[ProsperoEden] library: %s is solid-compressed (not the block form); not listed\n",
+                     rom_path);
+    if (stamped) cache[rom_path] = {size, modified, supported};
+    return supported ? 1 : 0;
 }
 
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
@@ -244,12 +348,14 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
     if (!file) return 0;
-    std::string path = rom_path;
-    std::transform(path.begin(), path.end(), path.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const bool xci = path.size() >= 4 && path.substr(path.size() - 4) == ".xci";
+    const auto container = OpenContainer(file);
+    if (!container) return 0;
+    // Every .ncz the container holds must be block-compressed before the Library takes the game:
+    // a solid one cannot be read where a game asks for it, and the file would be listed only to
+    // fail to start (Eden's own game list leaves such a container out).
+    if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
     FileSys::VirtualDir packed_update;
-    const auto romfs = OpenControlRomFs(file, xci, &packed_update);
+    const auto romfs = OpenControlRomFs(container, &packed_update);
     if (!romfs) return 0;
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
 
@@ -272,11 +378,10 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
         FileSys::RealVfsFilesystem vfs;
         const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
         if (!file) return 0;
-        std::string path = rom_path;
-        std::transform(path.begin(), path.end(), path.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto container = OpenContainer(file);
+        if (!container || !FullyBlockCompressed(container)) return 0;
         FileSys::VirtualDir packed_update;
-        const auto romfs = OpenControlRomFs(file, path.ends_with(".xci"), &packed_update);
+        const auto romfs = OpenControlRomFs(container, &packed_update);
         if (!romfs) return 0;
         return GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
     } catch (const std::exception& error) {
@@ -305,17 +410,9 @@ int eden_rom_content(const char* rom_path, const char* keys_dir) {
         FileSys::RealVfsFilesystem vfs;
         const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
         if (!file) return EDEN_CONTENT_UNKNOWN;
-        std::string path = rom_path;
-        std::transform(path.begin(), path.end(), path.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        std::shared_ptr<FileSys::NSP> package;
-        if (path.ends_with(".nsp")) {
-            package = std::make_shared<FileSys::NSP>(file);
-        } else if (path.ends_with(".xci")) {
-            FileSys::XCI image(file);
-            if (image.GetStatus() == Loader::ResultStatus::Success) package = image.GetSecurePartitionNSP();
-        }
-        if (!package || package->GetStatus() != Loader::ResultStatus::Success) return EDEN_CONTENT_UNKNOWN;
+        const auto container = OpenContainer(file);
+        if (!container || !FullyBlockCompressed(container)) return EDEN_CONTENT_UNKNOWN;
+        const std::shared_ptr<FileSys::NSP>& package = container.package;
         int content = EDEN_CONTENT_UNKNOWN;
         for (const auto& [title_id, contents] : package->GetNCAs())
             for (const auto& [key, nca] : contents) {
@@ -380,30 +477,102 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
 }
 
 namespace {
-// Whether an NSP or XCI holds content of the game: its update (base | 0x800) or one of its DLC
-// (base + 0x1000 + n) have the game's base title ID.
-bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
-    std::string name = file->GetName();
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::shared_ptr<FileSys::NSP> package;
-    if (name.ends_with(".nsp")) {
-        package = std::make_shared<FileSys::NSP>(file);
-    } else if (name.ends_with(".xci")) {
-        FileSys::XCI image(file);
-        if (image.GetStatus() == Loader::ResultStatus::Success) package = image.GetSecurePartitionNSP();
+// A content file's name without its extension: "<nca id>.nca", or "<nca id>.ncz" when the NCA is
+// block-compressed, and both are the same NCA to Eden.
+std::string ContentStem(const std::string& name) {
+    for (const char* extension : {".nca", ".ncz"})
+        if (name.ends_with(extension)) return name.substr(0, name.size() - 4);
+    return {};
+}
+
+// Whether every content file of the package is named by the package's own content metadata. Eden
+// reads a package one .cnmt.nca at a time and leaves out each one it cannot open (a title key the
+// installed keys do not cover, for one); the content that cnmt lists then never reaches GetNCAs().
+// A package that also holds another game's files can therefore look like this game's alone.
+//
+// The metadata is read here rather than taken from GetNCAs(): that keeps one NCA per title, record
+// type and content type, so an update holding two Program NCAs of the same title loses one of them
+// there even though the cnmt names both. Matching the files against the cnmt records instead keeps
+// such a package readable and deletable.
+bool EveryContentFileAccounted(const FileSys::NSP& package) {
+    const auto files = package.GetFiles();
+    std::set<std::string> read;
+    for (const auto& file : files) {
+        if (!file) continue;
+        const std::string name = file->GetName();
+        if (!name.ends_with(".cnmt.nca")) continue;
+        if (auto stem = ContentStem(name); !stem.empty()) read.insert(std::move(stem));
+        const FileSys::NCA meta(file);
+        if (meta.GetStatus() != Loader::ResultStatus::Success || meta.GetSubdirectories().empty())
+            return false;
+        const auto section = meta.GetSubdirectories()[0];
+        bool found = false;
+        for (const auto& inner : section->GetFiles()) {
+            if (inner->GetExtension() != "cnmt") continue;
+            const FileSys::CNMT cnmt(inner);
+            if (cnmt.GetTitleID() == 0) return false;
+            found = true;
+            for (const auto& record : cnmt.GetContentRecords())
+                read.insert(Common::HexToString(record.nca_id, false));
+            break;
+        }
+        if (!found) return false;
     }
-    if (!package || package->GetStatus() != Loader::ResultStatus::Success) return false;
-    for (const auto& [title_id, contents] : package->GetNCAs())
-        if (FileSys::GetBaseTitleID(title_id) == base) return true;
+    for (const auto& file : files) {
+        if (!file) continue;
+        const auto stem = ContentStem(file->GetName());
+        if (!stem.empty() && !read.contains(stem)) return false;
+    }
+    return true;
+}
+
+// Whether a package holds a game other than the one with base title ID `base`. AppLoader names one
+// Program Title ID for the Library, but a package can hold several games' NCAs; GetProgramTitleIDs
+// and the cnmt title IDs name all of them. A title ID of zero (nothing could be read) is ignored.
+bool HoldsAnotherGame(const FileSys::NSP& package, uint64_t base) {
+    for (const auto& [title_id, contents] : package.GetNCAs()) {
+        (void)contents;
+        if (const uint64_t found = FileSys::GetBaseTitleID(title_id); found != 0 && found != base)
+            return true;
+    }
+    for (const uint64_t title_id : package.GetProgramTitleIDs())
+        if (const uint64_t found = FileSys::GetBaseTitleID(title_id); found != 0 && found != base)
+            return true;
     return false;
+}
+
+// Whether an NSP or XCI holds only add-on content of the game: an update (base | 0x800) or DLC
+// (base + 0x1000 + n), with no content of another title and no Application content, and with every
+// file of the package named by its metadata (EveryContentFileAccounted). The caller deletes this
+// list, so a mixed package is left alone: deleting it would take the other game's files, or a
+// second base copy, with it.
+bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
+    const auto container = OpenContainer(file);
+    if (!container || !FullyBlockCompressed(container)) return false;
+    bool has_addon = false;
+    for (const auto& [title_id, contents] : container.package->GetNCAs()) {
+        if (FileSys::GetBaseTitleID(title_id) != base) return false;
+        for (const auto& [record, nca] : contents) {
+            (void)nca;
+            if (record.first == FileSys::TitleType::Application) return false;
+            if (record.first == FileSys::TitleType::Update ||
+                record.first == FileSys::TitleType::AOC) has_addon = true;
+        }
+    }
+    if (has_addon && !EveryContentFileAccounted(*container.package)) {
+        std::fprintf(stderr,
+                     "[ProsperoEden] updates: %s holds files its metadata does not account for; keeping it\n",
+                     file->GetName().c_str());
+        return false;
+    }
+    return has_addon;
 }
 
 int FindAddOnFiles(const FileSys::VirtualDir& directory, uint64_t base, eden_found_file found, void* user, int depth) {
     if (!directory || depth > 8) return 0;
     int count = 0;
     for (const auto& file : directory->GetFiles())
-        if (HoldsContentOf(file, base)) {
+        if (HasGameExtension(file->GetName()) && HoldsContentOf(file, base)) {
             found(user, file->GetFullPath().c_str());
             ++count;
         }
@@ -424,6 +593,32 @@ int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char
         return count;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
+        return 0;
+    }
+}
+
+int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir) {
+    if (!rom_path || !title_id || !keys_dir) return 0;
+    try {
+        Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
+        FileSys::RealVfsFilesystem vfs;
+        const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
+        if (!file) return 0;
+        const auto container = OpenContainer(file);
+        if (!container) return 0;
+        if (HoldsAnotherGame(*container.package, FileSys::GetBaseTitleID(title_id))) {
+            std::fprintf(stderr, "[ProsperoEden] library: %s holds another game; keeping it\n", rom_path);
+            return 0;
+        }
+        if (!EveryContentFileAccounted(*container.package)) {
+            std::fprintf(stderr,
+                         "[ProsperoEden] library: %s holds files its metadata does not account for; keeping it\n",
+                         rom_path);
+            return 0;
+        }
+        return 1;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] library: %s\n", error.what());
         return 0;
     }
 }

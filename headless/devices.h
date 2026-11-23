@@ -77,6 +77,10 @@ public:
     bool Poll();
     bool TakeReturnToMenu() { return return_to_menu.exchange(false); }
     bool TakeHudToggle() { return hud_toggle.exchange(false); }
+    // The speed mode a shortcut asks for (Touchpad with a D-pad direction while a game runs):
+    // turbo, slow, or the standard mode the session started in.
+    enum class SpeedShortcut : unsigned { none, standard, slow, turbo };
+    SpeedShortcut TakeSpeedShortcut() { return static_cast<SpeedShortcut>(speed_shortcut.exchange(0)); }
     // Players with a controller (bit per player), and those whose controller came or went.
     unsigned ConnectedPlayers() const { return connected_players.load(); }
     unsigned TakeConnectionChanges() { return connection_changes.exchange(0); }
@@ -127,6 +131,7 @@ private:
     bool owns_user_service = false;
     std::atomic<bool> return_to_menu = false;
     std::atomic<bool> hud_toggle = false;
+    std::atomic<unsigned> speed_shortcut = 0; // Pad::SpeedShortcut, once per chord
     std::atomic<unsigned> connected_players = 0;
     std::atomic<unsigned> connection_changes = 0;
     unsigned polls_since_scan = 0;

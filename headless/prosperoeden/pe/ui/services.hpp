@@ -67,7 +67,7 @@ struct UpdateStatus
 struct Game
 {
     std::string name;
-    std::string format; // "NSP" or "XCI"
+    std::string format; // "NSP", "XCI", "NSZ" or "XCZ"
     std::string size;   // "1.2 GB"
     std::string file;   // its name in the games folder
     std::string cover;  // image path; empty without cover art
@@ -322,6 +322,12 @@ inline constexpr const char *kHudSizeNames[] = {"Regular", "Medium", "Large"};
 // Settings > Performance > Speed limit, as percentages of the console a game was made for; 0 is no
 // limit. The same steps as settings_store.h's kSpeedLimitKeys (eden_services.cpp checks).
 inline constexpr int kSpeedLimitPercents[] = {100, 150, 200, 300, 0};
+// Settings > Performance > Slow and Turbo speed: what those modes run at, as percentages. The same
+// steps as settings_store.h's kSlowSpeedKeys and kTurboSpeedKeys (eden_services.cpp checks).
+inline constexpr int kSlowSpeedPercents[] = {25, 33, 50, 75, 90};
+inline constexpr int kTurboSpeedPercents[] = {125, 150, 200, 300, 400};
+inline constexpr int kSlowSpeedDefault = 2;   // 50%
+inline constexpr int kTurboSpeedDefault = 2;  // 200%
 
 struct Preferences
 {
@@ -367,6 +373,9 @@ struct Preferences
     int memory_layout = 0;
     // How fast a game may run: an index into kSpeedLimitPercents (0 is 100%, the console's own pace).
     int speed_limit = 0;
+    // What the Slow and Turbo modes run at: indexes into kSlowSpeedPercents and kTurboSpeedPercents.
+    int slow_speed = kSlowSpeedDefault;
+    int turbo_speed = kTurboSpeedDefault;
     ButtonMapping mapping = kDefaultMapping; // Settings > Controls > Button mapping
     // Settings > Video: the overlay's chip (the same values Eden::Preferences keeps).
     int hud_size = 0;   // 0 regular, 1 medium, 2 large
@@ -414,6 +423,11 @@ struct GameSettings
     std::array<int, 8> performance{-1, -1, -1, -1, -1, -1, -1, -1};
     int64_t rng_seed = -1;
     int speed_limit = -1; // index into kSpeedLimitPercents
+    int slow_speed = -1;  // index into kSlowSpeedPercents
+    int turbo_speed = -1; // index into kTurboSpeedPercents
+    // The clock the game sees, moved from the console's own: off, or an offset in minutes.
+    bool rtc_enabled = false;
+    int rtc_offset_minutes = 0;
 };
 
 // One cheat of a mod that lists several: each is chosen on its own.

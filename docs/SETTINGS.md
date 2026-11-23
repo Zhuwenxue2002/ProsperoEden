@@ -1,6 +1,6 @@
 # Settings
 
-The settings that take more than a line to explain: the Performance switches and speed limit, frame generation, profiles, settings per game, button mapping, language, accessibility and update notices.
+The settings that take more than a line to explain: the Performance switches and speed modes, frame generation, profiles, settings per game, button mapping, language, accessibility and update notices.
 
 ## Performance settings
 
@@ -54,6 +54,25 @@ Above 100%, the emulated console's display refreshes that much more often, so a 
 ```
 
 The launch line says what a session got (`Performance: ... speed limit 200%` in `stderr.log`).
+
+### Slow and Turbo speed
+
+**Settings > Performance > Slow speed** and **Turbo speed** are what the two speed modes run at (Eden's *Slow Speed* and *Turbo Speed*). Slow moves over **25%**, **33%**, **50%** (the default), **75%** and **90%**; Turbo over **125%**, **150%**, **200%** (the default), **300%** and **400%**. A game can have its own values in **Library > Game settings > Performance**; they apply when it starts.
+
+While a game runs, **Touchpad + D-pad up** switches to Turbo, **Touchpad + D-pad down** to Slow, and **Touchpad + D-pad left** back to the speed limit the session started at. Eden reads the mode on every tick, so a switch takes effect on the next frame, and the performance overlay's speed field shows a value other than 100% while a mode is on. The shortcuts never reach the game.
+
+```json
+{
+  "performance": { "slow_speed": "50", "turbo_speed": "200" },
+  "games": { "0100000000010000": { "performance": { "slow_speed": "75", "turbo_speed": "300" } } }
+}
+```
+
+### Custom RTC
+
+**Library > Game settings > System > Custom RTC** moves the clock one game sees, for a game whose events wait for a date or an hour: a festival, a daily reset, a timed shop. Turn it on, then choose a **Time offset** of 30, 7 or 1 day, 12, 6 or 1 hour either way. The console's own clock and every other game are untouched; the offset is applied when the game starts, so leave the game and start it again after a change.
+
+In the settings file it is `"custom_rtc": true` and `"rtc_offset_minutes"` in the game's entry: `1440` is a day ahead, `-1440` a day back. `"custom_rtc": false` (or no entry) leaves the clock alone; the offset is kept while the switch is off, so turning it on later uses the value the menu shows.
 
 ### Console memory
 
@@ -162,7 +181,8 @@ The menu opens with the profile that the PS5 user in front chose last. If you us
 | Kind | What a game can have of its own |
 |---|---|
 | Video | Renderer, resolution, upscaling filter, ASTC textures, refresh rate, FPS overlay, frame generation with its target and multiplier |
-| Performance | Each of the switches, and the speed limit. The game's console memory is one value for every game in **Settings > Performance > Memory**; a game's own is in the settings file ([Console memory](#console-memory)) |
+| Performance | Each of the switches, the speed limit, and the Slow and Turbo speeds. The game's console memory is one value for every game in **Settings > Performance > Memory**; a game's own is in the settings file ([Console memory](#console-memory)) |
+| System | The custom RTC: whether the game's clock is moved from the console's own, and by which of the fixed offsets (see [Custom RTC](#custom-rtc)) |
 | Audio | Game volume, mute |
 | Controls | Vibration, and a button mapping of its own |
 | System | RNG seed: with a seed the game is loaded at the same place in memory at every start, which some mods need. Left and right switch between **Random** and the seed; Cross opens the keyboard to type another one. The game's own random numbers still change from start to start |

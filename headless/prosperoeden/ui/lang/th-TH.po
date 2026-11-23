@@ -2343,10 +2343,10 @@ msgstr "{0} · โปรไฟล์ {1}"
 msgid "{0}%"
 msgstr "{0}%"
 
-#. {0} is a folder; NSP and XCI are file types.
+#. {0} is a folder; NSP, XCI, NSZ and XCZ are file types.
 #: pe/ui/browse.cpp
-msgid "{0}/ (NSP or XCI)"
-msgstr "{0}/ (NSP หรือ XCI)"
+msgid "{0}/ (NSP, XCI, NSZ or XCZ)"
+msgstr "{0}/ (NSP · XCI · NSZ · XCZ)"
 
 #. {0} is the mods folder; inside it each game has a folder named after its ID (16 letters and digits).
 #: pe/ui/browse.cpp

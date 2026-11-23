@@ -579,7 +579,8 @@ int main(int argc, char** argv) {
             for (const auto& entry : Eden::ReadNativeDirectory(folder, rom_error)) {
                 const auto filename = entry.path().filename().string();
                 const auto extension = entry.path().extension();
-                if (extension != ".nsp" && extension != ".xci") continue;
+                if (extension != ".nsp" && extension != ".xci" && extension != ".nsz" && extension != ".xcz")
+                    continue;
                 const auto path = folder + "/" + filename;
                 if (filename.find(development_id) != std::string::npos ||
                     eden_game_title_id(path.c_str()) == development_title) {
@@ -1076,6 +1077,10 @@ int main(int argc, char** argv) {
 #endif
         // The guest's memory as a service, before the session takes it (dev-settings cram=off ...).
         Common::SetGuestMemoryService(dev_cram_on, dev_cram_scan, dev_cram_dedup);
+        // The speed limit the session starts at, for the Slow and Turbo shortcuts: returning to the
+        // standard mode restores exactly these (Touchpad + D-pad, pad.cpp).
+        int session_speed_percent = 100;
+        bool session_speed_limited = true;
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
         {
             // Settings > Video: internal resolution and the filter scaling it to the output.
@@ -1288,6 +1293,15 @@ int main(int argc, char** argv) {
             const int speed_percent = Eden::kSpeedLimitPercent[speed.speed_limit];
             Settings::values.use_speed_limit.SetValue(speed_percent > 0);
             Settings::values.speed_limit.SetValue(static_cast<u16>(speed_percent > 0 ? speed_percent : 100));
+            session_speed_percent = speed_percent;
+            session_speed_limited = speed_percent > 0;
+            // Settings > Performance > Slow and Turbo speed: what those modes run at, and every
+            // session starts in the standard mode (a shortcut switches them while a game runs).
+            Settings::values.slow_speed_limit.SetValue(
+                static_cast<u16>(Eden::kSlowSpeedPercent[speed.slow_speed]));
+            Settings::values.turbo_speed_limit.SetValue(
+                static_cast<u16>(Eden::kTurboSpeedPercent[speed.turbo_speed]));
+            Settings::values.current_speed_mode.SetValue(Settings::SpeedMode::Standard);
             // The block list is off unless the settings turn it on (block-list.txt in the app
             // folder still does, further down).
             if (!dev_block_list) Eden::JitList::enabled = speed.block_list;
@@ -1482,11 +1496,23 @@ int main(int argc, char** argv) {
             Settings::values.rng_seed_enabled.SetValue(false);
             Eden::code_seed = -1;
             if (game && guest) {
-                const auto rng_seed = Eden::LoadGameSettings(eden_game_title_id(guest)).rng_seed;
-                if (rng_seed >= 0) {
-                    Eden::code_seed = rng_seed;
-                    Eden::Report("launch", ("RNG seed: " + std::to_string(rng_seed)).c_str());
+                const auto game_settings = Eden::LoadGameSettings(eden_game_title_id(guest));
+                if (game_settings.rng_seed >= 0) {
+                    Eden::code_seed = game_settings.rng_seed;
+                    Eden::Report("launch", ("RNG seed: " + std::to_string(game_settings.rng_seed)).c_str());
                 }
+                // Library > Game settings > System > Custom RTC: Eden adds this offset to the
+                // console's clock when the core starts (core.cpp). Set for every session, so a
+                // game without one sees the console's own time. Eden's time service reads these
+                // while it starts (standard_steady_clock_resource.cpp's GetTimeInSeconds); do
+                // not re-apply them with System::ApplySettings after Load, which runs before
+                // system.Run() resumes CoreTiming and can block on the paused timer.
+                Settings::values.custom_rtc_enabled.SetValue(game_settings.rtc_enabled);
+                Settings::values.custom_rtc_offset.SetValue(
+                    static_cast<std::int64_t>(game_settings.rtc_offset_minutes) * 60);
+                if (game_settings.rtc_enabled)
+                    Eden::Report("launch", ("Custom RTC: " + std::to_string(game_settings.rtc_offset_minutes) +
+                                            " minutes from the console's clock").c_str());
             }
 #endif
             Core::System system;
@@ -1776,6 +1802,9 @@ int main(int argc, char** argv) {
                     completion->return_to_menu = true;
                 }
 #endif
+                // A speed chord pressed while the game loaded is not carried into play: the
+                // loader's own controller reader may have seen one (pad.cpp).
+                if (pad) (void)pad->TakeSpeedShortcut();
                 const auto session_start = std::chrono::steady_clock::now();
                 [[maybe_unused]] double session_seconds = 0;  // guest-fault relaunch (PS5 only)
                 std::jthread input_worker;
@@ -1886,6 +1915,35 @@ int main(int argc, char** argv) {
 #else
                         (void)pad->TakeHudToggle();
 #endif
+                        // Touchpad + D-pad up/down/left: Turbo, Slow, or back to the speed the
+                        // session started at. Eden's timing reads the mode at every tick, so the
+                        // next frame runs at the new limit (core_timing.cpp's SpeedLimit); the
+                        // overlay's speed field shows it once it is not 100%.
+                        switch (pad->TakeSpeedShortcut()) {
+                        case Eden::Pad::SpeedShortcut::turbo:
+                            Settings::SetSpeedMode(Settings::SpeedMode::Turbo);
+                            Eden::Report("launch", ("Speed mode: turbo " +
+                                                    std::to_string(Settings::values.turbo_speed_limit.GetValue()) +
+                                                    "%").c_str());
+                            break;
+                        case Eden::Pad::SpeedShortcut::slow:
+                            Settings::SetSpeedMode(Settings::SpeedMode::Slow);
+                            Eden::Report("launch", ("Speed mode: slow " +
+                                                    std::to_string(Settings::values.slow_speed_limit.GetValue()) +
+                                                    "%").c_str());
+                            break;
+                        case Eden::Pad::SpeedShortcut::standard:
+                            Settings::values.speed_limit.SetValue(
+                                static_cast<u16>(session_speed_limited ? session_speed_percent : 100));
+                            Settings::values.use_speed_limit.SetValue(session_speed_limited);
+                            Settings::values.current_speed_mode.SetValue(Settings::SpeedMode::Standard);
+                            Eden::Report("launch", session_speed_limited ?
+                                ("Speed mode: standard " + std::to_string(session_speed_percent) + "%").c_str() :
+                                "Speed mode: standard, unlimited");
+                            break;
+                        case Eden::Pad::SpeedShortcut::none:
+                            break;
+                        }
                         bool room_lost = false;
 #ifdef PS5_NATIVE
                         room_lost = rooms.GameConnectionLost();

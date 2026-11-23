@@ -224,6 +224,8 @@ std::string EnsureCover(const std::string& filename, std::string* title = nullpt
     char extracted[513]{};
     const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), cover.c_str(),
                                                     extracted, sizeof(extracted));
+    // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
+    if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
     if (metadata & EDEN_METADATA_TITLE) {
         SaveTitle(filename, extracted);
         if (title) *title = extracted;
@@ -282,26 +284,33 @@ bool AddOnInGameFolder(const std::string& path) {
     return addon;
 }
 
-// The games in roms/, by their paths in it: its NSP and XCI files, and those in its game folders
-// (one level down, issue 168) that hold a game and not its update or DLC. Called with the
-// metadata reader held.
+// The games in roms/, by their paths in it: its NSP, XCI, NSZ and XCZ files, and those in its game
+// folders (one level down, issue 168) that hold a game and not its update or DLC. A container the
+// Library cannot read (a solid-compressed NSZ/XCZ) is left out here too, so the installed count
+// says the same number the Library lists. Called with the metadata reader held.
 std::vector<std::string> GameFiles() {
     const auto rom = [](const std::string& name) {
         std::string lower = name;
         for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return lower.ends_with(".nsp") || lower.ends_with(".xci");
+        return lower.ends_with(".nsp") || lower.ends_with(".xci") || lower.ends_with(".nsz") ||
+               lower.ends_with(".xcz");
     };
     const std::string roms = Eden::AssetsPath("roms");
+    const std::string keys = Eden::AssetsPath("keys");
+    const auto supported = [&](const std::string& file) {
+        return eden_container_supported(Eden::AssetsPath("roms/" + file).c_str(), keys.c_str()) != 0;
+    };
     std::vector<std::string> files;
     bool ok = false;
     for (const std::string& name : ListEntries(roms, false, ok))
-        if (rom(name) && Eden::ValidRomPath(name)) files.push_back(name);
+        if (rom(name) && Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
     for (const std::string& folder : ListEntries(roms, true, ok)) {
         if (folder.empty() || folder[0] == '.') continue;
         bool listed = false;
         for (const std::string& name : ListEntries(JoinPath(roms, folder), false, listed)) {
             const std::string file = folder + "/" + name;
-            if (rom(name) && Eden::ValidRomPath(file) && !AddOnInGameFolder(JoinPath(roms, file)))
+            if (rom(name) && Eden::ValidRomPath(file) && supported(file) &&
+                !AddOnInGameFolder(JoinPath(roms, file)))
                 files.push_back(file);
         }
     }
@@ -752,7 +761,8 @@ std::vector<pe::ui::Game> EdenServices::games() {
         game.format = format;
         game.size = SizeLabel(static_cast<double>(info.st_size));
         game.file = file;
-        // A game whose data cannot be read is still listed, by its file name.
+        // A game whose data cannot be read is still listed, by its file name; a solid-compressed
+        // .nsz/.xcz, which could not start at all, is not.
         try {
             char title[513]{};
             // The cover is replaced in one step: the menu may be loading the old one right now.
@@ -760,6 +770,12 @@ std::vector<pe::ui::Game> EdenServices::games() {
             const std::string staged = cover + ".new";
             const int metadata = eden_extract_game_metadata(path.c_str(), Eden::AssetsPath("keys").c_str(),
                                                             staged.c_str(), title, sizeof(title));
+            // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
+            // than list a game that cannot start (Eden's own game list does the same).
+            if (metadata == EDEN_METADATA_UNSUPPORTED) {
+                Eden::Report("library", (file + " is solid-compressed (not the block form); not listed").c_str());
+                continue;
+            }
             if (metadata & EDEN_METADATA_TITLE) {
                 game.name = title;
                 SaveTitle(file, game.name);
@@ -952,6 +968,20 @@ static_assert(std::size(pe::ui::kSpeedLimitPercents) == std::size(Eden::kSpeedLi
                   pe::ui::kSpeedLimitPercents[3] == Eden::kSpeedLimitPercent[3] &&
                   pe::ui::kSpeedLimitPercents[4] == Eden::kSpeedLimitPercent[4],
               "the launcher's speed limits differ");
+static_assert(std::size(pe::ui::kSlowSpeedPercents) == std::size(Eden::kSlowSpeedPercent) &&
+                  pe::ui::kSlowSpeedPercents[0] == Eden::kSlowSpeedPercent[0] &&
+                  pe::ui::kSlowSpeedPercents[1] == Eden::kSlowSpeedPercent[1] &&
+                  pe::ui::kSlowSpeedPercents[2] == Eden::kSlowSpeedPercent[2] &&
+                  pe::ui::kSlowSpeedPercents[3] == Eden::kSlowSpeedPercent[3] &&
+                  pe::ui::kSlowSpeedPercents[4] == Eden::kSlowSpeedPercent[4],
+              "the launcher's slow speeds differ");
+static_assert(std::size(pe::ui::kTurboSpeedPercents) == std::size(Eden::kTurboSpeedPercent) &&
+                  pe::ui::kTurboSpeedPercents[0] == Eden::kTurboSpeedPercent[0] &&
+                  pe::ui::kTurboSpeedPercents[1] == Eden::kTurboSpeedPercent[1] &&
+                  pe::ui::kTurboSpeedPercents[2] == Eden::kTurboSpeedPercent[2] &&
+                  pe::ui::kTurboSpeedPercents[3] == Eden::kTurboSpeedPercent[3] &&
+                  pe::ui::kTurboSpeedPercents[4] == Eden::kTurboSpeedPercent[4],
+              "the launcher's turbo speeds differ");
 
 pe::ui::GameSettings EdenServices::game_settings(std::uint64_t title_id) {
     const Eden::GameSettings saved = Eden::LoadGameSettings(title_id);
@@ -980,6 +1010,10 @@ pe::ui::GameSettings EdenServices::game_settings(std::uint64_t title_id) {
     result.performance = saved.performance;
     result.rng_seed = saved.rng_seed;
     result.speed_limit = saved.speed_limit;
+    result.slow_speed = saved.slow_speed;
+    result.turbo_speed = saved.turbo_speed;
+    result.rtc_enabled = saved.rtc_enabled;
+    result.rtc_offset_minutes = saved.rtc_offset_minutes;
     return result;
 }
 
@@ -1011,6 +1045,10 @@ bool EdenServices::set_game_settings(std::uint64_t title_id, const pe::ui::GameS
     value.performance = settings.performance;
     value.rng_seed = settings.rng_seed;
     value.speed_limit = settings.speed_limit;
+    value.slow_speed = settings.slow_speed;
+    value.turbo_speed = settings.turbo_speed;
+    value.rtc_enabled = settings.rtc_enabled;
+    value.rtc_offset_minutes = settings.rtc_offset_minutes;
     const bool saved = Eden::SaveGameSettings(title_id, value);
     if (!saved) Eden::Report("settings", "Could not write game settings");
     return saved;
@@ -1063,6 +1101,8 @@ pe::ui::Preferences EdenServices::preferences() {
     result.compact_memory = speed.compact_memory;
     result.memory_layout = speed.memory_layout;
     result.speed_limit = speed.speed_limit;
+    result.slow_speed = speed.slow_speed;
+    result.turbo_speed = speed.turbo_speed;
     result.mapping = saved.mapping;
     result.menu_bind = saved.menu_bind;
     return result;
@@ -1118,6 +1158,10 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
                                      static_cast<int>(std::size(Eden::kMemoryLayoutKeys)) - 1);
     speed.speed_limit = std::clamp(preferences.speed_limit, 0,
                                    static_cast<int>(std::size(Eden::kSpeedLimitKeys)) - 1);
+    speed.slow_speed = std::clamp(preferences.slow_speed, 0,
+                                  static_cast<int>(std::size(Eden::kSlowSpeedKeys)) - 1);
+    speed.turbo_speed = std::clamp(preferences.turbo_speed, 0,
+                                   static_cast<int>(std::size(Eden::kTurboSpeedKeys)) - 1);
     const bool saved = Eden::SavePreferences(value) && Eden::SavePerformance(0, speed);
     if (!saved) Eden::Report("settings", "Could not write preferences");
     if (saved) Eden::Multiplayer::SetDetailedLogging(value.detailed_logging);
@@ -1247,7 +1291,7 @@ pe::ui::FolderInfo EdenServices::folder_info(const std::string& directory) {
     pe::ui::FolderInfo info;
     info.keys = Eden::FileExists(JoinPath(directory, "keys/prod.keys"));
     info.firmware = CountFiles(JoinPath(directory, "firmware"), {".nca"});
-    info.games = CountFiles(JoinPath(directory, "roms"), {".nsp", ".xci"});
+    info.games = CountFiles(JoinPath(directory, "roms"), {".nsp", ".xci", ".nsz", ".xcz"});
     return info;
 }
 
@@ -1537,17 +1581,41 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
         return false;
     const std::lock_guard lock(bridge_);
     const std::string rom = Eden::AssetsPath("roms/" + game.file);
+    const std::string keys = Eden::AssetsPath("keys");
+    const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
+    // A file whose title ID cannot be read cannot be checked for other games: it can be listed by
+    // its file name and still be matched to a source, whose old same-named files are deleted below.
+    if (!title_id) {
+        Eden::Report("library", (game.file + " has no readable title ID; kept").c_str());
+        *message = fill(tr("Could not delete {0}."), {rom});
+        return false;
+    }
+    // The Library lists a container by one Program Title ID, but it can hold more than one game:
+    // deleting the file would take the other game with it. Nothing of the game is deleted then.
+    if (eden_game_file_deletable(rom.c_str(), title_id, keys.c_str()) == 0) {
+        Eden::Report("library", (game.file + " holds another game or could not be checked; kept").c_str());
+        *message = fill(tr("Could not delete {0}."), {rom});
+        return false;
+    }
     // The game, what came with it from its sources, and every update and DLC of it in updates/
     // (also one put there by hand), found by the title IDs the files hold.
     std::vector<std::string> files{rom};
     for (const Eden::Remote::Title& title : Titles())
         if (title.key == game.key)
             for (const Eden::Remote::Game& entry : title.games)
-                for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) files.push_back(std::move(path));
-    const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
+                for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) {
+                    // A source names a file; the one with that name on the console may have been
+                    // put there by hand and hold another game. Check it like the game's own file.
+                    if (eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
+                        Eden::Report("library",
+                                     (path + " holds another game or could not be checked; kept").c_str());
+                        continue;
+                    }
+                    files.push_back(std::move(path));
+                }
     const std::string folder = GameFolderOf(game.file);
     (void)eden_game_addon_files(title_id, Eden::AssetsPath("updates").c_str(),
-                                folder.empty() ? nullptr : folder.c_str(), Eden::AssetsPath("keys").c_str(),
+                                folder.empty() ? nullptr : folder.c_str(), keys.c_str(),
                                 [](void* user, const char* path) {
                                     static_cast<std::vector<std::string>*>(user)->emplace_back(path);
                                 },

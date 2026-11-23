@@ -2343,10 +2343,10 @@ msgstr "{0} · 玩家檔案 {1}"
 msgid "{0}%"
 msgstr "{0}%"
 
-#. {0} is a folder; NSP and XCI are file types.
+#. {0} is a folder; NSP, XCI, NSZ and XCZ are file types.
 #: pe/ui/browse.cpp
-msgid "{0}/ (NSP or XCI)"
-msgstr "{0}/（NSP 或 XCI）"
+msgid "{0}/ (NSP, XCI, NSZ or XCZ)"
+msgstr "{0}/（NSP · XCI · NSZ · XCZ）"
 
 #. {0} is the mods folder; inside it each game has a folder named after its ID (16 letters and digits).
 #: pe/ui/browse.cpp
@@ -2356,3 +2356,31 @@ msgstr "{0}/（每個遊戲 ID 一個資料夾）"
 #: pe/ui/settings.cpp
 msgid "Crash reports (FTP): {0}\nAttach crash-*.txt and its matching logs to your issue."
 msgstr "當機報告 (FTP)：{0}\n請在問題回報中附上 crash-*.txt 和對應的記錄。"
+
+#: pe/ui/game_options.cpp
+msgid "Custom RTC"
+msgstr "自訂 RTC"
+
+#: pe/ui/settings.cpp
+msgid "Frame gen method"
+msgstr "幀生成方式"
+
+#: pe/ui/settings.cpp
+msgid "Frame generation needs MihawkGen weights (network.fgw)."
+msgstr "幀生成需要 MihawkGen 權重檔案（network.fgw）。"
+
+#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Slow speed"
+msgstr "慢速檔"
+
+#: pe/ui/game_options.cpp
+msgid "Time offset"
+msgstr "時間偏移"
+
+#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Turbo speed"
+msgstr "加速檔"
+
+#: pe/ui/game_options.cpp
+msgid "Saved. Turn Custom RTC on to use it."
+msgstr "已儲存。開啟自訂 RTC 後生效。"

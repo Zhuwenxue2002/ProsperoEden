@@ -1,7 +1,7 @@
 # ProsperoEden launcher - template
 # English text is the key (msgid); msgstr is the translation. Keep {0} {1} as they are,
 # keep UPPERCASE labels uppercase, and keep names (ProsperoEden, Eden, PS5, Vulkan, OpenGL,
-# AMD FSR, DLC, NSP, XCI, prod.keys, Ryujinx) unchanged.
+# AMD FSR, DLC, NSP, XCI, NSZ, XCZ, prod.keys, Ryujinx) unchanged.
 
 #: pe/ui/save_sync.cpp
 msgid "%Y-%m-%d %H:%M"
@@ -235,7 +235,7 @@ msgid "Changed"
 msgstr ""
 
 #. What a mod is made of: cheat codes.
-#: eden_services.cpp, host/fake_services.cpp, pe/ui/library.cpp
+#: eden_services.cpp, pe/ui/library.cpp
 msgid "Cheats"
 msgstr ""
 
@@ -444,6 +444,10 @@ msgstr ""
 msgid "Cross"
 msgstr ""
 
+#: pe/ui/game_options.cpp
+msgid "Custom RTC"
+msgstr ""
+
 #: pe/ui/settings.cpp
 msgid "Default"
 msgstr ""
@@ -473,7 +477,7 @@ msgstr ""
 msgid "Deleted 1 file ({0}). Save data and settings are kept."
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Deleted {1} files ({0}). Save data and settings are kept."
 msgstr ""
 
@@ -600,7 +604,7 @@ msgstr ""
 msgid "English (UK)"
 msgstr ""
 
-#: host/fake_services.cpp, settings_store.h
+#: settings_store.h
 msgid "English (US)"
 msgstr ""
 
@@ -627,7 +631,7 @@ msgid "Export failed. Check that the game files folder can be written."
 msgstr ""
 
 #. {0} is a folder.
-#: eden_services.cpp, host/fake_services.hpp
+#: eden_services.cpp
 msgid "Exported to {0}."
 msgstr ""
 
@@ -651,7 +655,7 @@ msgid "Faster GPU emulation"
 msgstr ""
 
 #. What a mod is made of: files that replace the game's own.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Files"
 msgstr ""
 
@@ -667,7 +671,7 @@ msgstr ""
 msgid "Firmware NCA validation failed (code {0}). Check that firmware and prod.keys are compatible."
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Firmware ready"
 msgstr ""
 
@@ -697,6 +701,10 @@ msgid "FPS overlay"
 msgstr ""
 
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Frame gen method"
+msgstr ""
+
+#: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Frame gen multiplier"
 msgstr ""
 
@@ -710,6 +718,10 @@ msgstr ""
 
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Frame generation needs MihawkGen weights (network.fgw)."
 msgstr ""
 
 #: pe/ui/settings.cpp
@@ -747,7 +759,7 @@ msgid "Game cannot start now."
 msgstr ""
 
 #. {0} is the reason, a sentence in English; {1} is a file.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Game could not start: {0} Details: {1}"
 msgstr ""
 
@@ -851,7 +863,7 @@ msgstr ""
 msgid "Imported."
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.hpp
+#: eden_services.cpp
 msgid "Imported. The save it replaced was backed up."
 msgstr ""
 
@@ -926,7 +938,7 @@ msgstr ""
 msgid "KEYS"
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Keys and firmware: startup checks passed. Game-specific compatibility is checked at launch."
 msgstr ""
 
@@ -1045,7 +1057,7 @@ msgstr ""
 msgid "Menu sounds"
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Missing or empty keys/prod.keys in {0}."
 msgstr ""
 
@@ -1211,7 +1223,7 @@ msgid "Nothing to import"
 msgstr ""
 
 #. A setting that is switched off.
-#: eden_services.cpp, host/fake_services.cpp, pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/settings.cpp
+#: eden_services.cpp, pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/settings.cpp
 msgid "Off"
 msgstr ""
 
@@ -1302,7 +1314,7 @@ msgid "Password"
 msgstr ""
 
 #. What a mod is made of: a change to the game's program (not a game update).
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Patch"
 msgstr ""
 
@@ -1436,7 +1448,7 @@ msgid "ProsperoEden is an unofficial PS5 port brought to you by BlackBearReloade
 msgstr ""
 
 #. Shown on the home screen after the app crashed and started again; {0} is a file.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "ProsperoEden stopped because of an error. A report was saved to {0}."
 msgstr ""
 
@@ -1668,6 +1680,10 @@ msgstr ""
 msgid "Saved. Reopen ProsperoEden to use this folder."
 msgstr ""
 
+#: pe/ui/game_options.cpp
+msgid "Saved. Turn Custom RTC on to use it."
+msgstr ""
+
 #. About the Update notices switch; homebrew.page is a site's name and stays as it is; About is the menu's last section (use its translation).
 #: pe/ui/settings.cpp
 msgid "Says when homebrew.page has a newer version. Off, only About names it."
@@ -1718,11 +1734,11 @@ msgstr ""
 msgid "SETTINGS"
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Setup required"
 msgstr ""
 
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Setup required: {0} Open Settings, Game files to choose the folder that holds your keys, firmware and roms folders (or add the files to {1}), then reopen ProsperoEden."
 msgstr ""
 
@@ -1774,6 +1790,10 @@ msgstr ""
 
 #: pe/ui/settings.cpp
 msgid "Skips some checks when a game changes memory the GPU uses: faster, and textures can be stale."
+msgstr ""
+
+#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Slow speed"
 msgstr ""
 
 #: pe/ui/settings.cpp
@@ -1995,6 +2015,10 @@ msgstr ""
 msgid "This room uses a different protocol version."
 msgstr ""
 
+#: pe/ui/game_options.cpp
+msgid "Time offset"
+msgstr ""
+
 #. ryujinx/, save-import/ and roms/ are folder names (unchanged); {0} is the game's ID.
 #: eden_services.cpp
 msgid "To import, copy a Ryujinx folder to ryujinx/ or a save to save-import/{0}/, next to roms/."
@@ -2029,6 +2053,10 @@ msgstr ""
 
 #: pe/ui/remote.cpp
 msgid "Trying again."
+msgstr ""
+
+#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Turbo speed"
 msgstr ""
 
 #. Button hint: switch the highlighted mod on or off.
@@ -2091,7 +2119,7 @@ msgid "Update ready"
 msgstr ""
 
 #. A game update; {0} is its version, for example 1.2.0.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "Update {0}"
 msgstr ""
 
@@ -2249,7 +2277,7 @@ msgid "{0} changed"
 msgstr ""
 
 #. {0} is how many DLC (add-on content) a game has installed.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "{0} DLC"
 msgstr ""
 
@@ -2273,7 +2301,7 @@ msgid "{0} games"
 msgstr ""
 
 #. Any number of games other than one. See '{0} game'.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "{0} games installed"
 msgstr ""
 
@@ -2303,7 +2331,7 @@ msgid "{0} NCA files"
 msgstr ""
 
 #. {0} is a language name. Shown beside a game that lacks that language.
-#: eden_services.cpp, host/fake_services.cpp
+#: eden_services.cpp
 msgid "{0} not available"
 msgstr ""
 
@@ -2347,9 +2375,9 @@ msgstr ""
 msgid "{0}%"
 msgstr ""
 
-#. {0} is a folder; NSP and XCI are file types.
+#. {0} is a folder; NSP, XCI, NSZ and XCZ are file types.
 #: pe/ui/browse.cpp
-msgid "{0}/ (NSP or XCI)"
+msgid "{0}/ (NSP, XCI, NSZ or XCZ)"
 msgstr ""
 
 #. {0} is the mods folder; inside it each game has a folder named after its ID (16 letters and digits).

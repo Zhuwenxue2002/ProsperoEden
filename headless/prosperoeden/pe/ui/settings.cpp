@@ -125,6 +125,8 @@ enum PerformanceRow : int
     speed_skip_invalidation,
     speed_compact_memory,
     speed_limit_row,     // how fast a game may run: the row a game's own settings have after the switches
+    speed_slow_row,      // what Slow mode runs at
+    speed_turbo_row,     // what Turbo mode runs at
     speed_memory_layout, // the memory a game's console is told it has; last
     kPerformanceRows,
 };
@@ -159,6 +161,8 @@ constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
 // (settings_store.h's kMemoryLayoutKeys). A size and its unit, so nothing here to translate.
 constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};
 constexpr int kSpeedLimits = static_cast<int>(std::size(kSpeedLimitPercents));
+constexpr int kSlowSpeeds = static_cast<int>(std::size(kSlowSpeedPercents));
+constexpr int kTurboSpeeds = static_cast<int>(std::size(kTurboSpeedPercents));
 
 constexpr const char *kFrameGenMethodNames[] = {"Lossless Scaling", "MihawkGen"};
 constexpr const char *kFrameGenTargetNames[] = {"", "60", "90", "120", "144", "240"};
@@ -849,6 +853,18 @@ void Launcher::press_dialog(Key key)
                 (std::clamp(prefs_.speed_limit, 0, kSpeedLimits - 1) + step + kSpeedLimits) % kSpeedLimits;
             break;
         }
+        if (option_ == speed_slow_row)
+        {
+            prefs_.slow_speed =
+                (std::clamp(prefs_.slow_speed, 0, kSlowSpeeds - 1) + step + kSlowSpeeds) % kSlowSpeeds;
+            break;
+        }
+        if (option_ == speed_turbo_row)
+        {
+            prefs_.turbo_speed =
+                (std::clamp(prefs_.turbo_speed, 0, kTurboSpeeds - 1) + step + kTurboSpeeds) % kTurboSpeeds;
+            break;
+        }
         bool *const switches[kPerformanceSwitches] = {
             &prefs_.block_list, &prefs_.async_shaders,     &prefs_.fast_gpu, &prefs_.unsafe_cpu,
             &prefs_.unsafe_dma, &prefs_.reactive_flushing, &prefs_.skip_invalidation,
@@ -942,9 +958,10 @@ void Launcher::press_dialog(Key key)
         say(tr("Saved. Full quality uses four times the graphics memory for these textures and can run out "
                "above 1x."));
     }
-    else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row))
+    else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||
+                                              option_ == speed_slow_row || option_ == speed_turbo_row))
     {
-        // The guest's memory is taken, and the speed set, as a game starts, so this says when the
+        // The guest's memory is taken, and the speeds set, as a game starts, so this says when the
         // change arrives.
         say(tr("Saved. Applies when a game starts."));
     }
@@ -1220,7 +1237,8 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         static constexpr const char *kNames[kPerformanceRows] = {
             TR("Compile ahead"),        TR("Asynchronous shaders"), TR("Faster GPU emulation"),
             TR("Faster CPU emulation"), TR("Faster DMA"),           TR("Reactive flushing"),
-            TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Memory")};
+            TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
+            TR("Turbo speed"), TR("Memory")};
         for (int row = first; row <= last; ++row)
         {
             list.push_opacity(rows_view.row_alpha(row, kVideoRowHeight));
@@ -1228,6 +1246,18 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             {
                 // Not a switch either: how fast the game may run, 100% being the console's own pace.
                 label(row, tr(kNames[row]), choice(row, speed_limit_name(prefs_.speed_limit)));
+                list.pop_opacity();
+                continue;
+            }
+            if (row == speed_slow_row || row == speed_turbo_row)
+            {
+                // What the Slow or Turbo mode runs at (Touchpad + D-pad while a game runs).
+                const int index = row == speed_slow_row ? prefs_.slow_speed : prefs_.turbo_speed;
+                const int count = row == speed_slow_row ? kSlowSpeeds : kTurboSpeeds;
+                const int percent_value = row == speed_slow_row ?
+                    kSlowSpeedPercents[std::clamp(index, 0, count - 1)] :
+                    kTurboSpeedPercents[std::clamp(index, 0, count - 1)];
+                label(row, tr(kNames[row]), choice(row, percent(percent_value)));
                 list.pop_opacity();
                 continue;
             }
