@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,35 +26,6 @@ namespace pe
 class Catalog
 {
   public:
-    // Replaces the entries with those of a .po file; returns how many it holds.
-    std::size_t load(std::string_view po);
-    void clear()
-    {
-        entries_.clear();
-        ++generation_;
-    }
-    // The translation, or the English text itself.
-    std::string_view find(std::string_view english) const;
-    std::size_t size() const
-    {
-        return entries_.size();
-    }
-    // A number that changes whenever the catalog is loaded or cleared: what caches text built
-    // from it (a list of labels, say) compare to know they are out of date.
-    std::size_t generation() const
-    {
-        return generation_;
-    }
-    // Whether check(translation) holds for every entry.
-    template <typename Check> bool every(Check &&check) const
-    {
-        for (const auto &entry : entries_)
-            if (!check(std::string_view{entry.second}))
-                return false;
-        return true;
-    }
-
-  private:
     struct Hash
     {
         using is_transparent = void;
@@ -61,8 +34,52 @@ class Catalog
             return std::hash<std::string_view>{}(text);
         }
     };
-    std::unordered_map<std::string, std::string, Hash, std::equal_to<>> entries_;
+    // One catalog's entries, by their English text. Immutable once built, so a snapshot can keep
+    // it while the menu loads another one (Settings > Appearance > Menu language).
+    using Text = std::unordered_map<std::string, std::string, Hash, std::equal_to<>>;
+
+    // Replaces the entries with those of a .po file; returns how many it holds.
+    std::size_t load(std::string_view po);
+    void clear();
+    // The translation, or the English text itself. A thread holding a CatalogSnapshot reads its
+    // entries; the menu thread reads the one in use.
+    std::string_view find(std::string_view english) const;
+    std::size_t size() const;
+    // A number that changes whenever the catalog is loaded or cleared: what caches text built
+    // from it (a list of labels, say) compare to know they are out of date.
+    std::size_t generation() const;
+    // The entries in use now, kept alive by the caller while it reads them.
+    std::shared_ptr<const Text> snapshot() const;
+    // Whether check(translation) holds for every entry.
+    template <typename Check> bool every(Check &&check) const
+    {
+        const std::shared_ptr<const Text> entries = snapshot();
+        for (const auto &entry : *entries)
+            if (!check(std::string_view{entry.second}))
+                return false;
+        return true;
+    }
+
+  private:
+    mutable std::mutex lock_;
+    std::shared_ptr<const Text> entries_ = std::make_shared<const Text>();
     std::size_t generation_ = 0;
+};
+
+// Holds the catalog a thread translates with, from its construction to its destruction: the menu
+// can load another one meanwhile, and this thread keeps the text it started with. Construct one at
+// the start of work that reads tr() on a thread other than the menu's (a library scan).
+class CatalogSnapshot
+{
+  public:
+    CatalogSnapshot();
+    ~CatalogSnapshot();
+    CatalogSnapshot(const CatalogSnapshot &) = delete;
+    CatalogSnapshot &operator=(const CatalogSnapshot &) = delete;
+
+  private:
+    std::shared_ptr<const Catalog::Text> held_;
+    const Catalog::Text *outer_ = nullptr;
 };
 
 // The catalog every tr() reads. Load it before the first screen is built.
@@ -73,7 +90,8 @@ Catalog &catalog();
 std::vector<std::string> catalog_candidates(std::string_view tag);
 
 // The text in the player's language. The pointer is the catalog's (or english itself): it stays
-// valid until the catalog is loaded again.
+// valid while the calling thread's CatalogSnapshot lives, or until the menu thread loads the
+// catalog again when it holds none.
 const char *tr(const char *english);
 std::string tr(const std::string &english);
 

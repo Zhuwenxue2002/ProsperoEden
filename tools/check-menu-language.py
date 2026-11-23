@@ -42,6 +42,9 @@ def main():
     for statement in ("menu_language_index(saved.menu_language)", "menu_language_tag(preferences.menu_language)"):
         if statement not in services:
             problems.append(f"eden_services.cpp does not map {statement}")
+    # A scan translates on its own thread: it must keep the catalog it started with.
+    if "const pe::CatalogSnapshot text;" not in services:
+        problems.append("eden_services.cpp lets a scan translate from the catalog the menu can reload")
     frontend = (LAUNCHER / "frontend.cpp").read_text(encoding="utf-8")
     for statement in ("RequestedLanguageTag(preferred_language)", "ApplyLanguage(font, RequestedLanguageTag(chosen))"):
         if statement not in frontend:
@@ -50,6 +53,10 @@ def main():
     if "v.menu_language=before.menu_language;" not in runtime:
         problems.append("runtime_launcher.cpp lets a pack's preference patch reset the menu language")
 
+    # The list animates: move() only sets the springs' targets, so the frame update must advance it.
+    launcher = (LAUNCHER / "pe/ui/launcher.cpp").read_text(encoding="utf-8")
+    if "menu_language_rows_.update(dt);" not in launcher:
+        problems.append("launcher.cpp does not animate the menu language list (menu_language_rows_.update)")
     for problem in problems:
         print(f"check-menu-language: {problem}", file=sys.stderr)
     if problems:

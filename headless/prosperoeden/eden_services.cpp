@@ -744,6 +744,10 @@ std::string EdenServices::version() {
 }
 
 std::vector<pe::ui::Game> EdenServices::games() {
+    // This runs on the scan thread. What it translates (a game's language, its update and DLC)
+    // stays in the catalog it started with while the menu can load another one (Settings >
+    // Appearance > Menu language): the snapshot keeps those entries alive for the whole scan.
+    const pe::CatalogSnapshot text;
     // The launcher reads the list beside its menu (pe/ui/library.cpp), so the metadata reader
     // is used by one thread at a time.
     const std::lock_guard lock(bridge_);

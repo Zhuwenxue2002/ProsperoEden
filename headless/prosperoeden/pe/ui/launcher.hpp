@@ -524,6 +524,9 @@ class Launcher
     ListView menu_language_rows_; // the Menu language dialog's rows (more than it shows)
     // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
     std::size_t menu_language_generation_ = 0;
+    // A scan was running when the language changed: scan again once it is done, so the Library's
+    // labels are read in the new language too.
+    bool language_rescan_ = false;
     // The images in the wallpapers folder, as the Wallpaper dialog lists them (settings.cpp).
     std::vector<std::string> wallpaper_files_;
     GameSettings game_settings_;

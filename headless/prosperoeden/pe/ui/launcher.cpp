@@ -321,8 +321,9 @@ void Launcher::update(float dt)
         menu_language_generation_ = pe::catalog().generation();
         read_home();
         name_home_games();
-        finish_scan(false);
-        start_scan();
+        // The games' language labels came from a scan that read the old catalog: scan again once
+        // no scan is in flight (below), so they are read in the language chosen here.
+        language_rescan_ = true;
     }
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
@@ -343,6 +344,11 @@ void Launcher::update(float dt)
     }
     textures_.pump(dt);
     finish_scan(false);
+    if (language_rescan_ && !scan_.valid())
+    {
+        language_rescan_ = false;
+        start_scan();
+    }
     poll_sources(dt);
     poll_save_sync(dt);
     poll_pairing(dt);
@@ -398,6 +404,7 @@ void Launcher::update(float dt)
     controls_rows_.update(dt);
     accent_rows_.update(dt);
     wallpaper_rows_.update(dt);
+    menu_language_rows_.update(dt);
     game_rows_.update(dt);
     mod_rows_.update(dt);
     cheat_rows_.update(dt);

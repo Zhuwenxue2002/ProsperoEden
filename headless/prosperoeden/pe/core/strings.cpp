@@ -10,6 +10,10 @@ namespace pe
 namespace
 {
 
+// The catalog the calling thread translates with, when it holds a CatalogSnapshot: a library
+// scan reads this while the menu can load another catalog.
+thread_local const Catalog::Text *scoped_text = nullptr;
+
 // The text between the quotes of one .po line, with its escapes resolved; false when the line
 // holds no quoted text.
 bool quoted(std::string_view line, std::string *out)
@@ -35,8 +39,9 @@ bool quoted(std::string_view line, std::string *out)
 
 std::size_t Catalog::load(std::string_view po)
 {
-    entries_.clear();
-    ++generation_;
+    // Built on the side: the menu thread keeps reading the catalog in use until the new one is
+    // whole, and a background scan keeps its own through its snapshot.
+    Text parsed;
     // A UTF-8 byte order mark is not text.
     if (po.substr(0, 3) == "\xef\xbb\xbf")
         po.remove_prefix(3);
@@ -51,7 +56,7 @@ std::size_t Catalog::load(std::string_view po)
     const auto finish = [&]
     {
         if (!id.empty() && !text.empty())
-            entries_[id] = text;
+            parsed[id] = text;
         id.clear();
         text.clear();
     };
@@ -87,13 +92,55 @@ std::size_t Catalog::load(std::string_view po)
         }
     }
     finish();
-    return entries_.size();
+    const std::size_t count = parsed.size();
+    const std::lock_guard lock(lock_);
+    entries_ = std::make_shared<const Text>(std::move(parsed));
+    ++generation_;
+    return count;
+}
+
+void Catalog::clear()
+{
+    const std::lock_guard lock(lock_);
+    entries_ = std::make_shared<const Text>();
+    ++generation_;
+}
+
+std::size_t Catalog::size() const
+{
+    return snapshot()->size();
+}
+
+std::size_t Catalog::generation() const
+{
+    const std::lock_guard lock(lock_);
+    return generation_;
+}
+
+std::shared_ptr<const Catalog::Text> Catalog::snapshot() const
+{
+    const std::lock_guard lock(lock_);
+    return entries_;
 }
 
 std::string_view Catalog::find(std::string_view english) const
 {
-    const auto found = entries_.find(english);
-    return found != entries_.end() ? std::string_view{found->second} : english;
+    // A snapshot (a background thread's) outlives this call; without one the menu thread reads
+    // the catalog in use, which only it replaces.
+    const std::shared_ptr<const Text> current = scoped_text == nullptr ? snapshot() : nullptr;
+    const Text &entries = scoped_text != nullptr ? *scoped_text : *current;
+    const auto found = entries.find(english);
+    return found != entries.end() ? std::string_view{found->second} : english;
+}
+
+CatalogSnapshot::CatalogSnapshot() : held_(catalog().snapshot()), outer_(scoped_text)
+{
+    scoped_text = held_.get();
+}
+
+CatalogSnapshot::~CatalogSnapshot()
+{
+    scoped_text = outer_;
 }
 
 Catalog &catalog()
