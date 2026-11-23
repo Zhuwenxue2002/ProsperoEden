@@ -2,6 +2,18 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.003
+
+Beta 2 of the L4 rebuild. PS5 hardware validation is pending for this package.
+
+- **Compressed games.** The library can scan and launch block-compressed NSZ and XCZ games, and read NSZ updates and DLC. See [Game files folder](INSTALL.md#game-files-folder).
+- **Slow and Turbo speed.** Set each speed globally or per game. During play, press Touchpad + D-pad Up for Turbo, Down for Slow, or Left to restore the session's starting speed. See [Slow and Turbo speed](SETTINGS.md#slow-and-turbo-speed).
+- **Custom RTC.** Set a clock offset of up to 30 days in either direction for an individual game under **Game settings > System > Custom RTC**. See [Custom RTC](SETTINGS.md#custom-rtc).
+- **Game timing.** The PS5 guest clock keeps 60 Hz games at their normal rate and uses swap intervals to recover the rate for games that step down. It returns to the last stable rate when a trial increase fails.
+- **Game and add-on removal.** Deletion checks the game's title ID and protects files shared with other titles in mixed game containers.
+
+The pinned Eden core has a documented race when changing speed during play. See [Carried upstream defects](UPSTREAM_FIX_QUEUE.md#carried-upstream-defects-no-fix-to-take).
+
 ## v1.005.002
 
 Beta 1 of the L4 rebuild. PS5 hardware validation is pending for this package.
