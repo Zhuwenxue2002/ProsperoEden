@@ -1581,10 +1581,11 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
         return false;
     const std::lock_guard lock(bridge_);
     const std::string rom = Eden::AssetsPath("roms/" + game.file);
+    const std::string keys = Eden::AssetsPath("keys");
     const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
     // The Library lists a container by one Program Title ID, but it can hold more than one game:
     // deleting the file would take the other game with it. Nothing of the game is deleted then.
-    if (title_id && eden_game_file_deletable(rom.c_str(), title_id, Eden::AssetsPath("keys").c_str()) == 0) {
+    if (title_id && eden_game_file_deletable(rom.c_str(), title_id, keys.c_str()) == 0) {
         Eden::Report("library", (game.file + " holds another game or could not be checked; kept").c_str());
         *message = fill(tr("Could not delete {0}."), {rom});
         return false;
@@ -1595,10 +1596,19 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
     for (const Eden::Remote::Title& title : Titles())
         if (title.key == game.key)
             for (const Eden::Remote::Game& entry : title.games)
-                for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) files.push_back(std::move(path));
+                for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) {
+                    // A source names a file; the one with that name on the console may have been
+                    // put there by hand and hold another game. Check it like the game's own file.
+                    if (title_id && eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
+                        Eden::Report("library",
+                                     (path + " holds another game or could not be checked; kept").c_str());
+                        continue;
+                    }
+                    files.push_back(std::move(path));
+                }
     const std::string folder = GameFolderOf(game.file);
     (void)eden_game_addon_files(title_id, Eden::AssetsPath("updates").c_str(),
-                                folder.empty() ? nullptr : folder.c_str(), Eden::AssetsPath("keys").c_str(),
+                                folder.empty() ? nullptr : folder.c_str(), keys.c_str(),
                                 [](void* user, const char* path) {
                                     static_cast<std::vector<std::string>*>(user)->emplace_back(path);
                                 },
