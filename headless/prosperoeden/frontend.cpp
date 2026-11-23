@@ -123,12 +123,26 @@ std::string FileLanguageTag() {
     return chosen;
 }
 
-// The tag the launcher should speak: the player's choice from the menu when there is one, then
+// The tags to try, the best first: the player's choice from the menu when there is one, then
 // language.txt, then the console's own language.
+std::vector<std::string> LanguageCandidates(int menu_language) {
+    std::vector<std::string> tags;
+    const auto add = [&tags](const std::string& tag) {
+        if (tag.empty()) return;
+        for (const std::string& have : tags)
+            if (have == tag) return;
+        tags.push_back(tag);
+    };
+    add(pe::ui::menu_language_tag(menu_language));
+    add(FileLanguageTag());
+    add(Console().tag);
+    return tags;
+}
+
+// The tag the launcher should speak: the first source of LanguageCandidates.
 std::string RequestedLanguageTag(int menu_language) {
-    if (const char* chosen = pe::ui::menu_language_tag(menu_language); chosen[0] != 0) return chosen;
-    std::string file = FileLanguageTag();
-    return file.empty() ? Console().tag : file;
+    const std::vector<std::string> tags = LanguageCandidates(menu_language);
+    return tags.empty() ? std::string{ps5::i18n::kFallbackLanguage} : tags.front();
 }
 
 // The console's fonts for a language: every script the console carries, the language's own first.
@@ -207,6 +221,23 @@ bool ApplyLanguage(pe::gfx::Font& font, std::string_view tag) {
                           language.tag.c_str(), catalog.c_str(), console.tag.c_str(), console.value,
                           static_cast<unsigned>(console.rc), fonts.files, fonts.folder.c_str());
     return spoken;
+}
+
+// The launcher's first language: the player's choice when this console can show it, else the next
+// source (language.txt, then the console's own language). A choice this console cannot draw stays
+// saved, so a console or a font that can show it uses it next time; English is the last resort.
+bool ApplyInitialLanguage(pe::gfx::Font& font, int menu_language) {
+    for (const std::string& tag : LanguageCandidates(menu_language)) {
+        // No "kept" language on the first frame: a source that cannot be shown gives way to the
+        // next one (ApplyLanguage restores only what the launcher was already speaking).
+        language.tag.clear();
+        language.texts = 0;
+        if (ApplyLanguage(font, tag)) return true;
+    }
+    language.tag.clear();
+    language.texts = 0;
+    pe::catalog().clear();
+    return false;
 }
 
 // A launcher pack brings its own font: it is told the console's fonts of the language in use, as
@@ -299,7 +330,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         // The launcher's own language: Settings > Appearance > Menu language, else language.txt,
         // else the console's (pe/ui/menu_languages.hpp).
         const int preferred_language = services.preferences().menu_language;
-        ApplyLanguage(font, RequestedLanguageTag(preferred_language));
+        ApplyInitialLanguage(font, preferred_language);
         std::uint32_t font_texture = batch.create_font_texture(font);
         const pe::ui::Fonts fonts{&font, font_texture};
         pe::ui::Textures textures(batch, services);

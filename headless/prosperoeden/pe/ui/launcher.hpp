@@ -527,6 +527,9 @@ class Launcher
     // A scan was running when the language changed: scan again once it is done, so the Library's
     // labels are read in the new language too.
     bool language_rescan_ = false;
+    // The home screen's text is still the old language: read it again once no scan holds the
+    // metadata reader (read_home() waits for that lock, and the frame must not).
+    bool home_text_stale_ = false;
     // The images in the wallpapers folder, as the Wallpaper dialog lists them (settings.cpp).
     std::vector<std::string> wallpaper_files_;
     GameSettings game_settings_;

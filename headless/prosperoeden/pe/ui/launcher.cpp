@@ -319,10 +319,11 @@ void Launcher::update(float dt)
     if (menu_language_generation_ != pe::catalog().generation())
     {
         menu_language_generation_ = pe::catalog().generation();
-        read_home();
-        name_home_games();
+        // read_home() takes the metadata reader's lock, which a running scan holds for its whole
+        // run: the frame would stop until it ends. Both are done below once no scan runs.
+        home_text_stale_ = true;
         // The games' language labels came from a scan that read the old catalog: scan again once
-        // no scan is in flight (below), so they are read in the language chosen here.
+        // no scan is in flight, so they are read in the language chosen here.
         language_rescan_ = true;
     }
     backdrop_.update(dt);
@@ -344,10 +345,21 @@ void Launcher::update(float dt)
     }
     textures_.pump(dt);
     finish_scan(false);
-    if (language_rescan_ && !scan_.valid())
+    if (!scan_.valid())
     {
-        language_rescan_ = false;
-        start_scan();
+        // A scan just read this game's metadata: home() says its language, update and DLC from
+        // what the scan kept, so this does not read the game again.
+        if (home_text_stale_)
+        {
+            home_text_stale_ = false;
+            read_home();
+            name_home_games();
+        }
+        if (language_rescan_)
+        {
+            language_rescan_ = false;
+            start_scan();
+        }
     }
     poll_sources(dt);
     poll_save_sync(dt);

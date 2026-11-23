@@ -142,6 +142,22 @@ private:
     std::string PostPresetName(int index) const;
     std::vector<std::string> post_presets_;
     std::size_t post_generation_ = static_cast<std::size_t>(-1); // the catalog the names were read in
+    // What the last library scan read of a game: the home screen says its language, update and
+    // DLC again in another language from these, without reading the game (and without waiting
+    // for a scan that holds the metadata reader).
+    struct ScannedGame {
+        std::uint64_t title_id = 0;
+        std::string update;
+        unsigned dlc = 0;
+        int chosen_language = 0; // an index into kLanguageKeys
+        int used_language = 0;   // Eden's Settings::Language the game will use
+    };
+    bool ScannedFacts(const std::string& file, ScannedGame* facts) const;
+    void RememberScanned(const std::string& file, ScannedGame facts);
+    mutable std::mutex scanned_lock_;
+    std::string scanned_file_; // the last game the scan read these for
+    ScannedGame scanned_;
+    bool scanned_valid_ = false;
     Eden::Multiplayer::RoomClient& rooms_;
     int user_ = -1; // the PS5 user in front when the menu opened (negative: unknown)
     std::string launch_error_;

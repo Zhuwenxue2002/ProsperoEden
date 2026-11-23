@@ -45,8 +45,13 @@ def main():
     # A scan translates on its own thread: it must keep the catalog it started with.
     if "const pe::CatalogSnapshot text;" not in services:
         problems.append("eden_services.cpp lets a scan translate from the catalog the menu can reload")
+    # The home text comes from what the scan read, not another metadata read on the menu thread.
+    if "ScannedFacts(home.last_file, &facts)" not in services:
+        problems.append("eden_services.cpp rereads the last game's metadata for the home screen")
     frontend = (LAUNCHER / "frontend.cpp").read_text(encoding="utf-8")
-    for statement in ("RequestedLanguageTag(preferred_language)", "ApplyLanguage(font, RequestedLanguageTag(chosen))"):
+    for statement in ("ApplyInitialLanguage(font, preferred_language)",
+                      "ApplyLanguage(font, RequestedLanguageTag(chosen))",
+                      "LanguageCandidates(menu_language)"):
         if statement not in frontend:
             problems.append(f"frontend.cpp does not apply the choice: {statement}")
     runtime = (LAUNCHER / "pe/ui/runtime_launcher.cpp").read_text(encoding="utf-8")
@@ -57,6 +62,9 @@ def main():
     launcher = (LAUNCHER / "pe/ui/launcher.cpp").read_text(encoding="utf-8")
     if "menu_language_rows_.update(dt);" not in launcher:
         problems.append("launcher.cpp does not animate the menu language list (menu_language_rows_.update)")
+    # read_home() waits for the metadata reader, which a scan holds: the frame must not call it.
+    if "home_text_stale_" not in launcher or "if (!scan_.valid())" not in launcher:
+        problems.append("launcher.cpp reads the home text while a scan can hold the metadata reader")
     for problem in problems:
         print(f"check-menu-language: {problem}", file=sys.stderr)
     if problems:
