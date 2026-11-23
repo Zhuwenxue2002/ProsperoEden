@@ -36,6 +36,7 @@ bool quoted(std::string_view line, std::string *out)
 std::size_t Catalog::load(std::string_view po)
 {
     entries_.clear();
+    ++generation_;
     // A UTF-8 byte order mark is not text.
     if (po.substr(0, 3) == "\xef\xbb\xbf")
         po.remove_prefix(3);

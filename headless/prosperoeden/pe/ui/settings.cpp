@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/menu_languages.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -55,6 +56,18 @@ Rect tile_rect(int index)
 {
     return {layout::kLeft + (kTileWidth + kTileGap) * static_cast<float>(index % kTileColumns),
             kTilesTop + (kTileHeight + kTileGap) * static_cast<float>(index / kTileColumns), kTileWidth, kTileHeight};
+}
+
+// The name of a menu language to show: the language's own, or English when the console's fonts
+// cannot draw that one (pe/ui/menu_languages.hpp).
+std::string MenuLanguageLabel(const Fonts &fonts, int index)
+{
+    // The language's own name, except for "Follow the console", which the catalog translates.
+    const std::string own = index == kMenuFollowConsole ? std::string{tr(menu_language_name(index))} :
+                                                          std::string{menu_language_name(index)};
+    if (fonts.font != nullptr && !fonts.font->can_draw(own))
+        return menu_language_english(index);
+    return own;
 }
 
 // The Video dialog's rows, and the window that shows five of them (placed as a game's settings
@@ -563,7 +576,9 @@ int Launcher::dialog_rows(Modal modal) const
     case Modal::accessibility:
         return 3;
     case Modal::appearance:
-        return 3; // theme, launcher and wallpaper
+        return 4; // theme, launcher, wallpaper and the menu language
+    case Modal::menu_language:
+        return kMenuLanguageCount;
     case Modal::wallpaper:
         return 1 + static_cast<int>(wallpaper_files_.size()); // "None" and the images
     case Modal::theme:
@@ -593,9 +608,12 @@ float Launcher::dialog_row_top(Modal modal, int row) const
     {
     case Modal::audio:
     case Modal::accessibility:
-    case Modal::appearance:
     case Modal::theme:
         return 370.0f + 102.0f * static_cast<float>(row);
+    case Modal::appearance: // four rows: theme, launcher, wallpaper and the menu language
+        return 334.0f + 102.0f * static_cast<float>(row);
+    case Modal::menu_language: // six of its rows show; the list scrolls to the others
+        return kVideoRowsTop + kAccentRowPitch * static_cast<float>(row) - menu_language_rows_.scroll();
     case Modal::accent: // six of its rows show; the list scrolls to the others
         return kVideoRowsTop + kAccentRowPitch * static_cast<float>(row) - accent_rows_.scroll();
     case Modal::performance: // four of its rows show; the list scrolls to the others
@@ -623,12 +641,13 @@ void Launcher::press_dialog(Key key)
     const int step = key == Key::left ? -1 : 1;
     if (key == Key::circle)
     {
-        if (modal_ == Modal::theme || modal_ == Modal::wallpaper)
+        if (modal_ == Modal::theme || modal_ == Modal::wallpaper || modal_ == Modal::menu_language)
         {
             // Back to Appearance, on the row that opened these options.
+            const bool from_language = modal_ == Modal::menu_language;
             const bool from_wallpaper = modal_ == Modal::wallpaper;
             modal_ = modal_shown_ = Modal::appearance;
-            option_ = from_wallpaper ? 2 : 0;
+            option_ = from_language ? 3 : from_wallpaper ? 2 : 0;
             option_cursor_.snap(dialog_row_top(Modal::appearance, option_));
             message_.clear();
             cue(Cue::back);
@@ -639,13 +658,14 @@ void Launcher::press_dialog(Key key)
     }
     if ((key == Key::up || key == Key::down) &&
         (modal_ == Modal::video || modal_ == Modal::performance || modal_ == Modal::controls ||
-         modal_ == Modal::accent || modal_ == Modal::wallpaper))
+         modal_ == Modal::accent || modal_ == Modal::wallpaper || modal_ == Modal::menu_language))
     {
-        ListView &rows_view = modal_ == Modal::video       ? video_rows_
-                              : modal_ == Modal::controls  ? controls_rows_
-                              : modal_ == Modal::accent    ? accent_rows_
-                              : modal_ == Modal::wallpaper ? wallpaper_rows_
-                                                           : performance_rows_;
+        ListView &rows_view = modal_ == Modal::video         ? video_rows_
+                              : modal_ == Modal::controls    ? controls_rows_
+                              : modal_ == Modal::accent      ? accent_rows_
+                              : modal_ == Modal::wallpaper   ? wallpaper_rows_
+                              : modal_ == Modal::menu_language ? menu_language_rows_
+                                                               : performance_rows_;
         if (rows_view.move(key == Key::down ? 1 : -1))
         {
             option_ = rows_view.selected;
@@ -678,7 +698,7 @@ void Launcher::press_dialog(Key key)
             launcher_picker_ = true;
             cue(Cue::open);
         }
-        else
+        else if (option_ == 2)
         {
             // The wallpaper's own dialog (docs/WALLPAPERS.md): the folder's images, each on its
             // own row, with "None" above them.
@@ -695,6 +715,17 @@ void Launcher::press_dialog(Key key)
             wallpaper_rows_.reset(dialog_rows(Modal::wallpaper), row);
             option_ = row;
             option_cursor_.snap(dialog_row_top(Modal::wallpaper, option_));
+        }
+        else
+        {
+            // Every language the launcher's own text can be shown in: Settings > Appearance >
+            // Menu language (pe/ui/menu_languages.hpp).
+            open_modal(Modal::menu_language);
+            menu_language_rows_.visible = kAccentRowsShown;
+            menu_language_rows_.pitch = kAccentRowPitch;
+            menu_language_rows_.reset(kMenuLanguageCount, prefs_.menu_language);
+            option_ = prefs_.menu_language;
+            option_cursor_.snap(dialog_row_top(Modal::menu_language, option_));
         }
         return;
     }
@@ -740,6 +771,21 @@ void Launcher::press_dialog(Key key)
         }
         else
             prefs_.accent = had;
+        cue(saved ? Cue::saved : Cue::error);
+        return;
+    }
+    if (modal_ == Modal::menu_language)
+    {
+        // The language changes on the spot: the frontend reads the setting back and loads its
+        // catalog before it draws the next frame (frontend.cpp, ApplyLanguage).
+        if (!activate)
+            return;
+        const int chosen = std::clamp(option_, 0, kMenuLanguageCount - 1);
+        const int had = prefs_.menu_language;
+        prefs_.menu_language = chosen;
+        const bool saved = save_preferences(true);
+        if (!saved)
+            prefs_.menu_language = had;
         cue(saved ? Cue::saved : Cue::error);
         return;
     }
@@ -1023,6 +1069,10 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         title = tr("Colour");
         copy = tr("The accent colour of the current theme.");
         break;
+    case Modal::menu_language:
+        title = tr("Menu language");
+        copy = tr("The language of this menu.");
+        break;
     default:
         title = tr("Diagnostics");
         copy = option_ == 0 ? tr("Detailed logs apply to the next game launch.") :
@@ -1041,23 +1091,25 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
     // other dialogs show all of theirs.
     const bool scrolls = modal == Modal::video || modal == Modal::performance ||
                          modal == Modal::controls || modal == Modal::accent ||
-                         modal == Modal::wallpaper;
-    const ListView &rows_view = modal == Modal::performance    ? performance_rows_
-                                : modal == Modal::controls     ? controls_rows_
-                                : modal == Modal::accent       ? accent_rows_
-                                : modal == Modal::wallpaper    ? wallpaper_rows_
-                                                               : video_rows_;
-    const Rect &window = modal == Modal::performance    ? kPerformanceWindow
-                         : modal == Modal::controls     ? kControlsWindow
-                         : modal == Modal::accent       ? kAccentWindow
-                         : modal == Modal::wallpaper    ? kWallpaperWindow
-                                                        : kVideoWindow;
+                         modal == Modal::wallpaper || modal == Modal::menu_language;
+    const ListView &rows_view = modal == Modal::performance     ? performance_rows_
+                                : modal == Modal::controls      ? controls_rows_
+                                : modal == Modal::accent        ? accent_rows_
+                                : modal == Modal::wallpaper     ? wallpaper_rows_
+                                : modal == Modal::menu_language ? menu_language_rows_
+                                                                : video_rows_;
+    const Rect &window = modal == Modal::performance     ? kPerformanceWindow
+                         : modal == Modal::controls      ? kControlsWindow
+                         : modal == Modal::accent        ? kAccentWindow
+                         : modal == Modal::wallpaper     ? kWallpaperWindow
+                         : modal == Modal::menu_language ? kAccentWindow
+                                                         : kVideoWindow;
     const float rows_top = modal == Modal::controls ? kControlsRowsTop : kVideoRowsTop;
     const int first = scrolls ? rows_view.first_row() : 0;
     const int last = scrolls ? rows_view.last_row() : rows - 1;
     if (scrolls)
         list.push_clip({window.x - 24.0f, window.y - 6.0f, window.w + 48.0f, window.h + 12.0f});
-    const float row_h = modal == Modal::accent ? kAccentRowHeight : 94.0f;
+    const float row_h = modal == Modal::accent || modal == Modal::menu_language ? kAccentRowHeight : 94.0f;
     for (int row = first; row <= last; ++row)
     {
         list.push_opacity(scrolls ? rows_view.row_alpha(row, row_h) : 1.0f);
@@ -1305,9 +1357,11 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
     }
     case Modal::appearance:
     {
-        static constexpr const char *kNames[] = {TR("Theme"), TR("Launcher"), TR("Wallpaper")};
+        static constexpr const char *kNames[] = {TR("Theme"), TR("Launcher"), TR("Wallpaper"),
+                                                 TR("Menu language")};
         const std::string wallpaper_name =
             prefs_.wallpaper.empty() ? std::string{tr("None")} : prefs_.wallpaper;
+        const std::string language_name = MenuLanguageLabel(fonts_, prefs_.menu_language);
         for (int row = 0; row < rows; ++row)
         {
             const float shown =
@@ -1317,14 +1371,38 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
                 row == 2 ? text_shrink(c, wallpaper_name, 1292.0f,
                                        baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
                                        th().size_small, th().meta, 320.0f, Align::right) :
+                row == 3 ? text_shrink(c, language_name, 1292.0f,
+                                       baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
+                                       th().size_small, th().meta, 320.0f, Align::right) :
                            0.0f;
             label(row, tr(kNames[row]), shown);
         }
         const char *about = option_ == 0    ? tr("Choose the colours and appearance of this menu.") :
                             option_ == 1    ? tr("Use another home screen, library and menu layout.") :
-                                              tr("Show an image of your own behind the menu.");
-        text_block(c, about, 592.0f, baseline(700.0f, 30.0f, th().size_small), th().size_small,
+                            option_ == 2    ? tr("Show an image of your own behind the menu.") :
+                                              tr("The language of this menu.");
+        text_block(c, about, 592.0f, baseline(752.0f, 30.0f, th().size_small), th().size_small,
                    30.0f, th().meta, 736.0f, 2, kShrink);
+        break;
+    }
+    case Modal::menu_language:
+    {
+        // Every language the launcher has a catalog for; the one in use carries the mark.
+        for (int row = first; row <= last; ++row)
+        {
+            list.push_opacity(rows_view.row_alpha(row, kAccentRowHeight));
+            const std::string name = MenuLanguageLabel(fonts_, row);
+            label(row, name.c_str(), 64.0f);
+            if (row == prefs_.menu_language)
+            {
+                list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
+                const bool contrast = look().high_contrast;
+                look().high_contrast = false;
+                icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
+                look().high_contrast = contrast;
+            }
+            list.pop_opacity();
+        }
         break;
     }
     case Modal::wallpaper:
@@ -1480,7 +1558,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             {Pad::updown, TR("Select")}, {Pad::cross, TR("Open")}, {Pad::circle, TR("Back")}};
         draw_hints(c, kOpen, 3, 592.0f, foot, th().copy, 736.0f);
     }
-    else if (modal == Modal::theme || modal == Modal::wallpaper)
+    else if (modal == Modal::theme || modal == Modal::wallpaper || modal == Modal::menu_language)
     {
         static constexpr Hint kApply[] = {
             {Pad::updown, TR("Select")}, {Pad::cross, TR("Apply")}, {Pad::circle, TR("Back")}};

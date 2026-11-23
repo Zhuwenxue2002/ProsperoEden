@@ -43,6 +43,7 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     apply_look();
     read_profiles();
     read_home();
+    menu_language_generation_ = pe::catalog().generation();
     home_session_ = session_line(home_.last_title_id);
     home_focus_ = 0;
     home_springs_[0].snap(1.0f);
@@ -312,6 +313,17 @@ void Launcher::update(float dt)
     }
     screen_time_ += dt;
     message_age_ += dt;
+    // Settings > Appearance > Menu language loaded another catalog: the text the screens keep
+    // from their last read is read again — the home screen's status and last game, and the
+    // Library's language labels (a scan reads them for the language chosen here).
+    if (menu_language_generation_ != pe::catalog().generation())
+    {
+        menu_language_generation_ = pe::catalog().generation();
+        read_home();
+        name_home_games();
+        finish_scan(false);
+        start_scan();
+    }
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
     // nothing, so the choice is only read when it changed.

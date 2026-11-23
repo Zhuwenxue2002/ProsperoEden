@@ -2,6 +2,10 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## Unreleased
+
+- **The menu in your language.** **Settings > Appearance > Menu language** chooses the language of the launcher's own text without changing the console's language or the language games use. It offers every language the app carries a translation for and applies at once; **Follow the console** stays the default. A `language.txt` file holding a tag in the app folder still sets the starting language for a console whose owner cannot open the menu; a language chosen in the menu wins over it.
+
 ## v1.005.003
 
 Beta 2 of the L4 rebuild. PS5 hardware validation is pending for this package.

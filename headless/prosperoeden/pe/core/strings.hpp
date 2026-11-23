@@ -29,12 +29,19 @@ class Catalog
     void clear()
     {
         entries_.clear();
+        ++generation_;
     }
     // The translation, or the English text itself.
     std::string_view find(std::string_view english) const;
     std::size_t size() const
     {
         return entries_.size();
+    }
+    // A number that changes whenever the catalog is loaded or cleared: what caches text built
+    // from it (a list of labels, say) compare to know they are out of date.
+    std::size_t generation() const
+    {
+        return generation_;
     }
     // Whether check(translation) holds for every entry.
     template <typename Check> bool every(Check &&check) const
@@ -55,6 +62,7 @@ class Catalog
         }
     };
     std::unordered_map<std::string, std::string, Hash, std::equal_to<>> entries_;
+    std::size_t generation_ = 0;
 };
 
 // The catalog every tr() reads. Load it before the first screen is built.

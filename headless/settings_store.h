@@ -13,7 +13,7 @@
 //                   "mapping": { "a": "cross", "b": "circle" } },
 //     "system": { "language": "en-US", "update_notices": true },
 //     "accessibility": { "large_text": false, "high_contrast": false, "reduce_motion": false },
-//     "launcher": { "theme": "canopy" },
+//     "launcher": { "theme": "canopy", "menu_language": "zh-Hans" },
 //     "diagnostics": { "detailed_logging": false, "immediate_logs": false },
 //     "performance": { "block_list": false, "async_shaders": false, "fast_gpu": false,
 //                      "unsafe_cpu": false, "unsafe_dma": false, "reactive_flushing": true,
@@ -178,6 +178,9 @@ struct Preferences {
     // Settings > Diagnostics > Update notices: off, the launcher keeps a newer release to itself at
     // its start (About still names it).
     bool update_notices = true;
+    // Settings > Appearance > Menu language: the tag of the launcher's own text, "" for the
+    // console's language (the launcher falls back to language.txt when this is empty).
+    std::string menu_language;
 };
 
 inline int KeyIndex(const std::string& value, const char* const* keys, int count, int fallback) {
@@ -213,6 +216,17 @@ inline bool ValidWallpaperName(std::string_view name) {
     for (unsigned char c : name)
         if (c < 32 || c == 127 || c == '/' || c == '\\') return false;
     return true;
+}
+
+// Settings > Appearance > Menu language: the tag of the catalog the launcher's own text is read
+// from ("zh-Hans", "pt-BR"), or empty for the language the console is set to. Only the shape is
+// checked here: a tag this build has no catalog for follows the console (pe/ui/menu_languages.hpp).
+inline bool ValidMenuLanguageTag(std::string_view tag) {
+    if (tag.empty()) return true;
+    if (tag.size() > 16) return false;
+    return std::all_of(tag.begin(), tag.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+    });
 }
 
 inline std::string SettingsFile() { return ConfigFile("prosperoeden.json"); }
@@ -490,6 +504,8 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
         100) / 25 * 25;
     result.language = KeyIndex(Settings::String(document, Json::json_pointer("/system/language")),
                                kLanguageKeys, int(std::size(kLanguageKeys)), result.language);
+    const std::string menu_language = Settings::String(document, Json::json_pointer("/launcher/menu_language"));
+    if (ValidMenuLanguageTag(menu_language)) result.menu_language = menu_language;
     result.update_notices = Settings::Bool(document, Json::json_pointer("/system/update_notices"),
                                            result.update_notices);
     result.large_text = Settings::Bool(document, Json::json_pointer("/accessibility/large_text"), false);
@@ -514,6 +530,7 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
         value.hud_corner < 0 || value.hud_corner >= int(std::size(kHudCornerKeys)) ||
         !ValidHudFields(value.hud_fields) || !ValidMapping(value.mapping) ||
         !ValidMenuBinding(value.menu_bind) || !ValidWallpaperName(value.wallpaper) ||
+        !ValidMenuLanguageTag(value.menu_language) ||
         !ValidPostProcessing(value.post_processing)) return false;
     Settings::Json document = Settings::Load(file);
     document["version"] = 1;
@@ -552,6 +569,8 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
     document["accessibility"]["reduce_motion"] = value.reduce_motion;
     document["launcher"]["theme"] = value.theme;
     document["launcher"]["wallpaper"] = value.wallpaper;
+    if (value.menu_language.empty()) document["launcher"].erase("menu_language");
+    else document["launcher"]["menu_language"] = value.menu_language;
     if (document["launcher"].contains("wallpaper_blur"))
         document["launcher"].erase("wallpaper_blur"); // a switch this build no longer has
     if (!value.accent.empty())

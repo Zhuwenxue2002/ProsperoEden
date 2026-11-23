@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -140,6 +141,7 @@ private:
     int PostPresetIndex(const std::string& name) const;
     std::string PostPresetName(int index) const;
     std::vector<std::string> post_presets_;
+    std::size_t post_generation_ = static_cast<std::size_t>(-1); // the catalog the names were read in
     Eden::Multiplayer::RoomClient& rooms_;
     int user_ = -1; // the PS5 user in front when the menu opened (negative: unknown)
     std::string launch_error_;

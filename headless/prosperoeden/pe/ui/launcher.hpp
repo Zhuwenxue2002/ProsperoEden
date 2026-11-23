@@ -9,10 +9,11 @@
 #include "pe/ui/widgets.hpp"
 
 #include <array>
+#include <cstddef>
 #include <future>
 #include <string>
-#include <vector>
 #include <utility>
+#include <vector>
 
 namespace pe::ui
 {
@@ -102,6 +103,7 @@ class Launcher
         appearance,   // Settings > Appearance: theme and launcher settings
         theme,        // Settings > Appearance > Theme: the launcher's look
         wallpaper,    // Settings > Appearance > Wallpaper: the image behind the screens
+        menu_language, // Settings > Appearance > Menu language: the language of this menu
         accent,       // Settings > Colour: the accent preset
         cheats,       // a game's cheats, opened from its settings
     };
@@ -519,6 +521,9 @@ class Launcher
     ListView controls_rows_;    // the Controls dialog's rows (more than it shows)
     ListView accent_rows_;      // the Colour dialog's rows (more than it shows)
     ListView wallpaper_rows_;   // the Wallpaper dialog's rows (more than it shows)
+    ListView menu_language_rows_; // the Menu language dialog's rows (more than it shows)
+    // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
+    std::size_t menu_language_generation_ = 0;
     // The images in the wallpapers folder, as the Wallpaper dialog lists them (settings.cpp).
     std::vector<std::string> wallpaper_files_;
     GameSettings game_settings_;

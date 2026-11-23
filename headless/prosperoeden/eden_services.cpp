@@ -14,6 +14,7 @@
 #include "native_directory.h"
 #include "reshade_folder.h"
 #include "pe/core/strings.hpp"
+#include "pe/ui/menu_languages.hpp"
 #include "radio_input.h"
 #include "remote/backends.h"
 #include "remote/remote.h"
@@ -332,6 +333,21 @@ std::vector<std::string> Labels(const char* const (&values)[N]) {
     for (const char* value : values) labels.emplace_back(tr(value));
     return labels;
 }
+
+// A label list built from the catalog, kept until the catalog changes: Settings > Appearance >
+// Menu language loads another one while the launcher runs, and then the list is built again.
+struct LabelCache {
+    std::vector<std::string> labels;
+    std::size_t built = static_cast<std::size_t>(-1);
+    template <std::size_t N>
+    const std::vector<std::string>& get(const char* const (&values)[N]) {
+        if (built != pe::catalog().generation()) {
+            labels = Labels(values);
+            built = pe::catalog().generation();
+        }
+        return labels;
+    }
+};
 
 // What is missing from the setup, as metadata_bridge.cpp words it, in the player's language. Each
 // message is one of these texts, with a folder or a code where it says {0}.
@@ -1081,6 +1097,7 @@ pe::ui::Preferences EdenServices::preferences() {
     result.vibration = saved.vibration;
     result.vibration_strength = saved.vibration_strength;
     result.language = saved.language;
+    result.menu_language = pe::ui::menu_language_index(saved.menu_language);
     result.menu_volume = saved.menu_volume;
     result.large_text = saved.large_text;
     result.high_contrast = saved.high_contrast;
@@ -1133,6 +1150,7 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
     value.vibration = preferences.vibration;
     value.vibration_strength = preferences.vibration_strength;
     value.language = preferences.language;
+    value.menu_language = pe::ui::menu_language_tag(preferences.menu_language);
     value.menu_volume = preferences.menu_volume;
     value.large_text = preferences.large_text;
     value.high_contrast = preferences.high_contrast;
@@ -1169,13 +1187,13 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
 }
 
 const std::vector<std::string>& EdenServices::resolution_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kResolutionLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kResolutionLabels);
 }
 
 const std::vector<std::string>& EdenServices::resolution_keys() {
-    static const std::vector<std::string> labels = Labels(Eden::kResolutionKeys);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kResolutionKeys);
 }
 
 // The library is the user's own copy from Lossless Scaling: <user folder>/lossless/Lossless.dll.
@@ -1199,8 +1217,8 @@ int EdenServices::mihawkgen_state() {
 }
 
 const std::vector<std::string>& EdenServices::filter_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kUpscalingFilterLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kUpscalingFilterLabels);
 }
 
 void EdenServices::ReadPostPresets(std::optional<std::uint64_t> title_id) {
@@ -1220,6 +1238,7 @@ void EdenServices::ReadPostPresets(std::optional<std::uint64_t> title_id) {
     VideoCore::ReloadFxPresetCatalog();
     post_presets_ = {tr("Off")};
     names(post_presets_);
+    post_generation_ = pe::catalog().generation();
     post_shared_ = static_cast<int>(post_presets_.size());
     const std::string folder = post_title_ ? ModPlaces(post_title_).game_folder : std::string{};
     if (Eden::Reshade::SetGameFolder(folder)) {
@@ -1245,18 +1264,18 @@ std::string EdenServices::PostPresetName(int index) const {
 }
 
 const std::vector<std::string>& EdenServices::post_processing_labels() {
-    if (post_presets_.empty()) ReadPostPresets();
+    if (post_presets_.empty() || post_generation_ != pe::catalog().generation()) ReadPostPresets();
     return post_presets_;
 }
 
 const std::vector<std::string>& EdenServices::astc_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kAstcTextureLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kAstcTextureLabels);
 }
 
 const std::vector<std::string>& EdenServices::language_labels() {
-    static const std::vector<std::string> labels = Labels(Eden::kLanguageLabels);
-    return labels;
+    static LabelCache cache;
+    return cache.get(Eden::kLanguageLabels);
 }
 
 std::string EdenServices::language_region(int language) {

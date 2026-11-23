@@ -680,6 +680,10 @@ msgstr "文件夹"
 msgid "Follows Settings"
 msgstr "跟随设置"
 
+#: pe/ui/menu_languages.hpp
+msgid "Follow the console"
+msgstr "跟随主机"
+
 #: pe/ui/game_options.cpp
 msgid "For every controller. A game can have its own."
 msgstr "适用于所有手柄。每个游戏也可有自己的映射。"
@@ -1032,6 +1036,10 @@ msgstr "内存"
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Menu keybinds"
 msgstr "菜单按键"
+
+#: pe/ui/settings.cpp
+msgid "Menu language"
+msgstr "菜单语言"
 
 #: pe/ui/browse.cpp
 msgid "Menu sound effects made with ElevenLabs."
@@ -1910,6 +1918,10 @@ msgstr "无法打开键盘。"
 #: pe/ui/library.cpp, pe/ui/settings.cpp
 msgid "The language games use when they offer it."
 msgstr "游戏支持时使用的语言。"
+
+#: pe/ui/settings.cpp
+msgid "The language of this menu."
+msgstr "此菜单的语言。"
 
 #. Under the title Theme: what a theme changes.
 #: pe/ui/settings.cpp
