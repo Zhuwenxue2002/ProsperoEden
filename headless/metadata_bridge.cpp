@@ -36,6 +36,7 @@
 #pragma GCC diagnostic pop
 
 #include "common/fs/path_util.h"
+#include "common/hex_util.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
@@ -484,19 +485,40 @@ std::string ContentStem(const std::string& name) {
     return {};
 }
 
-// Whether every content file of the package could be read. Eden reads a package one .cnmt.nca at a
-// time and leaves out each one it cannot open (a title key the installed keys do not cover, for
-// one) with nothing but a program-status entry; the content that cnmt lists then never reaches
-// GetNCAs(). A package that also holds another game's files can therefore look like this game's
-// alone. Deletion waits for a package in which every stored content file is accounted for.
-bool EveryContentFileRead(const FileSys::NSP& package) {
+// Whether every content file of the package is named by the package's own content metadata. Eden
+// reads a package one .cnmt.nca at a time and leaves out each one it cannot open (a title key the
+// installed keys do not cover, for one); the content that cnmt lists then never reaches GetNCAs().
+// A package that also holds another game's files can therefore look like this game's alone.
+//
+// The metadata is read here rather than taken from GetNCAs(): that keeps one NCA per title, record
+// type and content type, so an update holding two Program NCAs of the same title loses one of them
+// there even though the cnmt names both. Matching the files against the cnmt records instead keeps
+// such a package readable and deletable.
+bool EveryContentFileAccounted(const FileSys::NSP& package) {
+    const auto files = package.GetFiles();
     std::set<std::string> read;
-    for (const auto& title : package.GetNCAs())
-        for (const auto& content : title.second)
-            if (const auto& nca = content.second; nca && nca->GetBaseFile())
-                if (auto stem = ContentStem(nca->GetBaseFile()->GetName()); !stem.empty())
-                    read.insert(std::move(stem));
-    for (const auto& file : package.GetFiles()) {
+    for (const auto& file : files) {
+        if (!file) continue;
+        const std::string name = file->GetName();
+        if (!name.ends_with(".cnmt.nca")) continue;
+        if (auto stem = ContentStem(name); !stem.empty()) read.insert(std::move(stem));
+        const FileSys::NCA meta(file);
+        if (meta.GetStatus() != Loader::ResultStatus::Success || meta.GetSubdirectories().empty())
+            return false;
+        const auto section = meta.GetSubdirectories()[0];
+        bool found = false;
+        for (const auto& inner : section->GetFiles()) {
+            if (inner->GetExtension() != "cnmt") continue;
+            const FileSys::CNMT cnmt(inner);
+            if (cnmt.GetTitleID() == 0) return false;
+            found = true;
+            for (const auto& record : cnmt.GetContentRecords())
+                read.insert(Common::HexToString(record.nca_id, false));
+            break;
+        }
+        if (!found) return false;
+    }
+    for (const auto& file : files) {
         if (!file) continue;
         const auto stem = ContentStem(file->GetName());
         if (!stem.empty() && !read.contains(stem)) return false;
@@ -504,10 +526,26 @@ bool EveryContentFileRead(const FileSys::NSP& package) {
     return true;
 }
 
+// Whether a package holds a game other than the one with base title ID `base`. AppLoader names one
+// Program Title ID for the Library, but a package can hold several games' NCAs; GetProgramTitleIDs
+// and the cnmt title IDs name all of them. A title ID of zero (nothing could be read) is ignored.
+bool HoldsAnotherGame(const FileSys::NSP& package, uint64_t base) {
+    for (const auto& [title_id, contents] : package.GetNCAs()) {
+        (void)contents;
+        if (const uint64_t found = FileSys::GetBaseTitleID(title_id); found != 0 && found != base)
+            return true;
+    }
+    for (const uint64_t title_id : package.GetProgramTitleIDs())
+        if (const uint64_t found = FileSys::GetBaseTitleID(title_id); found != 0 && found != base)
+            return true;
+    return false;
+}
+
 // Whether an NSP or XCI holds only add-on content of the game: an update (base | 0x800) or DLC
 // (base + 0x1000 + n), with no content of another title and no Application content, and with every
-// file of the package read (EveryContentFileRead). The caller deletes this list, so a mixed package
-// is left alone: deleting it would take the other game's files, or a second base copy, with it.
+// file of the package named by its metadata (EveryContentFileAccounted). The caller deletes this
+// list, so a mixed package is left alone: deleting it would take the other game's files, or a
+// second base copy, with it.
 bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
     const auto container = OpenContainer(file);
     if (!container || !FullyBlockCompressed(container)) return false;
@@ -521,9 +559,9 @@ bool HoldsContentOf(const FileSys::VirtualFile& file, uint64_t base) {
                 record.first == FileSys::TitleType::AOC) has_addon = true;
         }
     }
-    if (has_addon && !EveryContentFileRead(*container.package)) {
+    if (has_addon && !EveryContentFileAccounted(*container.package)) {
         std::fprintf(stderr,
-                     "[ProsperoEden] updates: %s holds files that could not be read; keeping it\n",
+                     "[ProsperoEden] updates: %s holds files its metadata does not account for; keeping it\n",
                      file->GetName().c_str());
         return false;
     }
@@ -555,6 +593,32 @@ int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char
         return count;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
+        return 0;
+    }
+}
+
+int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir) {
+    if (!rom_path || !title_id || !keys_dir) return 0;
+    try {
+        Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
+        FileSys::RealVfsFilesystem vfs;
+        const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
+        if (!file) return 0;
+        const auto container = OpenContainer(file);
+        if (!container) return 0;
+        if (HoldsAnotherGame(*container.package, FileSys::GetBaseTitleID(title_id))) {
+            std::fprintf(stderr, "[ProsperoEden] library: %s holds another game; keeping it\n", rom_path);
+            return 0;
+        }
+        if (!EveryContentFileAccounted(*container.package)) {
+            std::fprintf(stderr,
+                         "[ProsperoEden] library: %s holds files its metadata does not account for; keeping it\n",
+                         rom_path);
+            return 0;
+        }
+        return 1;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] library: %s\n", error.what());
         return 0;
     }
 }

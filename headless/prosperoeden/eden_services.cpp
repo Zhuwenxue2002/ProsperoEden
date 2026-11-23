@@ -1581,6 +1581,14 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
         return false;
     const std::lock_guard lock(bridge_);
     const std::string rom = Eden::AssetsPath("roms/" + game.file);
+    const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
+    // The Library lists a container by one Program Title ID, but it can hold more than one game:
+    // deleting the file would take the other game with it. Nothing of the game is deleted then.
+    if (title_id && eden_game_file_deletable(rom.c_str(), title_id, Eden::AssetsPath("keys").c_str()) == 0) {
+        Eden::Report("library", (game.file + " holds another game or could not be checked; kept").c_str());
+        *message = fill(tr("Could not delete {0}."), {rom});
+        return false;
+    }
     // The game, what came with it from its sources, and every update and DLC of it in updates/
     // (also one put there by hand), found by the title IDs the files hold.
     std::vector<std::string> files{rom};
@@ -1588,7 +1596,6 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
         if (title.key == game.key)
             for (const Eden::Remote::Game& entry : title.games)
                 for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) files.push_back(std::move(path));
-    const std::uint64_t title_id = game.title_id ? game.title_id : eden_game_title_id(rom.c_str());
     const std::string folder = GameFolderOf(game.file);
     (void)eden_game_addon_files(title_id, Eden::AssetsPath("updates").c_str(),
                                 folder.empty() ? nullptr : folder.c_str(), Eden::AssetsPath("keys").c_str(),

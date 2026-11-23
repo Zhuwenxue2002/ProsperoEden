@@ -64,6 +64,12 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
 typedef void (*eden_found_file)(void* user, const char* path);
 int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char* game_dir, const char* keys_dir,
                           eden_found_file found, void* user);
+// Whether deleting a game's own file cannot take another game with it: every title the container
+// holds has the game's base title ID, so a game packed together with another one is kept. Unlike
+// eden_game_title_id, which names one Program Title ID for the Library, this checks all of them.
+// Nonzero when the whole file may be deleted; 0 when it holds another game's content (or could not
+// be read) and has to be kept.
+int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir);
 // For a base game: the newest update's display version (empty without one) and its DLC count.
 // Returns nonzero when either exists.
 int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count);
