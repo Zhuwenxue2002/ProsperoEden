@@ -1709,7 +1709,9 @@ for name, index, expected in (
     ('vk_fence_manager', 6, 1), ('vk_buffer_cache', 7, 3),
     ('vk_texture_cache', 8, 2), ('vk_swapchain', 9, 6),
     ('vk_descriptor_buffer', 10, 2), ('vk_multi_range_buffer', 11, 1),
-    ('vk_compute_pass', 12, 1),
+    # 8caacfe removed the ASTC decode's scheduler.Finish(); keep the check so a wait that comes
+    # back in this file fails the configure instead of being timed as if it were the old one.
+    ('vk_compute_pass', 12, 0),
 ):
     relative = f'src/video_core/renderer_vulkan/{name}.cpp'
     destination = 'vulkan_swapchain.cpp' if name == 'vk_swapchain' else name + '_cost.cpp'
@@ -1720,13 +1722,11 @@ for name, index, expected in (
     matches = list(re.finditer(pattern, text))
     if len(matches) != expected:
         raise RuntimeError(f'Wait-site anchors changed: {name}: {len(matches)} != {expected}')
+    if not matches:
+        # Nothing to time in this file: compile upstream's copy instead of generating one.
+        continue
     text = re.sub(pattern, lambda m: m[1] + '{ auto timer = Eden::Performance::VulkanTimer('
                   + str(index) + '); ' + m[2] + ' }', text)
-    if name == 'vk_compute_pass':
-        # ASTC decode has no CPU consumer. Its existing image barrier orders
-        # later shaders, and staging/descriptor reuse is protected by ticks.
-        text = text.replace('VulkanTimer(12); scheduler.Finish();',
-                            'VulkanTimer(12); scheduler.Flush();')
     for probe_old, probe_new in probes.get(name, []):
         if text.count(probe_old) != 1:
             raise RuntimeError(f'Probe anchor changed: {name}: {probe_old[:60]}')

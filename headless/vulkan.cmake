@@ -11,6 +11,11 @@ endif()
 option(EDEN_PS5_FRAMEGEN "Build Eden's Lossless Scaling frame generation (LSFG)" ON)
 execute_process(COMMAND python3 "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PROJECT_SOURCE_DIR}" "${PORT_BUILD_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+# The generated common/frontend/emu_window.h adds WindowSystemType::PS5. common compiles
+# emu_window.cpp from that header while core, video_core and the frontend include it, so every
+# one of them has to resolve it to the same file: two copies would be two enum definitions in
+# one program.
+target_include_directories(common BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${EDEN_PORT_DIR}/vulkan_hud.vert" "${EDEN_PORT_DIR}/vulkan_hud.frag"
@@ -41,7 +46,7 @@ list(APPEND video_sources "${PORT_BUILD_DIR}/vulkan_instance.cpp" "${PORT_BUILD_
     "${PORT_BUILD_DIR}/vulkan_library.cpp" "${EDEN_PORT_DIR}/vulkan_surface.cpp" "${EDEN_PORT_DIR}/vulkan_allocator.cpp"
     "${PORT_BUILD_DIR}/vulkan_present_manager.cpp" "${PORT_BUILD_DIR}/vulkan_swapchain.cpp"
     "${PORT_BUILD_DIR}/vulkan_query_cache.cpp")
-foreach(name vk_fence_manager vk_buffer_cache vk_texture_cache vk_descriptor_buffer vk_multi_range_buffer vk_compute_pass vk_graphics_pipeline vk_compute_pipeline vk_pipeline_cache)
+foreach(name vk_fence_manager vk_buffer_cache vk_texture_cache vk_descriptor_buffer vk_multi_range_buffer vk_graphics_pipeline vk_compute_pipeline vk_pipeline_cache)
     list(REMOVE_ITEM video_sources renderer_vulkan/${name}.cpp)
     list(APPEND video_sources "${PORT_BUILD_DIR}/${name}_cost.cpp")
 endforeach()

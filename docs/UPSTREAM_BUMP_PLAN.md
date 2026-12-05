@@ -251,7 +251,9 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
 | Eden (the emulator core) | `4089cfc` 2026-11-20 | `8caacfe` 2026-12-05 | 33 commits; one 495-file library refactor |
 
 - **Three fixes reach code the port runs.** `58304586d` (#4752) drops the `scheduler.Finish()`
-  that made every ASTC decode wait for the GPU; `467ab6441` (#4546) fixes
+  that made every ASTC decode wait for the GPU. The wait site is gone, so `prepare-vulkan-port.py`
+  now requires zero `scheduler.Wait`/`Finish` calls in `vk_compute_pass.cpp`, no longer rewrites
+  `Finish()` to `Flush()`, and stops generating a copy of that file. `467ab6441` (#4546) fixes
   `ReinterpretImage`, `PendingDownload` and `MarkModification` in the Vulkan texture cache;
   `33bd5c78d` (#4804) makes an npad disconnect reach the application when more than one
   applet-resource is in use. The npad fix lands in `npad.cpp`, a file the port already derives,
@@ -271,7 +273,10 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
   resource_manager), which now rewrite `core` instead of `hid_core`; the `play_time_manager.cpp`
   line leaves that file because upstream compiles it in `core` itself; and two anchors in
   `tools/prepare-vulkan-port.py` (`src/common/frontend/emu_window.h` and the
-  `common/frontend/framebuffer_layout.h` include).
+  `common/frontend/framebuffer_layout.h` include). The generated window header is added to
+  `common`'s own include path in `headless/vulkan.cmake`: `common` now compiles
+  `emu_window.cpp`, and it has to see the same `WindowSystemType::PS5` enum as `core`,
+  `video_core` and the frontend, or the program carries two definitions.
   The six patches in `tools/eden-patches/` apply unchanged, and the npad injection anchors still
   match in the moved file.
 - **Nothing else moves.** `frozen` leaves Eden's dependency manifest (the port never used it),
