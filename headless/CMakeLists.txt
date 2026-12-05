@@ -1362,8 +1362,6 @@ write_derived("${PORT_BUILD_DIR}/application_functions.cpp" "${app_functions_sou
 list(REMOVE_ITEM core_sources "hle/service/am/service/application_functions.cpp")
 list(APPEND core_sources "${PORT_BUILD_DIR}/application_functions.cpp")
 set_property(TARGET core PROPERTY SOURCES "${core_sources}")
-# Core's NS query service owns this implementation from frontend_common.
-target_sources(core PRIVATE "${PROJECT_SOURCE_DIR}/src/frontend_common/play_time_manager.cpp")
 
 # Load() already resolves the ID into its per-load parameters. Reuse it for
 # overrides instead of reading again into an uninitialized persistent field.
@@ -1730,13 +1728,13 @@ list(APPEND core_sources "${PORT_BUILD_DIR}/nvdrv_container.cpp")
 set_property(TARGET core PROPERTY SOURCES "${core_sources}")
 # Finalize alone leaves both event references and its owner process open.
 # Use the same paired close as the other HID event owners.
-file(READ "${PROJECT_SOURCE_DIR}/src/hid_core/resource_manager.cpp" hid_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/hid/resource_manager.cpp" hid_source)
 string(REPLACE "input_event->Finalize(system.Kernel());" "service_context.CloseEvent(input_event);" hid_source "${hid_source}")
 write_derived("${PORT_BUILD_DIR}/resource_manager.cpp" "${hid_source}")
-get_target_property(hid_sources hid_core SOURCES)
-list(REMOVE_ITEM hid_sources resource_manager.cpp)
+get_target_property(hid_sources core SOURCES)
+list(REMOVE_ITEM hid_sources hle/service/hid/resource_manager.cpp)
 list(APPEND hid_sources "${PORT_BUILD_DIR}/resource_manager.cpp")
-set_property(TARGET hid_core PROPERTY SOURCES "${hid_sources}")
+set_property(TARGET core PROPERTY SOURCES "${hid_sources}")
 
 # Clang 18 trips over libstdc++ range constraints for implicit vector-to-span
 # conversions inside these generic lambdas. Use the equivalent pointer/count
@@ -2311,7 +2309,7 @@ set_property(TARGET hid_core PROPERTY SOURCES "${controller_sources}")
 # through its null device. Buttons rarely changed in that window; the motion sensors change with
 # every sample, so a game that registers a second applet resource crashed a few seconds after it
 # started (seen on the console: page fault in NPad::ControllerUpdate from the pad thread).
-file(READ "${PROJECT_SOURCE_DIR}/src/hid_core/resources/npad/npad.cpp" npad_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/hid/resources/npad/npad.cpp" npad_source)
 set(npad_update "        auto& controller = controller_data[aruid_index][controller_idx];\n        const auto is_connected = controller.device->IsConnected();")
 string(FIND "${npad_source}" "${npad_update}" npad_update_at)
 if(npad_update_at LESS 0)
@@ -2332,10 +2330,10 @@ string(REPLACE "${npad_entry}"
     "${npad_entry}    if (applet_resource_holder.applet_resource == nullptr) {\n        return;  // ProsperoEden: the HID service has not set this NPad up yet\n    }\n"
     npad_source "${npad_source}")
 write_derived("${PORT_BUILD_DIR}/npad.cpp" "${npad_source}")
-get_target_property(npad_sources hid_core SOURCES)
+get_target_property(npad_sources core SOURCES)
 list(FILTER npad_sources EXCLUDE REGEX "(^|/)npad\\.cpp$")
 list(APPEND npad_sources "${PORT_BUILD_DIR}/npad.cpp")
-set_property(TARGET hid_core PROPERTY SOURCES "${npad_sources}")
+set_property(TARGET core PROPERTY SOURCES "${npad_sources}")
 add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_haptics.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/input_engine.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/input_poller.cpp"
@@ -2804,7 +2802,7 @@ string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
                     for (u64 address = write.address; address < write.end;) {
                         const u64 size = std::min<u64>(write.end - address,
                                                   region_size - (address & (region_size - 1)));
-                        system.GetGPUDirtyMemoryManager()[core].Collect(address, size);
+                        system.MarkGPUDirtyMemory(core, address, size);
                         address += size;
                     }
                 }
@@ -2813,7 +2811,7 @@ string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
     }
 ]=] gpu_memory_source "${gpu_memory_source}")
 write_derived("${PORT_BUILD_DIR}/memory_manager.cpp"
-    "#include <atomic>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/core.h\"\n#include \"core/gpu_dirty_memory_manager.h\"\n${gpu_memory_source}")
+    "#include <atomic>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${gpu_memory_source}")
 list(REMOVE_ITEM video_sources memory_manager.cpp)
 list(APPEND video_sources "${PORT_BUILD_DIR}/memory_manager.cpp")
 if(EDEN_DEV_PROFILE)

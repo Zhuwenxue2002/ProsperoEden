@@ -237,10 +237,71 @@ secondary inputs are behind their latest release. This layer closes that gap; it
 Green means everything Layer 3 required, plus the same smoke set on the console. Builds and host
 checks run on GitHub Actions only; the local checkout is not a build environment.
 
+## Layer 5 — Eden's December refactor (2026-12-05)
+
+Layer 4 leaves Eden at `4089cfc`. Eden's master has moved 33 commits further, and one of them
+reorganises the libraries the port's injections are written against. Nothing else in the pin
+table moves: Mesa, PS5_Vulkan, MihawkGen, ps5-opengl, pacbrew, HarfBuzz and ShadowMountPlus are
+at their newest release, PS5_PayloadSDK stays where the PS5_Vulkan recipe pins it, and the files
+the port takes from ps5-homebrew-ui are unchanged at its newer HEAD. FFmpeg's own master has
+moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move either.
+
+| Input | Now | Newest | Note |
+|---|---|---|---|
+| Eden (the emulator core) | `4089cfc` 2026-11-20 | `8caacfe` 2026-12-05 | 33 commits; one 495-file library refactor |
+
+- **Three fixes reach code the port runs.** `58304586d` (#4752) removes the `scheduler.Finish()`
+  that upstream called after every ASTC decode. The port had already replaced that wait with an
+  asynchronous `scheduler.Flush()`, so on the console this bump removes the separate command
+  submission itself, not a wait: `prepare-vulkan-port.py` now requires zero
+  `scheduler.Wait`/`Finish` calls in `vk_compute_pass.cpp`, no longer rewrites `Finish()` to
+  `Flush()`, and stops generating a copy of that file. `467ab6441` (#4546) fixes
+  `ReinterpretImage`, `PendingDownload` and `MarkModification` in the Vulkan texture cache;
+  `33bd5c78d` (#4804) makes an npad disconnect reach the application when more than one
+  applet-resource is in use. The npad fix lands in `npad.cpp`, a file the port already derives,
+  so it arrives with the bump rather than as a patch. The other thirty commits are build hygiene
+  (clang-cl and macOS cross toolchains, CPMUtil, getopt, dependency metadata, GCC and
+  third-party warning audits), Qt/Android/desktop work, translations and docs.
+- **The library refactor is the cost.** `630fe6137` (#4746, "Remove cross-dependencies between
+  libraries") touches 495 files and moves the headers the port names: `src/core/frontend/*` to
+  `src/common/frontend/*`, `src/hid_core/resources/**` to `src/core/hle/service/hid/resources/**`,
+  `src/frontend_common/play_time_manager.*` to `src/core/play_time_manager.*`, and
+  `src/core/hle/result.h` / `src/core/guest_memory.h` to `src/common/`. `npad.cpp` and
+  `resource_manager.cpp` also leave the `hid_core` target for `core`. Namespaces are unchanged,
+  so this is include and target plumbing, not a rewrite.
+- **What the port follows.** Five `#include` lines in `headless/main.cpp` and one each in
+  `headless/graphics.cpp`, `headless/graphics.h` and `headless/vulkan_surface.cpp`; two
+  `file(READ)` paths and their `REMOVE_ITEM` entries in `headless/CMakeLists.txt` (npad,
+  resource_manager), which now rewrite `core` instead of `hid_core`; the `play_time_manager.cpp`
+  line leaves that file because upstream compiles it in `core` itself; and two anchors in
+  `tools/prepare-vulkan-port.py` (`src/common/frontend/emu_window.h` and the
+  `common/frontend/framebuffer_layout.h` include). The generated window header is added to
+  `common`'s own include path in `headless/vulkan.cmake`: `common` now compiles
+  `emu_window.cpp`, and it has to see the same `WindowSystemType::PS5` enum as `core`,
+  `video_core` and the frontend, or the program carries two definitions.
+  The six existing patches apply unchanged, and the npad injection anchors still match in the
+  moved file. Three more places follow the Host split: the PS5 audio sink takes
+  `AudioCore::Host&` in `headless/devices.h` and `headless/audio.cpp` (the sink interface and
+  `SinkStream` constructor changed), `headless/macro_recovery.cmake` matches
+  `MacroJIT_SendThunk(VideoCore::Host*, ...)`, and a new patch
+  `tools/eden-patches/07-video-host-dirty-memory.diff` adds
+  `VideoCore::Host::MarkGPUDirtyMemory`, forwarded by `Core::System`, so the generated
+  `memory_manager.cpp` no longer reaches for `GetGPUDirtyMemoryManager()`.
+- **Nothing else moves.** `frozen` leaves Eden's dependency manifest (the port never used it),
+  discord-rpc gets a commit bump for desktop builds, and `web_service` becomes a C++20 module
+  set; the PS5 build does not compile `web_service`, so the module machinery does not reach it.
+  Eden's own xbyak, Boost and FFmpeg pins are unchanged.
+- **Still carried, not fixed.** The settings race recorded against `4089cfc` in
+  `UPSTREAM_FIX_QUEUE.md` is still present: `settings_setting.h` has no atomic or lock in
+  `8caacfe`. The bump neither fixes it nor makes it worse.
+
+Green means everything Layer 4 required, plus the same smoke set on the console. Builds and host
+checks run on GitHub Actions only; the local checkout is not a build environment.
+
 ## The pin sweep, so nothing is missed
 
-A git input's pin lives in six places in this repository, and `make deps-status` only knows about
-one of them. For Eden, moving the pin means all six, or the build fetches one revision and
+A git input's pin lives in five places in this repository, and `make deps-status` only knows about
+one of them. For Eden, moving the pin means all five, or the build fetches one revision and
 describes another:
 
 | File | What to change |
@@ -248,12 +309,12 @@ describes another:
 | `tools/deps.json` | `url` (the archive for that commit), `sha256`, `save`, `extract`, `creates` |
 | `UPSTREAM.json` | `eden_commit`, and the archive's name and digest under `archives` |
 | `tools/prepare-build.sh` | `eden_archive=eden-<short>.tar.gz`, and the commit written to `GIT-COMMIT` |
-| `tools/build-headless-host.sh` | the archive name in its staleness check and its extract, `GIT-COMMIT`, and the `mirror-<full sha>` path its ffmpeg step reads |
 | `tools/check-native-queue-probe.py` | the `-I …/.deps/mirror-<full sha>/src` include path |
 | `tools/ci/build-release.sh` | the `eden-<short>.tar.gz` glob in the dev-checkout reuse list |
 
-Plus prose that names the commit and should not go stale: `docs/BUILDING.md`,
-`docs/MULTIPLAYER_IMPLEMENTATION.md`.
+`tools/build-headless-host.sh` left with the host test suite, so it no longer holds a pin. Prose
+that names the current commit and should not go stale: `docs/BUILDING.md`; the commit named in
+`docs/MULTIPLAYER_IMPLEMENTATION.md` is a historical rebase note and stays as it is.
 
 **Take the digest from the URL the manifest pins, byte for byte.** The same commit served as
 `https://github.com/…/archive/<sha>.tar.gz` and as

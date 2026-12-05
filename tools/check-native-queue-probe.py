@@ -70,7 +70,7 @@ int main() {
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'probe'
     subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror',
-                    '-I'+str(root/'.deps/mirror-4089cfcffd66a0907dd8b70293b8b954527a0973/src'),
+                    '-I'+str(root/'.deps/mirror-8caacfe80d70fb09f155f8d547b421666f564520/src'),
                     '-x','c++','-o',str(exe),'-'],input=code,text=True,check=True)
     subprocess.run([str(exe)],check=True,stdout=subprocess.DEVNULL)
 print('Native queue probe PASS: 64 cases, packet ABI, submit failure/timeout preserve GPU allocations')

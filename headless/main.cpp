@@ -77,8 +77,8 @@ extern "C" std::int32_t sceKernelAvailableFlexibleMemorySize(std::size_t*);
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/cpu_manager.h"
-#include "core/frontend/emu_window.h"
-#include "core/frontend/graphics_context.h"
+#include "common/frontend/emu_window.h"
+#include "common/frontend/graphics_context.h"
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/frontend/applets.h"
 #include "core/file_sys/registered_cache.h"
@@ -92,9 +92,9 @@ extern "C" std::int32_t sceKernelAvailableFlexibleMemorySize(std::size_t*);
 #pragma GCC diagnostic ignored "-Wunused-private-field"
 #include "core/hle/service/hid/hid_server.h"
 #include "core/hle/service/sm/sm.h"
-#include "hid_core/resource_manager.h"
-#include "hid_core/resources/applet_resource.h"
-#include "hid_core/resources/npad/npad.h"
+#include "core/hle/service/hid/resource_manager.h"
+#include "core/hle/service/hid/resources/applet_resource.h"
+#include "core/hle/service/hid/resources/npad/npad.h"
 #pragma GCC diagnostic pop
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"

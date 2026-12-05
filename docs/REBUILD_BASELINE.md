@@ -366,3 +366,11 @@
 - 云端构建：[run 44902911158](https://github.com/Zhuwenxue2002/ProsperoEden/actions/runs/44902911158)，`success`（attempt 2）；`ProsperoEden-v1.005.000.zip` sha256 `60f0fb009f78c859052ed0b25f21b11647e722db8f5a9c1d040672a122470093`，76 个条目、全部 0777，ZIP 与校验和检查通过。
 - 构建后检查：Sparse header、multiplayer derived headers、NSO loader、JIT 预算与生产 alias、性能设置、启动检查、native package inventory 等全部 PASS；`check-performance.py` 的 `ARM32/ARM64 JIT budgets and development-only CPU sampling PASS`。
 - 真机：待测（同一台 PS5、同一组场景）。
+
+### L5 Eden 十二月重构 — 待验收
+
+- 依赖变化：Eden `4089cfc` → `8caacfe`（33 个提交）；其余基座保持 L4 版本：PS5_Mesa、PS5_Vulkan、PS5_MihawkGen、ps5-opengl、pacbrew、HarfBuzz、ShadowMountPlus 与 nlohmann/json 均已是最新，PS5_PayloadSDK 仍按 PS5_Vulkan 配方钉 `b83202be`，ps5-homebrew-ui 取用文件在最新 HEAD 未变。
+- 适配：上游 #4746 把 `src/core/frontend/*` 移到 `src/common/frontend/*`、`src/hid_core/resources/**` 移到 `src/core/hle/service/hid/resources/**`、`src/frontend_common/play_time_manager.*` 移到 `src/core/`；端口改 5 处 `headless/main.cpp` include 与 `graphics.cpp`、`graphics.h`、`vulkan_surface.cpp` 各一处，npad / resource_manager 注入从 `hid_core` 改挂 `core` target，`prepare-vulkan-port.py` 两个锚点跟随新路径，并把生成的 `common/frontend/emu_window.h` 加进 `common` 的 include 路径（`common` 现在自己编 `emu_window.cpp`，必须和 core / video_core / 前端看到同一份枚举）。ASTC 等待点在 `8caacfe` 已删除，`vk_compute_pass.cpp` 的等待点预期改为 0，旧的 `Finish()`→`Flush()` 替换和该文件的生成副本一并删除。音频适配器改用 `AudioCore::Host&`（`devices.h` 声明、`audio.cpp` 定义与两个流构造函数），宏恢复脚本匹配 `MacroJIT_SendThunk(VideoCore::Host*, ...)`，并新增 `07-video-host-dirty-memory.diff`：给 `VideoCore::Host` 加 `MarkGPUDirtyMemory`、由 `Core::System` 转发到现有 `GPUDirtyMemoryManager::Collect`，注入的 `memory_manager.cpp` 改调它。7 个 `tools/eden-patches/*.diff` 在新树上全部应用。
+- 功能变化：ASTC 解码后不再单独提交一次 GPU 命令（旧端口已把 `Finish()` 换成异步 `Flush()`，这次连提交一并去掉）；Vulkan texture cache 的 `ReinterpretImage` / `PendingDownload` 修复；多 applet-resource 场景的 npad 断开事件能到达应用。
+- 云端构建：待 GitHub Actions Release build。
+- 真机：待测（同一台 PS5、同一组场景）。

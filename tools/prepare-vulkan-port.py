@@ -16,7 +16,7 @@ def adapt(relative, destination, replacements):
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
-adapt('src/core/frontend/emu_window.h', 'include/core/frontend/emu_window.h',
+adapt('src/common/frontend/emu_window.h', 'include/common/frontend/emu_window.h',
       [('    Xcb,', '    Xcb,\n    PS5,')])
 adapt('src/video_core/renderer_vulkan/vk_rasterizer.cpp', 'vulkan_rasterizer.cpp', [
     # Compute synchronization (dev_vulkan.h compute_barriers): indirect
@@ -910,8 +910,8 @@ adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.h',
      '    vk::DescriptorSets hud_sets;'),
 ])
 adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.cpp', 'vulkan_window_adapt_pass.cpp', [
-    ('#include "core/frontend/framebuffer_layout.h"',
-     '#include "core/frontend/framebuffer_layout.h"\n#include "hud.h"\n#include "loading_art.h"\n'
+    ('#include "common/frontend/framebuffer_layout.h"',
+     '#include "common/frontend/framebuffer_layout.h"\n#include "hud.h"\n#include "loading_art.h"\n'
      '#include "vulkan_hud_shaders.h"'),
     ('const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels) {',
      'const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels, MemoryAllocator* hud_memory) {'),
@@ -1709,7 +1709,9 @@ for name, index, expected in (
     ('vk_fence_manager', 6, 1), ('vk_buffer_cache', 7, 3),
     ('vk_texture_cache', 8, 2), ('vk_swapchain', 9, 6),
     ('vk_descriptor_buffer', 10, 2), ('vk_multi_range_buffer', 11, 1),
-    ('vk_compute_pass', 12, 1),
+    # 8caacfe removed the ASTC decode's scheduler.Finish(); keep the check so a wait that comes
+    # back in this file fails the configure instead of being timed as if it were the old one.
+    ('vk_compute_pass', 12, 0),
 ):
     relative = f'src/video_core/renderer_vulkan/{name}.cpp'
     destination = 'vulkan_swapchain.cpp' if name == 'vk_swapchain' else name + '_cost.cpp'
@@ -1720,13 +1722,11 @@ for name, index, expected in (
     matches = list(re.finditer(pattern, text))
     if len(matches) != expected:
         raise RuntimeError(f'Wait-site anchors changed: {name}: {len(matches)} != {expected}')
+    if not matches:
+        # Nothing to time in this file: compile upstream's copy instead of generating one.
+        continue
     text = re.sub(pattern, lambda m: m[1] + '{ auto timer = Eden::Performance::VulkanTimer('
                   + str(index) + '); ' + m[2] + ' }', text)
-    if name == 'vk_compute_pass':
-        # ASTC decode has no CPU consumer. Its existing image barrier orders
-        # later shaders, and staging/descriptor reuse is protected by ticks.
-        text = text.replace('VulkanTimer(12); scheduler.Finish();',
-                            'VulkanTimer(12); scheduler.Flush();')
     for probe_old, probe_new in probes.get(name, []):
         if text.count(probe_old) != 1:
             raise RuntimeError(f'Probe anchor changed: {name}: {probe_old[:60]}')

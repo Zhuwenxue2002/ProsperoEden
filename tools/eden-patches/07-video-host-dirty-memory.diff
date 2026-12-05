@@ -1,0 +1,36 @@
+--- a/src/video_core/host.h
++++ b/src/video_core/host.h
+@@ -33,6 +33,9 @@
+     [[nodiscard]] virtual Core::Memory::GuestMemoryAccess& ApplicationGuestMemory() = 0;
+     virtual void RegisterHostThread() = 0;
+     virtual void GatherGPUDirtyMemory(std::function<void(PAddr, size_t)>& callback) = 0;
++    /// Marks a CPU-written range as dirty for one GPU dirty-memory manager. The port replays
++    /// deferred guest writes from the GPU thread, where only this interface is available.
++    virtual void MarkGPUDirtyMemory(u32 core, PAddr address, size_t size) = 0;
+     [[nodiscard]] virtual u64 GPUTicks() = 0;
+     virtual void EndGameFrame() = 0;
+ 
+--- a/src/core/core.h
++++ b/src/core/core.h
+@@ -228,6 +228,8 @@
+ 
+     void GatherGPUDirtyMemory(std::function<void(PAddr, size_t)>& callback) override;
+ 
++    void MarkGPUDirtyMemory(u32 core, PAddr address, size_t size) override;
++
+     [[nodiscard]] size_t GetCurrentHostThreadID() const;
+ 
+     /// Gets and resets core performance statistics
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -646,6 +646,10 @@
+     }
+ }
+ 
++void System::MarkGPUDirtyMemory(u32 core, PAddr address, size_t size) {
++    impl->gpu_dirty_memory_managers[core].Collect(address, size);
++}
++
+ PerfStatsResults System::GetAndResetPerfStats() {
+     return impl->GetAndResetPerfStats();
+ }

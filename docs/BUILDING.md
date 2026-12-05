@@ -49,13 +49,14 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `4089cfcffd66a0907dd8b70293b8b954527a0973` (GitHub mirror archive), with
+- **Eden** at commit `8caacfe80d70fb09f155f8d547b421666f564520` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
   (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,
   bounds-checked shader local memory, CPU reads of GPU-cached pages without reactive
-  flushing, and the PS5 file-read path. Upstream's mmap() prefaults whole files (the
+  flushing, the PS5 file-read path, and one `VideoCore::Host` entry the deferred-write
+  replay marks dirty ranges through. Upstream's mmap() prefaults whole files (the
   launcher's game scan exhausted the console's finite memory), so read-only files use the
   port's 1 MiB block cache and pread() instead.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.

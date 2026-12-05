@@ -20,7 +20,7 @@ namespace {
 // chat, for one) crashed on the AudioManager thread. Release silence of the requested length.
 class SilentInputStream final : public SinkStream {
 public:
-    explicit SilentInputStream(Core::System& system) : SinkStream{system, StreamType::In} {}
+    explicit SilentInputStream(AudioCore::Host& system) : SinkStream{system, StreamType::In} {}
     void AppendBuffer(SinkBuffer&, std::span<s16>) override {}
     std::vector<s16> ReleaseBuffer(u64 num_samples) override {
         return std::vector<s16>(num_samples, 0);
@@ -28,7 +28,7 @@ public:
 };
 } // namespace
 
-AudioStream::AudioStream(Core::System& system, u32 channels, const std::string& name_, StreamType type)
+AudioStream::AudioStream(AudioCore::Host& system, u32 channels, const std::string& name_, StreamType type)
     : SinkStream{system, type} {
     if (type == StreamType::In || (channels != 1 && channels != 2 && channels != 6))
         throw std::invalid_argument("Unsupported AudioOut stream format");
@@ -109,7 +109,7 @@ void AudioStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     if (failed || handle < 0) throw std::runtime_error("AudioOut stream is unavailable");
     SinkStream::AppendBuffer(buffer, samples);
 }
-SinkStream* AudioSink::AcquireSinkStream(Core::System& system, u32 channels,
+SinkStream* AudioSink::AcquireSinkStream(AudioCore::Host& system, u32 channels,
                                         const std::string& name, StreamType type) {
     system_channels = channels;
     // Microphone capture is outside this output adapter.
