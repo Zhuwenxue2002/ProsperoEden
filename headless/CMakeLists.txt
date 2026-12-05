@@ -2686,12 +2686,15 @@ if(EDEN_PS5_OPENGL)
     endif()
     string(REPLACE "${old_gpu_shutdown}"
         "    void NotifyShutdown() {\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
-    # In-flight guest waits must also unwind before Stop can join the worker.
+    # In-flight guest waits must also unwind before Stop can join the worker. VideoCore::Host
+    # carries no shutdown flag of its own; it offers IsPoweredOn, which upstream's own
+    # DmaPusher::DispatchCalls loop uses for the same purpose, and Core::System clears it in
+    # ShutdownMainProcess before the GPU thread stops.
     foreach(unit dma_pusher engines/puller)
         file(READ "${PROJECT_SOURCE_DIR}/src/video_core/${unit}.cpp" command_source)
         string(REPLACE "        sync_cv.wait(lk, [this]() { return synced; });"
-            "        while (!synced && !system.IsShuttingDown())\n            sync_cv.wait_for(lk, std::chrono::milliseconds(10));\n        if (system.IsShuttingDown()) return false;" command_source "${command_source}")
-        string(REPLACE "    while (word != value) {" "    while (word != value && !dma_pusher.system.IsShuttingDown()) {" command_source "${command_source}")
+            "        while (!synced && system.IsPoweredOn())\n            sync_cv.wait_for(lk, std::chrono::milliseconds(10));\n        if (!system.IsPoweredOn()) return false;" command_source "${command_source}")
+        string(REPLACE "    while (word != value) {" "    while (word != value && dma_pusher.system.IsPoweredOn()) {" command_source "${command_source}")
         if(unit STREQUAL "dma_pusher")
             # Guest writes queued while a cache lock was held (performance.h cpu_write_defer) reach the
             # caches before the GPU thread runs work submitted after them (FlushCaching runs the queue).

@@ -68,7 +68,7 @@ code=r'''
 #include <mutex>
 #include <thread>
 using u32=unsigned;
-struct System{std::atomic_bool stop{};bool IsShuttingDown(){return stop;}};
+struct System{std::atomic_bool stop{};bool IsPoweredOn(){return !stop;}};
 struct DMA {System system;std::mutex sync_mutex;std::condition_variable sync_cv;bool synced{};
 bool Wait(){
 '''+wait+r'''
