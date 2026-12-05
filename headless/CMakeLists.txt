@@ -1715,12 +1715,14 @@ set_property(TARGET core PROPERTY SOURCES "${core_sources}")
 # Retain the process across that interval, including service shutdown ordering.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvdrv/core/container.cpp" nvcontainer)
 string(PREPEND nvcontainer "#include \"core/core.h\"\n#include <utility>\n")
+# Host1x::System() is the VideoCore::Host interface; the emulator's one implementation is
+# Core::System, which carries the kernel the process reference needs.
 string(REPLACE "    session.is_active = true;"
-    "    process->Open(impl->host1x.System().Kernel()); // Paired with the final CloseSession after SMMU unregistration.\n    session.is_active = true;" nvcontainer "${nvcontainer}")
+    "    process->Open(static_cast<Core::System&>(impl->host1x.System()).Kernel()); // Paired with the final CloseSession after SMMU unregistration.\n    session.is_active = true;" nvcontainer "${nvcontainer}")
 string(REPLACE "void Container::CloseSession(SessionId session_id) {\n    std::scoped_lock lk(impl->session_guard);"
     "void Container::CloseSession(SessionId session_id) {\n    std::unique_lock lk(impl->session_guard);" nvcontainer "${nvcontainer}")
 string(REPLACE "    impl->id_pool.emplace_front(session_id.id);"
-    "    impl->id_pool.emplace_front(session_id.id);\n    auto* process = std::exchange(session.process, nullptr);\n    lk.unlock(); // Process finalization may close other services.\n    process->Close(impl->host1x.System().Kernel());" nvcontainer "${nvcontainer}")
+    "    impl->id_pool.emplace_front(session_id.id);\n    auto* process = std::exchange(session.process, nullptr);\n    lk.unlock(); // Process finalization may close other services.\n    process->Close(static_cast<Core::System&>(impl->host1x.System()).Kernel());" nvcontainer "${nvcontainer}")
 write_derived("${PORT_BUILD_DIR}/nvdrv_container.cpp" "${nvcontainer}")
 get_target_property(core_sources core SOURCES)
 list(REMOVE_ITEM core_sources hle/service/nvdrv/core/container.cpp)

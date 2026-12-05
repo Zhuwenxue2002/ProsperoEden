@@ -21,8 +21,8 @@ struct SessionId {size_t id;};
 struct Mapper {DAddr GetRegionStart(){return 4096;}size_t GetRegionSize(){return 4096;}};
 struct Session {SessionId id;Kernel::KProcess* process;Core::Asid asid;bool has_preallocated_area{};std::unique_ptr<Mapper> mapper;bool is_active{};int ref_count{};Session(SessionId i,Kernel::KProcess*p,Core::Asid a):id(i),process(p),asid(a){}};
 struct Smmu {std::vector<Kernel::KProcess*> owners;Core::Asid RegisterProcess(int*p){for(size_t i=0;i<owners.size();++i)if(&owners[i]->memory==p){owners[i]->registered=true;return {i};}assert(false);return{};}void UnregisterProcess(Core::Asid a){assert(owners[a.id]->refs);owners[a.id]->registered=false;}void Free(DAddr,size_t){}};
-struct SystemType {int Kernel(){return 0;}};
-struct Host {Smmu smmu;SystemType sys;Smmu& MemoryManager(){return smmu;}SystemType& System(){return sys;}};
+namespace Core {struct System {int Kernel(){return 0;}};}
+struct Host {Smmu smmu;Core::System sys;Smmu& MemoryManager(){return smmu;}Core::System& System(){return sys;}};
 struct Impl {std::mutex session_guard;std::deque<Session> sessions;std::deque<size_t> id_pool;size_t new_ids=0;Host host1x;struct File{Impl*p;void UnmapAllHandles(SessionId id){assert(p->sessions[id.id].process->refs>0);assert(p->sessions[id.id].process->memory==7);}} file{this};};
 struct Container {Impl storage;Impl*impl=&storage;SessionId OpenSession(Kernel::KProcess*);void CloseSession(SessionId);};
 '''+opening+closing+r'''
