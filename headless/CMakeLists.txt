@@ -2802,7 +2802,7 @@ string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
                     for (u64 address = write.address; address < write.end;) {
                         const u64 size = std::min<u64>(write.end - address,
                                                   region_size - (address & (region_size - 1)));
-                        system.GetGPUDirtyMemoryManager()[core].Collect(address, size);
+                        system.MarkGPUDirtyMemory(core, address, size);
                         address += size;
                     }
                 }
@@ -2811,7 +2811,7 @@ string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
     }
 ]=] gpu_memory_source "${gpu_memory_source}")
 write_derived("${PORT_BUILD_DIR}/memory_manager.cpp"
-    "#include <atomic>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/core.h\"\n#include \"core/gpu_dirty_memory_manager.h\"\n${gpu_memory_source}")
+    "#include <atomic>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${gpu_memory_source}")
 list(REMOVE_ITEM video_sources memory_manager.cpp)
 list(APPEND video_sources "${PORT_BUILD_DIR}/memory_manager.cpp")
 if(EDEN_DEV_PROFILE)

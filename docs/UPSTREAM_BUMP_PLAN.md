@@ -277,8 +277,14 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
   `common`'s own include path in `headless/vulkan.cmake`: `common` now compiles
   `emu_window.cpp`, and it has to see the same `WindowSystemType::PS5` enum as `core`,
   `video_core` and the frontend, or the program carries two definitions.
-  The six patches in `tools/eden-patches/` apply unchanged, and the npad injection anchors still
-  match in the moved file.
+  The six existing patches apply unchanged, and the npad injection anchors still match in the
+  moved file. Three more places follow the Host split: the PS5 audio sink takes
+  `AudioCore::Host&` in `headless/devices.h` and `headless/audio.cpp` (the sink interface and
+  `SinkStream` constructor changed), `headless/macro_recovery.cmake` matches
+  `MacroJIT_SendThunk(VideoCore::Host*, ...)`, and a new patch
+  `tools/eden-patches/07-video-host-dirty-memory.diff` adds
+  `VideoCore::Host::MarkGPUDirtyMemory`, forwarded by `Core::System`, so the generated
+  `memory_manager.cpp` no longer reaches for `GetGPUDirtyMemoryManager()`.
 - **Nothing else moves.** `frozen` leaves Eden's dependency manifest (the port never used it),
   discord-rpc gets a commit bump for desktop builds, and `web_service` becomes a C++20 module
   set; the PS5 build does not compile `web_service`, so the module machinery does not reach it.

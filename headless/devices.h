@@ -143,7 +143,7 @@ private:
 
 class AudioStream final : public AudioCore::Sink::SinkStream {
 public:
-    AudioStream(Core::System&, u32 channels, const std::string&, AudioCore::Sink::StreamType);
+    AudioStream(AudioCore::Host&, u32 channels, const std::string&, AudioCore::Sink::StreamType);
     ~AudioStream() override;
     void Start(bool resume = false) override;
     void Stop() override;
@@ -163,7 +163,7 @@ private:
 
 class AudioSink final : public AudioCore::Sink::Sink {
 public:
-    AudioCore::Sink::SinkStream* AcquireSinkStream(Core::System&, u32, const std::string&,
+    AudioCore::Sink::SinkStream* AcquireSinkStream(AudioCore::Host&, u32, const std::string&,
                                                   AudioCore::Sink::StreamType) override;
     void CloseStream(AudioCore::Sink::SinkStream*) override;
     void CloseStreams() override { streams.clear(); }
