@@ -1,0 +1,27 @@
+--- a/src/core/hle/service/ssl/ssl_backend_openssl.cpp
++++ b/src/core/hle/service/ssl/ssl_backend_openssl.cpp
+@@ -157,7 +157,11 @@
+ 
+     Result SetHostName(const char* hostname) override {
+         if (!skip_cert_verification) {
++#if OPENSSL_VERSION_NUMBER >= 0x30600000L
+             if (!SSL_set1_dnsname(ssl, hostname)) {
++#else
++            if (!SSL_set1_host(ssl, hostname)) {
++#endif
+                 LOG_ERROR(Service_SSL, "SSL_set1_host({}) failed", hostname);
+                 return CheckOpenSSLErrors();
+             }
+@@ -189,8 +193,12 @@
+                     skip_cert_verification);
+         if (skip_cert_verification) {
+             SSL_set_verify(ssl, SSL_VERIFY_NONE, nullptr);
++#if OPENSSL_VERSION_NUMBER >= 0x30600000L
+             SSL_set1_ipaddr(ssl, nullptr);
+             SSL_set1_dnsname(ssl, nullptr);
++#else
++            SSL_set1_host(ssl, nullptr);
++#endif
+             SSL_set_hostflags(ssl, 0);
+         } else {
+             SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
