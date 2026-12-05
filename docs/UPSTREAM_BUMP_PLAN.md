@@ -250,10 +250,12 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
 |---|---|---|---|
 | Eden (the emulator core) | `4089cfc` 2026-11-20 | `8caacfe` 2026-12-05 | 33 commits; one 495-file library refactor |
 
-- **Three fixes reach code the port runs.** `58304586d` (#4752) drops the `scheduler.Finish()`
-  that made every ASTC decode wait for the GPU. The wait site is gone, so `prepare-vulkan-port.py`
-  now requires zero `scheduler.Wait`/`Finish` calls in `vk_compute_pass.cpp`, no longer rewrites
-  `Finish()` to `Flush()`, and stops generating a copy of that file. `467ab6441` (#4546) fixes
+- **Three fixes reach code the port runs.** `58304586d` (#4752) removes the `scheduler.Finish()`
+  that upstream called after every ASTC decode. The port had already replaced that wait with an
+  asynchronous `scheduler.Flush()`, so on the console this bump removes the separate command
+  submission itself, not a wait: `prepare-vulkan-port.py` now requires zero
+  `scheduler.Wait`/`Finish` calls in `vk_compute_pass.cpp`, no longer rewrites `Finish()` to
+  `Flush()`, and stops generating a copy of that file. `467ab6441` (#4546) fixes
   `ReinterpretImage`, `PendingDownload` and `MarkModification` in the Vulkan texture cache;
   `33bd5c78d` (#4804) makes an npad disconnect reach the application when more than one
   applet-resource is in use. The npad fix lands in `npad.cpp`, a file the port already derives,
