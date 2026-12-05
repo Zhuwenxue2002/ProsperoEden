@@ -1,5 +1,7 @@
 # Upstream fix queue
 
+> **2026-12-05 L5 目标**：Eden master 已到 `8caacfe`（`4089cfc` 之后 33 个提交，含 #4746 库解耦）；L5 的升级范围以 `UPSTREAM_BUMP_PLAN.md` 的 L5 节为准。
+>
 > **2026-11-21 L4 目标**：Eden master 已到 `4089cfc`（`d85bad892` 之后 7 个提交）；本文件仍以 2026-11-18 的 `67bada77` 调研为基线，L3/L4 的升级范围以 `UPSTREAM_BUMP_PLAN.md` 为准。
 >
 > **2026-11-20 边界修正**：按 `AGENTS.md`，本文件只作选版调研。原版 Eden 的通用缺陷由 Eden
@@ -306,7 +308,7 @@ trigger and the effect on the console so a later bump can check whether it is go
 
 | Eden | Trigger | What happens | Effect on the console |
 |---|---|---|---|
-| `4089cfc` | A speed change while a game runs: the port's Touchpad + D-pad Turbo/Slow/standard chord, and Eden's own desktop **Toggle Turbo/Slow Speed** shortcuts and Android speed toggles | `current_speed_mode`, `use_speed_limit`, `speed_limit`, `turbo_speed_limit` and `slow_speed_limit` are plain fields (`Setting::value` in `common/settings_setting.h`). The front end writes them while `Conductor::GetNextTicks`/`GetFramePeriodNs` (the VSync thread), `SpeedLimiter::DoSpeedLimiting` (`perf_stats.cpp`), `CoreTiming::GetClockTicks` (guest threads, when `sync_core_speed` is on) and `VkScheduler::Wait` (the GPU thread) read them, and `vk_swapchain.cpp` reads two of them when it chooses the present mode. No lock or atomic is involved, so the pairs are unsynchronized reads and writes — undefined behaviour, not a stale value by design. | A frame can be paced with a stale or half-applied limit (one frame at the previous or a mixed speed) right after a chord. No crash or data loss seen; the race comes from static review and the console has not shown a symptom yet. On a bump, check whether upstream makes these settings atomic or gives their reads one owner; until then the port keeps the accepted pin and does not patch Eden for it. |
+| `4089cfc`–`8caacfe` | A speed change while a game runs: the port's Touchpad + D-pad Turbo/Slow/standard chord, and Eden's own desktop **Toggle Turbo/Slow Speed** shortcuts and Android speed toggles | `current_speed_mode`, `use_speed_limit`, `speed_limit`, `turbo_speed_limit` and `slow_speed_limit` are plain fields (`Setting::value` in `common/settings_setting.h`). The front end writes them while `Conductor::GetNextTicks`/`GetFramePeriodNs` (the VSync thread), `SpeedLimiter::DoSpeedLimiting` (`perf_stats.cpp`), `CoreTiming::GetClockTicks` (guest threads, when `sync_core_speed` is on) and `VkScheduler::Wait` (the GPU thread) read them, and `vk_swapchain.cpp` reads two of them when it chooses the present mode. No lock or atomic is involved, so the pairs are unsynchronized reads and writes — undefined behaviour, not a stale value by design. | A frame can be paced with a stale or half-applied limit (one frame at the previous or a mixed speed) right after a chord. No crash or data loss seen; the race comes from static review and the console has not shown a symptom yet. Checked again at `8caacfe` (2026-12-05): `settings_setting.h` still has plain fields, so upstream has not fixed it; until it does, the port keeps the accepted pin and does not patch Eden for it. |
 
 Recorded 2026-11-22 from the P2 finding on the v1.005.002 Beta 1 candidate (`7a07c9a`).
 

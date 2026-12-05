@@ -12,8 +12,9 @@
 | L2 核心中间版 | 更新 Eden 至依赖替换前的 `8e81d8478`。按升级调研同步六处版本引用和归档校验值，逐项核对现有补丁、源码注入和 CMake 文本替换。上游已包含的修复记录对应提交，补丁队列仅用于核对缺口。完成真机验收后保留此提交作为回退点。 |
 | L3 目标核心 | 更新 Eden 至 `d85bad892`，处理 JSON、HTTP 和格式化依赖替换，再次验证补丁及注入点。用同一配置、同一场景与基线对比帧率。若新 SDK 下仍有工具链阻塞，在 PR 列出最小复现和已验收的 L2 提交，由项目负责人决定阶段性交付或追加兼容工作。 |
 | L4 最新稳定收尾 | 更新 Eden 至 `4089cfc`（`d85bad892` 之后 7 个提交），HarfBuzz 至 `15.2.0`，pacbrew 至 `v0.41.1`；把上游多核 `CompileBegin/CompileEnd` gate 接进 PE 共享 JIT。PS5_PayloadSDK 保持 `b83202be`，ps5-homebrew-ui 取用的三个文件在最新 HEAD 未变。编译、打包和宿主检查全部走 GitHub Actions。 |
+| L5 Eden 十二月重构 | 更新 Eden 至 `8caacfe`（`4089cfc` 之后 33 个提交），随 #4746 的库解耦调整端口 include、`headless/CMakeLists.txt` 的 npad / resource_manager 注入目标和 `tools/prepare-vulkan-port.py` 锚点；同时拿到 ASTC 解码不再等 GPU、Vulkan texture cache 与 npad 断开三处修复。其余基座保持 L4 版本。编译、打包和全部检查走 GitHub Actions。 |
 
-**真机验收**：L1–L4 每层都用该提交的 Release ZIP 在同一台 PS5 上跑同一组场景，并记录结果。
+**真机验收**：L1–L5 每层都用该提交的 Release ZIP 在同一台 PS5 上跑同一组场景，并记录结果。
 
 - 启动进入游戏库，ShadowMountPlus 挂载正常，能读取原有游戏目录、设置和存档。
 - 同一 3D 存档连续游玩五分钟，记录帧率范围、异常画面或崩溃。检查 2D 画面方向、VP9 过场完整播放、游戏详情页打开。

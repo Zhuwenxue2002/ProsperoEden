@@ -2,11 +2,11 @@
 
 ## 上游基座状态
 
-> 核对日期：2026-11-21 · 当前分支：`beta`（L4）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
+> 核对日期：2026-12-05 · 当前分支：`l5-eden-8caacfe`（L5）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
 
 | 基座 | 当前版本/提交 | 状态 | 说明 |
 |---|---|---|---|
-| Eden | `4089cfc`（2026-11-20） | 最新 | L4 目标核心 |
+| Eden | `8caacfe`（2026-12-05） | 最新 | L5 目标核心，待云端构建与真机验收 |
 | PS5_Mesa | `75238ae4`（2026-11-17） | 最新 | RADV 驱动 |
 | PS5_Vulkan | `7f492b4c`（2026-11-10） | 最新 | RADV 构建配方 |
 | PS5_PayloadSDK | `b83202be`（2026-09-28） | 保持旧版 | 被 PS5_Vulkan 配方按名称钉住 |
@@ -21,7 +21,7 @@
 | nlohmann/json | 3.12.0 | 最新 | 端口前端 JSON |
 | compiler-rt | LLVM 18.1.8 | 固定工具链 | emutls 运行时 |
 
-除 `PS5_PayloadSDK` 按依赖关系保持旧版外，其余基座均已在 L4 更新到最新可用版本。Eden 自带的 xbyak、Boost 等依赖由 Eden 的 `cpmfile.json` 决定，不在 PE 的 pin 表内。
+除 `PS5_PayloadSDK` 按依赖关系保持旧版外，其余基座均已在 L5 复核到最新可用版本。Eden 自带的 xbyak、Boost 等依赖由 Eden 的 `cpmfile.json` 决定，不在 PE 的 pin 表内。
 
 ---
 

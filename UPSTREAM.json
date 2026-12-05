@@ -1,7 +1,7 @@
 {
-  "eden_commit": "4089cfcffd66a0907dd8b70293b8b954527a0973",
+  "eden_commit": "8caacfe80d70fb09f155f8d547b421666f564520",
   "archives": {
-    "eden-4089cfc.tar.gz": "a347ea6526995dc325f916cf1eedd433569803bed7748c3f4d748ac518920168",
+    "eden-8caacfe.tar.gz": "d27fd73cbce12210b4286d09eba46dc8abef5911f7cea4b8a6246b25bcbdfce0",
     "xbyak-7.40.1.tar.gz": "2af7aee286b0ce94422b7894de4308d26eba06ef63c1c80a3bd9719b5d798fe2",
     "libboost1.90-dev_1.90.0-6ubuntu1_amd64.deb": "7b89698c907fd5d33ccd439674fa53803139923822181c87b910579827aca379",
     "boost-context-1.90.0.tar.gz": "69272ce5694be4963798054735a81d1eb05055af0d7ec15f65dc373ccfbf4fed"

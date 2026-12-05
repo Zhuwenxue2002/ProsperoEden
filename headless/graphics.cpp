@@ -26,7 +26,7 @@
 #include "graphics.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
-#include "core/frontend/graphics_context.h"
+#include "common/frontend/graphics_context.h"
 #include "core/perf_stats.h"
 #include "video_core/renderer_base.h"
 

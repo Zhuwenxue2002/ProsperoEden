@@ -4,7 +4,7 @@
 #include <atomic>
 #include <future>
 #include <functional>
-#include "core/frontend/emu_window.h"
+#include "common/frontend/emu_window.h"
 
 namespace VideoCore { class RendererBase; }
 namespace Core { class System; }
