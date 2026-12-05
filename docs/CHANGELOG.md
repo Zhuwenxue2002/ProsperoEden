@@ -2,7 +2,9 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
-## Unreleased
+## v1.005.005
+
+Beta 4 of the L5 rebuild. PS5 hardware validation is pending for this package.
 
 - **Updated base.** Eden moves to its 5 December revision (`8caacfe`): an ASTC decode no longer issues its own GPU command submission (the port had already turned the old wait into an asynchronous flush), the Vulkan texture cache handles reinterpreted images and pending downloads correctly, and an npad disconnect reaches the application when more than one applet resource is in use. The bump also follows upstream's split of the HID and frontend libraries, which moves headers the port derives. Nothing else in the pin table moves.
 

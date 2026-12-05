@@ -2,11 +2,11 @@
 
 ## 上游基座状态
 
-> 核对日期：2026-12-05 · 当前分支：`l5-eden-8caacfe`（L5）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
+> 核对日期：2026-12-05 · 当前分支：`beta`（L5）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
 
 | 基座 | 当前版本/提交 | 状态 | 说明 |
 |---|---|---|---|
-| Eden | `8caacfe`（2026-12-05） | 最新 | L5 目标核心，待云端构建与真机验收 |
+| Eden | `8caacfe`（2026-12-05） | 最新 | L5 目标核心，随 Beta 4 待真机验收 |
 | PS5_Mesa | `75238ae4`（2026-11-17） | 最新 | RADV 驱动 |
 | PS5_Vulkan | `7f492b4c`（2026-11-10） | 最新 | RADV 构建配方 |
 | PS5_PayloadSDK | `b83202be`（2026-09-28） | 保持旧版 | 被 PS5_Vulkan 配方按名称钉住 |
@@ -37,7 +37,7 @@
 
 **ProsperoEden is an unofficial PlayStation 5 port of [Eden](https://github.com/eden-emulator/mirror)** - an accurate, high-performance emulator. All credit for the emulator core belongs to the Eden project and its contributors. ProsperoEden is not affiliated with or endorsed by the Eden team or Sony.
 
-当前测试版为 **v1.005.004（Beta 3）**，用于验证 L4 重构在 PS5 上的表现。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005004)。
+当前测试版为 **v1.005.005（Beta 4）**，用于验证 L5 重构在 PS5 上的表现。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005005)。
 
 ## Source code
 
