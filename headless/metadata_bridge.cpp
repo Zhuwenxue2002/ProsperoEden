@@ -629,9 +629,8 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     return result;
 }
 
-uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {
+uint32_t ReadSupportedLanguages(const char* rom_path, const char* keys_dir) {
     if (!rom_path || !keys_dir) return 0;
-    if (const auto known = GameLanguages().find(rom_path); known != GameLanguages().end()) return known->second;
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
         FileSys::RealVfsFilesystem vfs;
@@ -648,6 +647,12 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
         std::fprintf(stderr, "[ProsperoEden] languages: %s\n", error.what());
         return 0;
     }
+}
+
+uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {
+    if (!rom_path || !keys_dir) return 0;
+    if (const auto known = GameLanguages().find(rom_path); known != GameLanguages().end()) return known->second;
+    return ReadSupportedLanguages(rom_path, keys_dir);
 }
 
 namespace {
@@ -1080,7 +1085,9 @@ int GameLanguage(const char* rom_path, const char* keys_dir, uint64_t title_id, 
                                                           : FindScannedUpdate(title_id, rom_path))
                                          : nullptr)
         supported = update->languages;
-    if (!supported) supported = eden_game_supported_languages(rom_path, keys_dir);
+    if (!supported)
+        supported = live_disabled ? ReadSupportedLanguages(rom_path, keys_dir)
+                                   : eden_game_supported_languages(rom_path, keys_dir);
     namespace NS = Service::NS;
     const auto application = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(chosen)]);
     const auto* priorities = application ? NS::GetApplicationLanguagePriorityList(*application) : nullptr;

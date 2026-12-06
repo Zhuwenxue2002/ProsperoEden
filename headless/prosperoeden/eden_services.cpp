@@ -660,7 +660,11 @@ EdenServices::~EdenServices() {
 }
 
 pe::ui::Home EdenServices::home() {
+    const pe::CatalogSnapshot text;
     const std::lock_guard lock(bridge_);
+    // Keep the last-game read and its recent-history seed in one profile. A background home
+    // read must not write the previous profile's game into a newly chosen profile.
+    const std::lock_guard settings_lock(settings_lock_);
     pe::ui::Home home;
     home.setup_ready = setup_.empty() && Eden::FilesystemAccess();
     if (!Eden::FilesystemAccess()) {
@@ -1016,7 +1020,10 @@ bool EdenServices::choose_profile(int index) {
     const auto who = Eden::Profiles::Resolve(user_);
     if (index < 0 || index >= static_cast<int>(who.profiles.size())) return false;
     const auto& profile = who.profiles[static_cast<std::size_t>(index)];
-    if (!Eden::Profiles::Choose(profile, user_)) return false;
+    {
+        const std::lock_guard lock(settings_lock_);
+        if (!Eden::Profiles::Choose(profile, user_)) return false;
+    }
     {
         // The shown names were read with this profile's languages; the next scan reads the new
         // profile's own per-game settings.

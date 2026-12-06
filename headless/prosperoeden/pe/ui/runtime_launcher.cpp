@@ -152,6 +152,7 @@ struct RuntimeLauncher::Impl {
     std::string home_snapshot_profile;
     std::future<Json> home_future;
     std::string home_future_profile;
+    bool home_future_usable{true};
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
     std::function<void(gfx::Font&)> configure_font;
     std::string data_root, active = "builtin", last_error, next_id, selected, discovery_error, discovery_report;
@@ -455,7 +456,7 @@ struct RuntimeLauncher::Impl {
             if (scan.valid()) {
                 if (home_snapshot_valid && home_snapshot_profile == profile)
                     return home_with_font(home_snapshot, &p.font);
-                if (home_future.valid() && home_future_profile == profile) {
+                if (home_future.valid() && home_future_usable && home_future_profile == profile) {
                     try {
                         home_snapshot = home_future.get();
                         home_snapshot_profile = profile;
@@ -465,7 +466,7 @@ struct RuntimeLauncher::Impl {
                 }
                 return home_with_font(home_loading(), &p.font);
             }
-            if (home_future.valid() && home_future_profile == profile) {
+            if (home_future.valid() && home_future_usable && home_future_profile == profile) {
                 try {
                     home_snapshot = home_future.get();
                     home_snapshot_profile = profile;
@@ -522,6 +523,7 @@ struct RuntimeLauncher::Impl {
                 cached_preferences=after_profile;
                 home_snapshot_valid=false;
                 home_snapshot_profile.clear();
+                home_future_usable=false;
                 catalog_language_stale=true;
                 // A profile has its own menu language. The frontend applies it after this query;
                 // language_applied() starts the scan once the catalog uses the language shown.
@@ -794,6 +796,11 @@ struct RuntimeLauncher::Impl {
                 raw_games=scan.get();
                 if (raw_games.size() > RuntimeCatalog::kMaxGames) raw_games.resize(RuntimeCatalog::kMaxGames);
                 apply_catalog();
+                // The scan may have re-read titles in the current menu language. Do not serve
+                // the pre-scan home snapshot to a pack that first asks after it completes.
+                home_snapshot_valid=false;
+                home_snapshot_profile.clear();
+                home_future_usable=false;
                 query_cache.clear();
             } catch(const std::exception& e) { last_error=e.what(); }
             if(rescan) { rescan=false; refresh(); }
