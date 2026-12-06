@@ -26,9 +26,22 @@ uint64_t eden_game_title_id(const char* rom_path);
 // use this, so a file left out is counted nowhere.
 int eden_container_supported(const char* rom_path, const char* keys_dir);
 
+// The game's first usable name in `title` (the identity name used for source matching and save
+// sync), and, when `display_title` is given, the name to show the player: its `name_language_tag`'s
+// name (the launcher's actual menu language; empty is English), then the same language's variant,
+// then the language the game will actually use (an Eden Settings::Language value, resolved from
+// `chosen_language` against the file read now), then English, then the first usable name.
+// `used_language`, when given, receives that resolved language. `display_title` stays empty when
+// the control data has no usable name; `fallback_title`, when given, is the first fallback name.
+// `fallback_titles`, when given, holds all fallback candidates in priority order separated by
+// 0x1F, so the UI can try every complete candidate before a partial title.
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity);
+                               const char* cover_tga_path,
+                               const char* name_language_tag, int chosen_language, int* used_language,
+                               char* title, size_t title_capacity,
+                               char* display_title, size_t display_capacity,
+                               char* fallback_title, size_t fallback_capacity,
+                               char* fallback_titles, size_t fallback_titles_capacity);
 
 // A cover in a picture file's bytes (PNG or JPEG, as a download source sends it) as the TGA the
 // launcher draws, at most 512 pixels a side. Nonzero when it was written.
@@ -43,6 +56,9 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
 // its update's control data when the last eden_scan_addons found one, else from its own; `chosen`
 // itself when the game's languages are unknown.
 int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen);
+// The same resolution for starting a game: uses the current profile's disabled-add-on settings,
+// not the snapshot kept by the last library scan.
+int eden_game_language_current(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen);
 
 // What an NSP, XCI, NSZ or XCZ holds: a game (it has an application), else an update, else DLC; 0
 // when it cannot be read (no keys yet, a damaged file, solid-compressed content).
@@ -70,9 +86,12 @@ int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char
 // Nonzero when the whole file may be deleted; 0 when it holds another game's content (or could not
 // be read) and has to be kept.
 int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir);
-// For a base game: the newest update's display version (empty without one) and its DLC count.
-// Returns nonzero when either exists.
-int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count);
+// For a base game: the update the game loads (the highest enabled version in updates/ or in
+// rom_path's game folder) and its DLC count. `update_version` is empty without an update;
+// `rom_path` may be null to use the highest update found anywhere. Returns nonzero when either
+// exists.
+int eden_game_addons(uint64_t title_id, const char* rom_path, char* update_version, size_t capacity,
+                     unsigned* dlc_count);
 
 // Save transfer for one game (ryujinx_saves.h). Sources, in the game files folder next to roms/:
 // save-import/<title ID>/ (a save folder copied by hand) or ryujinx/ (a Ryujinx data folder).

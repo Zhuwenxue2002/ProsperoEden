@@ -58,6 +58,7 @@ public:
     int mihawkgen_state() override;
     const std::vector<std::string>& language_labels() override;
     std::string language_region(int language) override;
+    bool setup_ready() override;
     std::string setup_details() override;
     std::string crash_reports_folder() override;
 
@@ -158,11 +159,18 @@ private:
     std::string scanned_file_; // the last game the scan read these for
     ScannedGame scanned_;
     bool scanned_valid_ = false;
+    // The name the Library shows for each game file, as the last scan read it in the menu's
+    // language. The home screen uses it too; source matching and save sync keep GameTitle().
+    std::string ShownTitle(const std::string& file);
+    std::mutex shown_names_lock_;
+    std::map<std::string, std::string> shown_names_;
     Eden::Multiplayer::RoomClient& rooms_;
     int user_ = -1; // the PS5 user in front when the menu opened (negative: unknown)
     std::string launch_error_;
     std::string setup_; // what is missing from keys and firmware; empty when ready
     std::mutex bridge_; // Eden's metadata reader keeps state between calls: one caller at a time
+    // Profile changes and the home screen's history seed both rewrite the shared settings file.
+    std::mutex settings_lock_;
     // Each game's own folder in roms/ by its title ID, as the Library last found it (issue 168).
     Eden::Mods::Places ModPlaces(std::uint64_t title_id);
     std::mutex game_folders_lock_;

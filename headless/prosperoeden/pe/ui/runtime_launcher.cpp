@@ -144,6 +144,15 @@ struct RuntimeLauncher::Impl {
     Preferences cached_preferences;
     std::map<std::string, std::pair<float,Json>> query_cache;
     Json query_result;
+    // The last home() answer. A pack may query home while a library scan holds the bridge lock;
+    // answer from this snapshot then, and refresh it once the scan has finished. The first
+    // snapshot is prepared off the frame path so a pack that queries home in init has data.
+    Json home_snapshot = Json::object();
+    bool home_snapshot_valid{};
+    std::string home_snapshot_profile;
+    std::future<Json> home_future;
+    std::string home_future_profile;
+    bool home_future_usable{true};
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
     std::function<void(gfx::Font&)> configure_font;
     std::string data_root, active = "builtin", last_error, next_id, selected, discovery_error, discovery_report;
@@ -151,6 +160,17 @@ struct RuntimeLauncher::Impl {
     // Mixer clip references remain valid until the frontend has stopped its audio thread.
     std::vector<std::unique_ptr<Pack>> retired;
     std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
+    // The names as EdenServices read them, before a launcher font is applied. A pack or the
+    // built-in launcher chooses its own font, so each catalog is filtered from these.
+    std::vector<Game> raw_games;
+    // A refresh asked for while the scan runs: it starts when that scan is done, not lost.
+    bool rescan{};
+    // The built-in launcher changed the language its names are shown in; the pack's catalog
+    // still has the old names and is read again when the pack is selected.
+    bool catalog_language_stale{};
+    // A menu language change is applied by the frontend after this update; the frontend calls
+    // language_applied() once the effective tag has been published, which starts the scan.
+    bool menu_language_refresh_pending{};
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
@@ -159,6 +179,13 @@ struct RuntimeLauncher::Impl {
     Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
+        try {
+            home_future_profile = current_profile();
+            home_future = std::async(std::launch::async, [this] {
+                Home home = services.home();
+                return Json(home);
+            });
+        } catch (...) {}
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
         pack_updates=std::make_unique<launcher_updates::Manager>(data_root,std::move(host));
@@ -172,7 +199,63 @@ struct RuntimeLauncher::Impl {
         if (auto* found = catalog.find(file)) return *found;
         throw std::runtime_error("Game is no longer in the library");
     }
-    void refresh() { if (!scan.valid()) scan = std::async(std::launch::async, [&] { return services.games(); }); }
+    void refresh() {
+        if (!scan.valid()) {
+            catalog_language_stale = false;
+            scan = std::async(std::launch::async, [&] { return services.games(); });
+        }
+    }
+    void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
+    void apply_catalog() {
+        const std::size_t count = std::min(raw_games.size(), RuntimeCatalog::kMaxGames);
+        if (count == 0) {
+            catalog.replace({});
+            return;
+        }
+        // Copy and check glyphs only for entries the catalog can keep.
+        std::vector<Game> games;
+        games.reserve(count);
+        const gfx::Font* font = pack ? &pack->font : fonts.font;
+        for (std::size_t i = 0; i < count; ++i) {
+            Game game = raw_games[i];
+            game.name = shown_name(font, game.name, game.file, game.fallback_names);
+            games.push_back(std::move(game));
+        }
+        catalog.replace(std::move(games));
+    }
+    void language_applied() {
+        if (menu_language_refresh_pending) {
+            menu_language_refresh_pending = false;
+            if (pack) request_refresh();
+        }
+    }
+    Json home_loading() {
+        Home home;
+        home.loading = true;
+        // Old launcher packs may only look at setup_ready; keep the current profile's real
+        // setup state while the rest of home is being read.
+        home.setup_ready = services.setup_ready();
+        return home;
+    }
+    Json home_with_font(Json home, const gfx::Font* font) {
+        const auto fallback = [&](const std::string& file) {
+            for (const Game& game : raw_games)
+                if (!game.remote && game.file == file) return game.fallback_names;
+            return std::vector<std::string>{};
+        };
+        if (home.contains("last_title") && home["last_title"].is_string()) {
+            const std::string file = home.value("last_file", std::string{});
+            home["last_title"] = shown_name(font, home["last_title"].get<std::string>(), file, fallback(file));
+        }
+        if (home.contains("recents") && home["recents"].is_array()) {
+            for (auto& recent : home["recents"]) {
+                if (!recent.is_object() || !recent.contains("title") || !recent["title"].is_string()) continue;
+                const std::string file = recent.value("file", std::string{});
+                recent["title"] = shown_name(font, recent["title"].get<std::string>(), file, fallback(file));
+            }
+        }
+        return home;
+    }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
         std::string details;
@@ -325,8 +408,22 @@ struct RuntimeLauncher::Impl {
             }
             if (save && !write_json(data_root + "/config/launcher.json",{{"schema",1},{"selected",id}})) throw std::runtime_error("Could not save launcher selection");
             if (pack) { call(*pack,"shutdown"); write_json(data_root+"/config/launcher-state/"+pack->id+".json",pack->state); release_textures(); pack->audio_fence=mixer?mixer->stop_all_fenced():0; retired.push_back(std::move(pack)); }
+            const bool had_builtin = builtin != nullptr;
             builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
-            if (pack) { pack->live = true; if(catalog.empty()) refresh(); } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
+            if (pack) {
+                pack->live = true;
+                // The catalog may have been filtered for the built-in font before this pack and
+                // its own font were loaded; apply the active launcher's font again.
+                apply_catalog();
+                if (had_builtin || catalog_language_stale) {
+                    // Keep the old list while the scan runs: its game handles stay usable. If a
+                    // menu language change is still waiting for the frontend, language_applied()
+                    // starts the scan with the new tag instead.
+                    if (!menu_language_refresh_pending) request_refresh();
+                } else if (catalog.empty()) {
+                    refresh();
+                }
+            } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
             if(save) { last_error.clear(); auto_checked=false; }
             std::fprintf(stderr,"PE_LAUNCHER_SELECTED id=%s\n",id.c_str()); return true;
         } catch (const std::exception& error) { last_error = error.what(); std::fprintf(stderr,"PE_LAUNCHER_REJECTED id=%s reason=%s\n",id.c_str(),last_error.c_str()); return false; }
@@ -354,7 +451,34 @@ struct RuntimeLauncher::Impl {
         if (name == "launcher_updates") return pack_updates->status(p.id);
         if (name == "runtime") return {{"api_major",1},{"api_minor",1},{"host_contract","launcher-v1.0"},{"capabilities",kCapabilities}};
         if (name == "state") return p.state;
-        if (name == "home") return services.home();
+        if (name == "home") {
+            const std::string profile = current_profile();
+            if (scan.valid()) {
+                if (home_snapshot_valid && home_snapshot_profile == profile)
+                    return home_with_font(home_snapshot, &p.font);
+                if (home_future.valid() && home_future_usable && home_future_profile == profile) {
+                    try {
+                        home_snapshot = home_future.get();
+                        home_snapshot_profile = profile;
+                        home_snapshot_valid = true;
+                        return home_with_font(home_snapshot, &p.font);
+                    } catch (...) {}
+                }
+                return home_with_font(home_loading(), &p.font);
+            }
+            if (home_future.valid() && home_future_usable && home_future_profile == profile) {
+                try {
+                    home_snapshot = home_future.get();
+                    home_snapshot_profile = profile;
+                    home_snapshot_valid = true;
+                    return home_with_font(home_snapshot, &p.font);
+                } catch (...) {}
+            }
+            home_snapshot = services.home();
+            home_snapshot_profile = profile;
+            home_snapshot_valid = true;
+            return home_with_font(home_snapshot, &p.font);
+        }
         if (name == "profiles") { Json list=services.profiles(); for(std::size_t i=0;i<list.size();++i) list[i]["handle"]=services.profile_key(static_cast<int>(i)); return list; }
         if (name == "preferences") return cached_preferences;
         if (name == "choices") return {{"resolution",services.resolution_labels()},{"resolution_keys",services.resolution_keys()},{"filter",services.filter_labels()},{"astc",services.astc_labels()},{"post_processing",services.post_processing_labels()},{"language",services.language_labels()},{"frame_gen_state",services.frame_gen_state()},{"speed_limit",std::vector<int>(std::begin(kSpeedLimitPercents),std::end(kSpeedLimitPercents))},{"slow_speed",std::vector<int>(std::begin(kSlowSpeedPercents),std::end(kSlowSpeedPercents))},{"turbo_speed",std::vector<int>(std::begin(kTurboSpeedPercents),std::end(kTurboSpeedPercents))}};
@@ -387,12 +511,25 @@ struct RuntimeLauncher::Impl {
         if (name == "state.save") { if (!args.is_object() || args.dump().size()>131072) throw std::runtime_error("Invalid UI state"); p.state=args; ok=write_json(data_root+"/config/launcher-state/"+p.id+".json",p.state); }
         else if (name == "launcher.select") { const auto id=args.at("id").get<std::string>(); if (id!="builtin" && !identifier(id)) throw std::runtime_error("Invalid launcher ID"); next_id=id; }
         else if (name == "launcher.picker") { discover(); picker=true; picker_row=0; }
-        else if (name == "library.refresh") refresh();
+        else if (name == "library.refresh") request_refresh();
         else if (name == "profile.choose") {
             if (launch.value("stage","idle")!="idle") throw std::runtime_error("A game launch is pending");
             int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
             if (services.room_status().phase!=Eden::Multiplayer::Phase::Idle) { services.leave_room(); throw std::runtime_error("Leaving the room. Select the profile again when disconnected."); }
-            ok=services.choose_profile(index); if(ok) cached_preferences=services.preferences();
+            const Preferences before_profile=services.preferences();
+            ok=services.choose_profile(index);
+            if(ok) {
+                const Preferences after_profile=services.preferences();
+                cached_preferences=after_profile;
+                home_snapshot_valid=false;
+                home_snapshot_profile.clear();
+                home_future_usable=false;
+                catalog_language_stale=true;
+                // A profile has its own menu language. The frontend applies it after this query;
+                // language_applied() starts the scan once the catalog uses the language shown.
+                if(after_profile.menu_language!=before_profile.menu_language) menu_language_refresh_pending=true;
+                else request_refresh();
+            }
         }
         else if (name == "profile.add") return {{"ok",true},{"index",services.add_profile()}};
         else if (name == "profile.rename" || name == "profile.remove") {
@@ -423,8 +560,10 @@ struct RuntimeLauncher::Impl {
             std::set<int> mapped; for(int button:v.mapping) if(button<0 || button>=kPadButtons || !mapped.insert(button).second) throw std::runtime_error("Invalid controller mapping");
             std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
             ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
+            // The library's names follow the language a game will use; read them again.
+            if(ok && v.language!=before.language) { catalog_language_stale=true; request_refresh(); }
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); }
+        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) { catalog_language_stale=true; request_refresh(); } }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
@@ -436,7 +575,7 @@ struct RuntimeLauncher::Impl {
         else if (name == "sources.refresh") services.refresh_sources();
         else if (name == "download.start") { const auto& g=game(args); const int source=args.value("source",0); if(source<0 || source>=static_cast<int>(g.sources.size())) throw std::runtime_error("Invalid download source"); ok=services.download(g,source,args.value("first",false)); }
         else if (name == "download.cancel") ok=services.cancel_download(args.at("key"));
-        else if (name == "game.delete") { const auto& g=game(args); if(!args.value("confirmed",false)) throw std::runtime_error("Confirmation required"); ok=services.delete_game(g,&message); refresh(); }
+        else if (name == "game.delete") { const auto& g=game(args); if(!args.value("confirmed",false)) throw std::runtime_error("Confirmation required"); ok=services.delete_game(g,&message); request_refresh(); }
         else if (name == "room.refresh") { if(!directory.valid()) { stop=false; directory=std::async(std::launch::async,[&]{return services.public_rooms(stop);}); } }
         else if (name == "room.leave") services.leave_room();
         else if (name == "room.join_public") {
@@ -651,12 +790,40 @@ struct RuntimeLauncher::Impl {
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
-        if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} }
+        if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
+        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            try {
+                raw_games=scan.get();
+                if (raw_games.size() > RuntimeCatalog::kMaxGames) raw_games.resize(RuntimeCatalog::kMaxGames);
+                apply_catalog();
+                // The scan may have re-read titles in the current menu language. Do not serve
+                // the pre-scan home snapshot to a pack that first asks after it completes.
+                home_snapshot_valid=false;
+                home_snapshot_profile.clear();
+                home_future_usable=false;
+                query_cache.clear();
+            } catch(const std::exception& e) { last_error=e.what(); }
+            if(rescan) { rescan=false; refresh(); }
+        }
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
         const bool poll_services=poll>=0.25f;
-        if(poll_services) { poll=0; cached_preferences=services.preferences(); }
+        if(poll_services) {
+            poll=0;
+            const Preferences latest=services.preferences();
+            const bool menu_changed=latest.menu_language!=cached_preferences.menu_language;
+            const bool language_changed=latest.language!=cached_preferences.language;
+            cached_preferences=latest;
+            if(menu_changed) {
+                // The frontend applies the menu language after this update; it calls
+                // language_applied() when the tag that is actually in use is published.
+                catalog_language_stale=true;
+                menu_language_refresh_pending=true;
+            } else if(language_changed) {
+                catalog_language_stale=true;
+                if(pack) request_refresh();
+            }
+        }
         const auto& prefs=cached_preferences; look()={prefs.large_text,prefs.high_contrast,prefs.reduce_motion}; covers.pump(dt);
         for(auto it=retired.begin();it!=retired.end();) {
             if(mixer && !(*it)->audio_fence) (*it)->audio_fence=mixer->stop_all_fenced();
@@ -724,6 +891,7 @@ void RuntimeLauncher::draw(gfx::DrawList& list){impl_->draw(list);}
 std::vector<audio::Cue> RuntimeLauncher::take_cues(){return impl_->builtin?impl_->builtin->take_cues():std::vector<audio::Cue>{};}
 int RuntimeLauncher::menu_volume()const{return impl_->cached_preferences.menu_volume;}
 int RuntimeLauncher::menu_language()const{return impl_->cached_preferences.menu_language;}
+void RuntimeLauncher::language_applied(){impl_->language_applied();}
 int RuntimeLauncher::output()const{return impl_->cached_preferences.output;}
 bool RuntimeLauncher::done()const{
     const auto& h=*impl_;

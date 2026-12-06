@@ -499,12 +499,17 @@ class Launcher
     tween::Spring grid_x_;
     tween::Spring grid_y_;
     void sync_grid(bool snap);
+    // The game whose settings dialog is open, by its stable file name: a language rescan can
+    // change the selected row while the dialog still holds that game's settings.
+    Game *game_settings_game();
     // What the selected game has of its own is read once the selection rests on it.
     void read_selected_details();
     bool selected_read_ = true;
     int selected_changes_ = 0;       // how many settings the selected game has of its own
     std::string selected_session_;   // what it runs with (session_line)
     bool game_from_home_ = false;    // its settings were opened from the home screen: back goes there
+    std::string game_settings_file_; // the game the settings dialog holds, stable across a rescan
+    std::uint64_t game_settings_title_id_ = 0; // and its title, so a replaced ROM closes the dialog
     tween::Spring pane_;             // the game page's focus: 0 on the kinds, 1 on the rows
 
     // settings and dialogs
@@ -524,8 +529,8 @@ class Launcher
     ListView menu_language_rows_; // the Menu language dialog's rows (more than it shows)
     // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
     std::size_t menu_language_generation_ = 0;
-    // A scan was running when the language changed: scan again once it is done, so the Library's
-    // labels are read in the new language too.
+    // The menu language or a game's language changed: scan again once no scan is running, so the
+    // Library's labels and game names are read in the language chosen now.
     bool language_rescan_ = false;
     // The home screen's text is still the old language: read it again once no scan holds the
     // metadata reader (read_home() waits for that lock, and the frame must not).

@@ -197,7 +197,11 @@ bool ApplyLanguage(pe::gfx::Font& font, std::string_view tag) {
     std::size_t texts = 0;
     const bool spoken = LoadCatalog(font, tag, &catalog, &texts);
     if (spoken) {
-        language.tag = std::string{tag};
+        // The catalog that was found, not the one asked for: fr-CA falls back to fr-FR.po, and a
+        // game name must follow the language the menu is actually reading. English has no
+        // catalog; its region (en-GB/en-US) still tells the game-name fallback which English to
+        // prefer.
+        language.tag = texts > 0 ? catalog : std::string{tag};
         language.texts = texts;
     } else if (!previous.empty()) {
         // Keep what the launcher showed; the saved choice waits for fonts that carry it.
@@ -220,6 +224,11 @@ bool ApplyLanguage(pe::gfx::Font& font, std::string_view tag) {
     Eden::BootTrace::Line("menu language %s, texts %s; console language %s (%d, rc %#x); console fonts: %zu in %s",
                           language.tag.c_str(), catalog.c_str(), console.tag.c_str(), console.value,
                           static_cast<unsigned>(console.rc), fonts.files, fonts.folder.c_str());
+    // What the launcher's own text is in; a game's name follows it (metadata_bridge's ReadTitles).
+    // A language without a catalog shows the English text in the code: it is English there too.
+    // English keeps its region tag so a game with both en-US and en-GB names follows the menu.
+    const bool english = language.tag.rfind("en", 0) == 0;
+    pe::ui::set_active_language_tag(language.texts > 0 || english ? language.tag : std::string{});
     return spoken;
 }
 
@@ -237,6 +246,7 @@ bool ApplyInitialLanguage(pe::gfx::Font& font, int menu_language) {
     language.tag.clear();
     language.texts = 0;
     pe::catalog().clear();
+    pe::ui::set_active_language_tag(std::string{});
     return false;
 }
 
@@ -456,6 +466,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
                 // uploads them before that frame is presented.
                 applied_menu_language = chosen;
                 ApplyLanguage(font, RequestedLanguageTag(chosen));
+                launcher.language_applied();
             }
             if (launcher.output() != output) {
                 // Output resolution changed in Settings > Video: the display opens again at the new

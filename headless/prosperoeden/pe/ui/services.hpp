@@ -66,7 +66,9 @@ struct UpdateStatus
 // A game file in the games folder.
 struct Game
 {
-    std::string name;
+    std::string name; // as the Library shows it: the menu language's name when the game has one
+    std::string fallback_name; // the first fallback name, kept for existing launcher packs
+    std::vector<std::string> fallback_names; // complete candidates in priority order
     std::string format; // "NSP", "XCI", "NSZ" or "XCZ"
     std::string size;   // "1.2 GB"
     std::string file;   // its name in the games folder
@@ -238,6 +240,7 @@ struct Recent
 struct Home
 {
     bool setup_ready = false;
+    bool loading = false; // the current profile's home data is still being read
     std::string status;    // a setup or launch problem; empty when there is none
     bool launch_failed = false; // the status is about the game that just failed to start
     std::string last_file; // the last game played; empty before the first one
@@ -572,6 +575,7 @@ class Services
     }
     virtual const std::vector<std::string> &language_labels() = 0;
     virtual std::string language_region(int language) = 0;
+    virtual bool setup_ready() { return false; }
     virtual std::string setup_details() = 0;
     virtual std::string crash_reports_folder() { return {}; }
 
