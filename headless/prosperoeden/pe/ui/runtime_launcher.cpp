@@ -175,12 +175,6 @@ struct RuntimeLauncher::Impl {
     Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
-        // A first pack query can arrive while the initial library scan holds the bridge lock.
-        try {
-            home_snapshot = services.home();
-            home_snapshot_profile = current_profile();
-            home_snapshot_valid = true;
-        } catch (...) {}
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
         pack_updates=std::make_unique<launcher_updates::Manager>(data_root,std::move(host));
@@ -227,7 +221,7 @@ struct RuntimeLauncher::Impl {
         const gfx::Font* font = pack ? &pack->font : fonts.font;
         const auto fallback = [&](const std::string& file) {
             for (const Game& game : raw_games)
-                if (game.file == file) return game.fallback_name;
+                if (!game.remote && game.file == file) return game.fallback_name;
             return std::string{};
         };
         if (home.contains("last_title") && home["last_title"].is_string()) {

@@ -674,6 +674,7 @@ struct ScannedUpdate {
     std::string version; // its display string ("v1.2.0")
     uint32_t version_number = 0;
     bool present = false;
+    bool control = false; // this folder supplied the Control NCA for this version
     uint32_t languages = 0;
     std::vector<std::string> names;
 };
@@ -716,7 +717,18 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
             (update.version_number == best->version_number && !update.global && best->global))
             best = &update;
     }
-    return best;
+    if (best == nullptr) return nullptr;
+    // The provider merges a version's content types across its directories; for the same version
+    // a later folder's Control NCA replaces an earlier one, but a folder that only carries the
+    // Program NCA must not hide another folder's Control data.
+    const ScannedUpdate* control = nullptr;
+    for (const ScannedUpdate& update : found->second.updates) {
+        if (update.version_number != best->version_number || !ScannedUpdateInScope(update, folder) ||
+            UpdateDisabled(title_id, update.version_number))
+            continue;
+        if (update.control) control = &update;
+    }
+    return control ? control : best;
 }
 
 bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
@@ -819,6 +831,7 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             };
             const auto read_control = [&](const FileSys::VirtualFile& file, ScannedUpdate& update) {
                 if (!file) return;
+                update.control = true;
                 FileSys::NCA control(file);
                 if (control.GetStatus() != Loader::ResultStatus::Success) return;
                 if (const auto romfs = control.GetRomFS())

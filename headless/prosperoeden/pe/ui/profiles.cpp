@@ -128,7 +128,11 @@ void Launcher::press_profiles(Key key)
         // the scan with the new language.
         if (prefs_.menu_language == previous_menu_language)
             language_rescan_ = true;
+        // The cached scan facts for the last game still belong to the previous profile. Read the
+        // page now for its immediate text, then let the rescan read it again with this profile's
+        // update and language choice.
         read_home();
+        home_text_stale_ = true;
         say(fill(tr("Playing as {0}"), {playing_}));
         cue(Cue::toggle);
         return;
