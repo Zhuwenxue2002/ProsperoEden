@@ -466,6 +466,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
                 // uploads them before that frame is presented.
                 applied_menu_language = chosen;
                 ApplyLanguage(font, RequestedLanguageTag(chosen));
+                launcher.language_applied();
             }
             if (launcher.output() != output) {
                 // Output resolution changed in Settings > Video: the display opens again at the new

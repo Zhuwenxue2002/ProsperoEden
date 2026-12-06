@@ -608,10 +608,11 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
 }
 
 namespace {
-// One update file: which folder it was found in (empty: the global updates folder), its version,
-// and the control data that replaces the game's when the game boots.
+// One update file: the folder it was found in, whether that folder is the global updates folder,
+// its version, and the control data that replaces the game's when the game boots.
 struct ScannedUpdate {
-    std::string folder; // "" for updates/, else the game folder's name under roms/
+    std::string folder; // the global updates path, or the game folder's full path
+    bool global = false;
     std::string version; // its display string ("v1.2.0")
     uint32_t version_number = 0;
     bool present = false;
@@ -637,17 +638,18 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return nullptr;
     const std::string folder = rom_path
-                                   ? std::filesystem::path(rom_path).parent_path().filename().string()
+                                   ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
                                    : std::string{};
     const ScannedUpdate* best = nullptr;
     // The game loads the highest version from updates/ and its own folder; a folder's order
-    // does not choose it. The same version in both keeps the game folder's data, as the
-    // provider's later scan of that folder does.
+    // does not choose it, and a same-named folder elsewhere (roms/roms/) is not the ROM's own.
+    // The same version in both keeps the game folder's data, as the provider's later scan of
+    // that folder does.
     for (const ScannedUpdate& update : found->second.updates) {
         if (!update.present) continue;
-        if (!update.folder.empty() && update.folder != folder) continue;
+        if (!update.global && update.folder != folder) continue;
         if (best == nullptr || update.version_number > best->version_number ||
-            (update.version_number == best->version_number && !update.folder.empty() && best->folder.empty()))
+            (update.version_number == best->version_number && !update.global && best->global))
             best = &update;
     }
     return best;
@@ -685,13 +687,23 @@ int eden_rom_content(const char* rom_path, const char* keys_dir) {
 
 namespace {
 // The folders of roms/ that are game folders (one per game, its update and DLC beside it):
-// every folder in it but hidden ones.
-std::vector<FileSys::VirtualDir> GameFolders(FileSys::RealVfsFilesystem& vfs, const char* roms_dir) {
-    std::vector<FileSys::VirtualDir> folders;
+// every folder in it but hidden ones, with the full directory path that tells two same-named
+// folders apart.
+struct GameFolder {
+    std::string path;
+    bool global = false;
+    FileSys::VirtualDir directory;
+};
+std::vector<GameFolder> GameFolders(FileSys::RealVfsFilesystem& vfs, const char* roms_dir) {
+    std::vector<GameFolder> folders;
     if (!roms_dir) return folders;
     if (const auto roms = vfs.OpenDirectory(roms_dir, FileSys::OpenMode::Read))
-        for (auto& folder : roms->GetSubdirectories())
-            if (!folder->GetName().empty() && folder->GetName().front() != '.') folders.push_back(std::move(folder));
+        for (auto& folder : roms->GetSubdirectories()) {
+            if (folder->GetName().empty() || folder->GetName().front() == '.') continue;
+            const std::filesystem::path path =
+                std::filesystem::path{roms_dir} / std::filesystem::path{folder->GetName()};
+            folders.push_back({path.lexically_normal().string(), false, std::move(folder)});
+        }
     return folders;
 }
 } // namespace
@@ -705,16 +717,17 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
         FileSys::RealVfsFilesystem vfs;
         // Each directory is read on its own: an update names a game only when it is in the global
         // updates folder or in the game's own folder, as the launch's external content dirs are.
-        std::vector<std::pair<std::string, FileSys::VirtualDir>> directories;
-        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
-            directories.emplace_back(std::string{}, std::move(updates));
-        for (auto& folder : GameFolders(vfs, roms_dir)) {
-            const std::string name = folder->GetName();
-            directories.emplace_back(name, std::move(folder));
+        std::vector<GameFolder> directories;
+        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read)) {
+            const std::string path = std::filesystem::path{updates_dir}.lexically_normal().string();
+            directories.push_back({path, true, std::move(updates)});
         }
+        for (GameFolder& folder : GameFolders(vfs, roms_dir))
+            directories.push_back(std::move(folder));
         if (directories.empty()) return;
         std::set<uint64_t> dlc;
-        for (const auto& [folder, directory] : directories) {
+        for (const GameFolder& entry : directories) {
+            const FileSys::VirtualDir& directory = entry.directory;
             std::vector<FileSys::VirtualDir> one{directory};
             const FileSys::ExternalContentProvider provider(std::move(one));
             const auto add_update = [&](uint64_t title_id, ScannedUpdate update) {
@@ -739,37 +752,41 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
                         update.names = ReadNacpNames(files);
                     }
             };
-            for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::Update, std::nullopt,
-                                                                 std::nullopt)) {
-                const auto versions = provider.ListUpdateVersions(entry.title_id);
+            std::set<uint64_t> update_titles;
+            for (const auto& listed : provider.ListEntriesFilter(FileSys::TitleType::Update, std::nullopt,
+                                                                  std::nullopt)) {
+                if (!update_titles.insert(listed.title_id).second) continue;
+                const auto versions = provider.ListUpdateVersions(listed.title_id);
                 if (!versions.empty()) {
                     // One entry per version: the control NCA is read for that version, not for
                     // whichever version the provider's unversioned GetEntry happens to hold.
                     for (const auto& version : versions) {
                         ScannedUpdate update;
-                        update.folder = folder;
+                        update.folder = entry.path;
+                        update.global = entry.global;
                         update.present = true;
                         update.version_number = version.version;
                         update.version = version.version_string.empty()
                                              ? "v" + std::to_string(version.version)
                                              : version.version_string;
-                        read_control(provider.GetEntryForVersion(entry.title_id,
+                        read_control(provider.GetEntryForVersion(listed.title_id,
                                                                  FileSys::ContentRecordType::Control,
                                                                  version.version),
                                      update);
-                        add_update(entry.title_id, std::move(update));
+                        add_update(listed.title_id, std::move(update));
                     }
                 } else {
                     ScannedUpdate update;
-                    update.folder = folder;
+                    update.folder = entry.path;
+                    update.global = entry.global;
                     update.present = true;
-                    if (const auto version = provider.GetEntryVersion(entry.title_id)) {
+                    if (const auto version = provider.GetEntryVersion(listed.title_id)) {
                         update.version_number = *version;
                         update.version = "v" + std::to_string(*version);
                     }
-                    read_control(provider.GetEntryRaw(entry.title_id, FileSys::ContentRecordType::Control),
+                    read_control(provider.GetEntryRaw(listed.title_id, FileSys::ContentRecordType::Control),
                                  update);
-                    add_update(entry.title_id, std::move(update));
+                    add_update(listed.title_id, std::move(update));
                 }
             }
             for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt,

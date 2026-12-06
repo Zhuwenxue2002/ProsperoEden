@@ -156,8 +156,8 @@ struct RuntimeLauncher::Impl {
     // The built-in launcher changed the language its names are shown in; the pack's catalog
     // still has the old names and is read again when the pack is selected.
     bool catalog_language_stale{};
-    // A menu language change is applied by the frontend after this update; ask for the scan on
-    // the next update, when the effective language tag has been published.
+    // A menu language change is applied by the frontend after this update; the frontend calls
+    // language_applied() once the effective tag has been published, which starts the scan.
     bool menu_language_refresh_pending{};
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
@@ -187,6 +187,12 @@ struct RuntimeLauncher::Impl {
         }
     }
     void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
+    void language_applied() {
+        if (menu_language_refresh_pending) {
+            menu_language_refresh_pending = false;
+            if (pack) request_refresh();
+        }
+    }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
         std::string details;
@@ -344,10 +350,10 @@ struct RuntimeLauncher::Impl {
             if (pack) {
                 pack->live = true;
                 if (had_builtin || catalog_language_stale) {
-                    // Keep the old list while the scan runs: its game handles stay usable. The
-                    // scan replaces it when it finishes; one frame lets a menu language chosen in
-                    // the built-in launcher reach the frontend first.
-                    menu_language_refresh_pending = true;
+                    // Keep the old list while the scan runs: its game handles stay usable. If a
+                    // menu language change is still waiting for the frontend, language_applied()
+                    // starts the scan with the new tag instead.
+                    if (!menu_language_refresh_pending) request_refresh();
                 } else if (catalog.empty()) {
                     refresh();
                 }
@@ -424,7 +430,7 @@ struct RuntimeLauncher::Impl {
                 cached_preferences=after_profile;
                 catalog_language_stale=true;
                 // A profile has its own menu language. The frontend applies it after this query;
-                // wait one frame before scanning so the catalog uses the language actually shown.
+                // language_applied() starts the scan once the catalog uses the language shown.
                 if(after_profile.menu_language!=before_profile.menu_language) menu_language_refresh_pending=true;
                 else request_refresh();
             }
@@ -688,10 +694,6 @@ struct RuntimeLauncher::Impl {
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
-        if(menu_language_refresh_pending) {
-            menu_language_refresh_pending=false;
-            if(pack) request_refresh();
-        }
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
         if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} if(rescan) { rescan=false; refresh(); } }
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
@@ -704,8 +706,8 @@ struct RuntimeLauncher::Impl {
             const bool language_changed=latest.language!=cached_preferences.language;
             cached_preferences=latest;
             if(menu_changed) {
-                // The frontend applies the menu language after this update; the scan waits for
-                // the next frame so it reads the tag that is actually in use.
+                // The frontend applies the menu language after this update; it calls
+                // language_applied() when the tag that is actually in use is published.
                 catalog_language_stale=true;
                 menu_language_refresh_pending=true;
             } else if(language_changed) {
@@ -780,6 +782,7 @@ void RuntimeLauncher::draw(gfx::DrawList& list){impl_->draw(list);}
 std::vector<audio::Cue> RuntimeLauncher::take_cues(){return impl_->builtin?impl_->builtin->take_cues():std::vector<audio::Cue>{};}
 int RuntimeLauncher::menu_volume()const{return impl_->cached_preferences.menu_volume;}
 int RuntimeLauncher::menu_language()const{return impl_->cached_preferences.menu_language;}
+void RuntimeLauncher::language_applied(){impl_->language_applied();}
 int RuntimeLauncher::output()const{return impl_->cached_preferences.output;}
 bool RuntimeLauncher::done()const{
     const auto& h=*impl_;
