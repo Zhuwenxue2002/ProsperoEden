@@ -40,7 +40,6 @@
 
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
-#include "common/settings.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
@@ -612,12 +611,16 @@ namespace {
 // Eden's PatchManager skips an external update when the game's disabled-addons list names its
 // version ("Update@<version>") or all updates ("Update"). Use the same list here so the Library
 // names the update the game will actually boot.
-bool UpdateDisabled(uint64_t title_id, uint32_t version) {
-    const auto found = Settings::values.disabled_addons.find(FileSys::GetBaseTitleID(title_id));
-    if (found == Settings::values.disabled_addons.end()) return false;
+bool UpdateListDisabled(const std::vector<std::string>& disabled, uint32_t version) {
     const std::string versioned = "Update@" + std::to_string(version);
-    return std::find(found->second.cbegin(), found->second.cend(), "Update") != found->second.cend() ||
-           std::find(found->second.cbegin(), found->second.cend(), versioned) != found->second.cend();
+    return std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend() ||
+           std::find(disabled.cbegin(), disabled.cend(), versioned) != disabled.cend();
+}
+
+bool UpdateDisabled(uint64_t title_id, uint32_t version) {
+    // Settings::values is only filled when a game starts. Reading the current profile's saved
+    // add-on list here makes cold starts and profile switches agree with the next launch.
+    return UpdateListDisabled(Eden::LoadDisabledMods(FileSys::GetBaseTitleID(title_id)), version);
 }
 
 // One update file: the folder it was found in, whether that folder is the global updates folder,

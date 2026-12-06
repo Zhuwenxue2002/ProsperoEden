@@ -96,8 +96,8 @@ void Launcher::start_scan()
 // console's. One with nothing left that says anything (a name in a script no font here has, or
 // on a console whose fonts could not be read) is replaced by the name its file gives, rather than
 // drawn as question marks.
-static std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
-                              const std::string &fallback = std::string{})
+std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
+                       const std::string &fallback)
 {
     if (font == nullptr)
         return name;
@@ -164,6 +164,16 @@ void Launcher::apply_games(std::vector<Game> games)
                                      games_[static_cast<std::size_t>(library_.selected)].file :
                                      std::string{};
     games_ = std::move(games);
+    // A scan can remove the game whose settings dialog is open. Close that dialog before the
+    // selection is repaired, rather than letting it write the old settings to the new game.
+    const bool game_dialog = modal_ == Modal::game || modal_ == Modal::game_options ||
+                             modal_ == Modal::mods || modal_ == Modal::cheats ||
+                             (modal_ == Modal::mapping && mapping_for_game_);
+    if (game_dialog && game_settings_game() == nullptr) {
+        close_modal();
+        game_from_home_ = false;
+        game_settings_file_.clear();
+    }
     for (Game &game : games_)
         game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_name);
     games_loaded_ = true;
@@ -356,6 +366,16 @@ void Launcher::enter_library()
     mode_.snap(selected_docked_ ? 0.0f : 1.0f);
 }
 
+Game *Launcher::game_settings_game()
+{
+    if (game_settings_file_.empty())
+        return nullptr;
+    for (Game &game : games_)
+        if (!game.remote && game.file == game_settings_file_)
+            return &game;
+    return nullptr;
+}
+
 void Launcher::refresh_selected_game()
 {
     const std::uint64_t id =
@@ -492,6 +512,7 @@ void Launcher::press_library(Key key)
             cue(Cue::error);
             return;
         }
+        game_settings_file_ = game->file;
         game_settings_ = services_.game_settings(game->title_id);
         game_docked_ = selected_docked_;
         game_from_home_ = false;
@@ -499,7 +520,7 @@ void Launcher::press_library(Key key)
                              services_.save_import_source(game->title_id) : SaveSource::none;
         import_armed_ = false;
         delete_armed_ = false;
-        read_mods(games_[static_cast<std::size_t>(library_.selected)]);
+        read_mods(*game);
         open_modal(Modal::game);
         pane_.snap(0.0f);
         game_rows_.visible = 11;
@@ -866,7 +887,14 @@ float Launcher::game_kind_pitch() const
 
 void Launcher::press_game(Key key)
 {
-    Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    Game *found = game_settings_game();
+    if (found == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
+    Game &game = *found;
     const int kind = game_row(option_);
     switch (key)
     {
@@ -1029,9 +1057,10 @@ void Launcher::draw_game_page(Canvas &c, float open)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    if (games_.empty())
+    const Game *bound = game_settings_game();
+    if (bound == nullptr)
         return;
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game &game = *bound;
     const float pane = tween::clamp01(pane_.value);
     list.push_opacity(open);
     // Its own ground over the Library: the artwork again, further back.
@@ -1257,7 +1286,10 @@ void Launcher::draw_mods_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game *bound = game_settings_game();
+    if (bound == nullptr)
+        return;
+    const Game &game = *bound;
     if (mods_.empty())
     {
         text_block(c,
@@ -1315,7 +1347,10 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game *bound = game_settings_game();
+    if (bound == nullptr)
+        return;
+    const Game &game = *bound;
     if (cheats_.empty())
     {
         text_block(c,
@@ -1380,7 +1415,10 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 void Launcher::draw_save_pane(Canvas &c, const Rect &pane, bool removing)
 {
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game *bound = game_settings_game();
+    if (bound == nullptr)
+        return;
+    const Game &game = *bound;
     const Rect r{pane.x, pane.y, pane.w, 232.0f};
     plate_rest(c, tile_plate(), r);
     icon(c, removing ? Icon::downloads : Icon::sync, r.x + 72.0f, r.y + r.h * 0.5f, 72.0f,
@@ -1466,7 +1504,14 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
 
 void Launcher::press_mods(Key key)
 {
-    Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    Game *found = game_settings_game();
+    if (found == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
+    Game &game = *found;
     switch (key)
     {
     case Key::circle:
@@ -1527,7 +1572,14 @@ void Launcher::press_mods(Key key)
 
 void Launcher::press_cheats(Key key)
 {
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game *found = game_settings_game();
+    if (found == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
+    const Game &game = *found;
     switch (key)
     {
     case Key::circle:

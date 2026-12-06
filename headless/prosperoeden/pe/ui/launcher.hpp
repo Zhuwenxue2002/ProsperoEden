@@ -499,12 +499,16 @@ class Launcher
     tween::Spring grid_x_;
     tween::Spring grid_y_;
     void sync_grid(bool snap);
+    // The game whose settings dialog is open, by its stable file name: a language rescan can
+    // change the selected row while the dialog still holds that game's settings.
+    Game *game_settings_game();
     // What the selected game has of its own is read once the selection rests on it.
     void read_selected_details();
     bool selected_read_ = true;
     int selected_changes_ = 0;       // how many settings the selected game has of its own
     std::string selected_session_;   // what it runs with (session_line)
     bool game_from_home_ = false;    // its settings were opened from the home screen: back goes there
+    std::string game_settings_file_; // the game the settings dialog holds, stable across a rescan
     tween::Spring pane_;             // the game page's focus: 0 on the kinds, 1 on the rows
 
     // settings and dialogs

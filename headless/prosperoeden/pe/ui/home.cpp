@@ -139,12 +139,13 @@ void Launcher::press_home(Key key)
         {
             if (count == 0)
                 return;
-            const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+            Game &game = games_[static_cast<std::size_t>(library_.selected)];
             if (game.remote || game.title_id == 0)
             {
                 cue(Cue::error);
                 return;
             }
+            game_settings_file_ = game.file;
             game_settings_ = services_.game_settings(game.title_id);
             game_docked_ = selected_docked_;
             game_from_home_ = true;
@@ -152,7 +153,7 @@ void Launcher::press_home(Key key)
                                  services_.save_import_source(game.title_id) : SaveSource::none;
             import_armed_ = false;
             delete_armed_ = false;
-            read_mods(games_[static_cast<std::size_t>(library_.selected)]);
+            read_mods(game);
             open_modal(Modal::game);
             pane_.snap(0.0f);
             game_rows_.visible = 11;

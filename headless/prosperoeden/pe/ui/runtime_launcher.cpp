@@ -695,7 +695,17 @@ struct RuntimeLauncher::Impl {
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} if(rescan) { rescan=false; refresh(); } }
+        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            try {
+                auto games=scan.get();
+                // Launcher packs draw `name` themselves; hand them the name this host font can
+                // actually draw, before the catalog becomes visible.
+                for (Game& game : games)
+                    game.name=shown_name(fonts.font, game.name, game.file, game.fallback_name);
+                catalog.replace(std::move(games));
+            } catch(const std::exception& e) { last_error=e.what(); }
+            if(rescan) { rescan=false; refresh(); }
+        }
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
         const bool poll_services=poll>=0.25f;

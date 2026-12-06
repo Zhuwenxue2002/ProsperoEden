@@ -398,6 +398,13 @@ void Launcher::update_game_options()
     if (!answer || seed_edit_stop_ || modal_ != Modal::game_options || game_options_ != category_system ||
         games_.empty())
         return;
+    Game *bound = game_settings_game();
+    if (bound == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
     if (*answer < 0)
     {
         say(tr("Enter a number between 0 and 4294967295."), true);
@@ -406,8 +413,7 @@ void Launcher::update_game_options()
     }
     GameSettings next = game_settings_;
     next.rng_seed = *answer;
-    const bool saved =
-        services_.set_game_settings(games_[static_cast<std::size_t>(library_.selected)].title_id, next);
+    const bool saved = services_.set_game_settings(bound->title_id, next);
     if (saved)
         game_settings_ = next;
     say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
@@ -424,7 +430,14 @@ void Launcher::press_game_options(Key key)
             seed_edit_stop_ = true;
         return;
     }
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    Game *bound = game_settings_game();
+    if (bound == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
+    const Game &game = *bound;
     const std::vector<Option> rows = options(game_options_, game_settings_, prefs_, services_, {hertz(0), hertz(1)});
     switch (key)
     {
@@ -593,6 +606,13 @@ void Launcher::open_mapping(bool for_game)
 
 void Launcher::press_mapping(Key key)
 {
+    Game *bound = mapping_for_game_ ? game_settings_game() : nullptr;
+    if (mapping_for_game_ && bound == nullptr)
+    {
+        close_modal();
+        game_from_home_ = false;
+        return;
+    }
     ButtonMapping mapping = mapping_for_game_ ? game_settings_.mapping : prefs_.mapping;
     const int row = std::clamp(mapping_rows_.selected, 0, kGameButtons - 1);
     switch (key)
@@ -644,8 +664,7 @@ void Launcher::press_mapping(Key key)
         GameSettings next = game_settings_;
         next.own_mapping = true;
         next.mapping = mapping;
-        const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-        saved = services_.set_game_settings(game.title_id, next);
+        saved = services_.set_game_settings(bound->title_id, next);
         if (saved)
             game_settings_ = next;
         say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
@@ -671,8 +690,7 @@ void Launcher::draw_mapping(Canvas &c, float open)
     glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
     text_shrink(c, tr("Button mapping"), 592.0f, baseline(218.0f, 62.0f, th().size_display), th().size_display,
                 th().title, 736.0f);
-    const Game *game = mapping_for_game_ && !games_.empty() ?
-                           &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+    const Game *game = mapping_for_game_ ? game_settings_game() : nullptr;
     text_fit(c, game != nullptr ? game->name : std::string{tr("For every controller. A game can have its own.")},
              592.0f, baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
 

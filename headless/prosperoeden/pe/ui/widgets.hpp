@@ -24,6 +24,12 @@ struct Fonts
     std::uint32_t texture = 0;
 };
 
+// A game's name as a font here can draw it: the complete primary name, then a complete English
+// fallback, then a drawable part, then the file name. Shared by the built-in launcher and the
+// host-side name handoff to launcher packs.
+std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
+                       const std::string &fallback = std::string{});
+
 // The animated background: the theme's artwork drifting slowly, a breathing glow at its light and
 // a few motes of light. Panels sample its blurred copy.
 class Backdrop
