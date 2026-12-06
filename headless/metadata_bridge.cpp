@@ -62,6 +62,9 @@ constexpr std::array<const char*, 18> language_names{
     "BrazilianPortuguese", "Polish", "Thai",
 };
 
+// The title names in the update file eden_scan_addons chose for a game, when it has one.
+std::vector<std::string> ScannedUpdateNames(uint64_t title_id);
+
 FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control) {
     if (!control || control->GetStatus() != Loader::ResultStatus::Success) return {};
     const auto romfs = control->GetRomFS();
@@ -259,29 +262,33 @@ std::vector<std::string> ReadNacpNames(const FileSys::VirtualDir& romfs) {
 
 // A game's names from its control data. `identity` is what source matching and save sync have
 // always used; `display` is the name the Library shows: the menu language's, then its variant,
-// then the game's own language, then English, then the first usable one. A packed update's
-// control data replaces the game's when it is read (a game can gain a language in an update), so
-// its name for a language comes first.
+// then the game's own language, then English, then the first usable one. An update's control
+// data replaces the game's when it is read (a game can gain a language in an update), so the
+// update's name for a language comes first: the selected update file, then one packed into the
+// game file.
 struct GameTitles {
     std::string identity;
     std::string display;
 };
 
 GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
-                      std::string_view menu_language, int game_language) {
+                      const std::vector<std::string>& scanned_update_names, std::string_view menu_language,
+                      int game_language) {
     GameTitles titles;
     titles.identity = ReadLegacyTitle(game);
     const std::vector<std::string> base_names = ReadNacpNames(game);
-    const std::vector<std::string> update_names = packed_update ? ReadNacpNames(packed_update) : std::vector<std::string>{};
+    const std::vector<std::string> packed_names = packed_update ? ReadNacpNames(packed_update) : std::vector<std::string>{};
     const auto usable = [](const std::vector<std::string>& names, int index) -> const std::string* {
         if (index < 0 || index >= static_cast<int>(names.size())) return nullptr;
         const std::string& name = names[static_cast<std::size_t>(index)];
         if (name.empty() || !Eden::UsableName(name)) return nullptr;
         return &name;
     };
-    // The update's name for a language comes before the game's own.
+    // An update's name for a language comes before the game's own: the update eden_scan_addons
+    // chose is the one the game will boot with, then one packed into the game's own file.
     const auto shown = [&](int index) -> const std::string* {
-        if (const std::string* name = usable(update_names, index)) return name;
+        if (const std::string* name = usable(scanned_update_names, index)) return name;
+        if (const std::string* name = usable(packed_names, index)) return name;
         return usable(base_names, index);
     };
     std::array<int, 7> preferred{};
@@ -305,9 +312,9 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
             titles.display = Eden::PlainName(*name);
             break;
         }
-    // Nothing in the preferred languages: the first usable name anywhere (the update's first).
+    // Nothing in the preferred languages: the first usable name anywhere (an update's first).
     if (titles.display.empty()) {
-        const std::size_t count = std::max(base_names.size(), update_names.size());
+        const std::size_t count = std::max({base_names.size(), packed_names.size(), scanned_update_names.size()});
         for (std::size_t index = 0; index < count && titles.display.empty(); ++index)
             if (const std::string* name = shown(static_cast<int>(index)))
                 titles.display = Eden::PlainName(*name);
@@ -501,12 +508,13 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
 
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* cover_tga_path,
-                               const char* name_language_tag, int game_language,
+                               const char* name_language_tag, int chosen_language, int* used_language,
                                char* title, size_t title_capacity,
                                char* display_title, size_t display_capacity) {
     if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
     title[0] = '\0';
     if (display_title && display_capacity) display_title[0] = '\0';
+    if (used_language) *used_language = chosen_language;
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
@@ -520,11 +528,19 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     FileSys::VirtualDir packed_update;
     const auto romfs = OpenControlRomFs(container, &packed_update);
     if (!romfs) return 0;
+    // The languages of the file read now, not a cache from the file that was at this path before:
+    // a replaced ROM can gain a language without changing its name.
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
+    const uint64_t title_id = container.package->GetProgramTitleID();
+    const int used = chosen_language >= 0
+                         ? eden_game_language(rom_path, keys_dir, title_id, chosen_language)
+                         : chosen_language;
+    if (used_language) *used_language = used;
 
     int result = 0;
     const GameTitles titles =
-        ReadTitles(romfs, packed_update, name_language_tag ? name_language_tag : "", game_language);
+        ReadTitles(romfs, packed_update, ScannedUpdateNames(title_id),
+                   name_language_tag ? name_language_tag : "", used);
     if (!titles.identity.empty()) {
         std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
         result |= EDEN_METADATA_TITLE;
@@ -563,11 +579,18 @@ struct AddOns {
     std::string update;
     unsigned dlc = 0;
     uint32_t languages = 0;  // the update's own language flags (its control data replaces the game's)
+    std::vector<std::string> names; // the update's control data names, for the Library's title
 };
 // Base title ID -> its update and DLC files, from the last eden_scan_addons.
 std::map<uint64_t, AddOns>& ScannedAddOns() {
     static std::map<uint64_t, AddOns> scanned;
     return scanned;
+}
+
+std::vector<std::string> ScannedUpdateNames(uint64_t title_id) {
+    const auto& scanned = ScannedAddOns();
+    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
+    return found == scanned.end() ? std::vector<std::string>{} : found->second.names;
 }
 }
 
@@ -633,7 +656,10 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             if (const auto control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
                 control && control->GetStatus() == Loader::ResultStatus::Success)
                 if (const auto romfs = control->GetRomFS())
-                    if (const auto files = FileSys::ExtractRomFS(romfs)) addons.languages = ReadLanguages(files);
+                    if (const auto files = FileSys::ExtractRomFS(romfs)) {
+                        addons.languages = ReadLanguages(files);
+                        addons.names = ReadNacpNames(files);
+                    }
         }
         std::set<uint64_t> dlc;
         for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt, std::nullopt))

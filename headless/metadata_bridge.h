@@ -29,11 +29,13 @@ int eden_container_supported(const char* rom_path, const char* keys_dir);
 // The game's first usable name in `title` (the identity name used for source matching and save
 // sync), and, when `display_title` is given, the name to show the player: its `name_language_tag`'s
 // name (the launcher's actual menu language; empty is English), then the same language's variant,
-// then `game_language` (an Eden Settings::Language value; -1 when unknown), then English, then the
-// first usable name. `display_title` stays empty when the control data has no usable name.
+// then the language the game will actually use (an Eden Settings::Language value, resolved from
+// `chosen_language` against the file read now), then English, then the first usable name.
+// `used_language`, when given, receives that resolved language. `display_title` stays empty when
+// the control data has no usable name.
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* cover_tga_path,
-                               const char* name_language_tag, int game_language,
+                               const char* name_language_tag, int chosen_language, int* used_language,
                                char* title, size_t title_capacity,
                                char* display_title, size_t display_capacity);
 

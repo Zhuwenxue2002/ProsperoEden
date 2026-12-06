@@ -251,7 +251,7 @@ std::string EnsureCover(const std::string& filename) {
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     char extracted[513]{};
     const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), cover.c_str(),
-                                                    nullptr, -1, extracted, sizeof(extracted), nullptr, 0);
+                                                    nullptr, -1, nullptr, extracted, sizeof(extracted), nullptr, 0);
     // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
     if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
     if (metadata & EDEN_METADATA_TITLE) SaveTitle(filename, extracted);
@@ -875,16 +875,15 @@ std::vector<pe::ui::Game> EdenServices::games() {
             // the name shown is read in the launcher's language first, then in this one.
             const Eden::Preferences game_preferences = Eden::PreferencesFor(title_id);
             const int chosen = game_preferences.language;
-            // The language the game will actually use (it may fall back from the chosen one): both
-            // its language label and the name fallback follow that language.
-            const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(),
-                                                title_id, Eden::kLanguageSettings[chosen]);
+            // The extraction reads the file's language flags before it resolves this: a ROM
+            // replaced at the same path can gain languages between two scans.
+            int used = Eden::kLanguageSettings[chosen];
             // The cover is replaced in one step: the menu may be loading the old one right now.
             const std::string cover = CoverPath(file);
             const std::string staged = cover + ".new";
             const int metadata = eden_extract_game_metadata(
-                path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(), used,
-                title, sizeof(title), display_title, sizeof(display_title));
+                path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(),
+                Eden::kLanguageSettings[chosen], &used, title, sizeof(title), display_title, sizeof(display_title));
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
@@ -956,6 +955,9 @@ std::vector<pe::ui::Game> EdenServices::games() {
     std::sort(games.begin(), games.end(),
               [](const pe::ui::Game& a, const pe::ui::Game& b) { return a.name < b.name; });
     for (pe::ui::Game& game : games) {
+        // Only the installed game takes the local name: a source can keep another entry at the
+        // same path (a different download key), and its own name must stay.
+        if (game.remote) continue;
         const auto shown = shown_names.find(game.file);
         if (shown != shown_names.end() && !shown->second.empty()) game.name = shown->second;
     }

@@ -153,6 +153,9 @@ struct RuntimeLauncher::Impl {
     std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
     // A refresh asked for while the scan runs: it starts when that scan is done, not lost.
     bool rescan{};
+    // The built-in launcher changed the language its names are shown in; the pack's catalog
+    // still has the old names and is read again when the pack is selected.
+    bool catalog_language_stale{};
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
@@ -328,8 +331,18 @@ struct RuntimeLauncher::Impl {
             }
             if (save && !write_json(data_root + "/config/launcher.json",{{"schema",1},{"selected",id}})) throw std::runtime_error("Could not save launcher selection");
             if (pack) { call(*pack,"shutdown"); write_json(data_root+"/config/launcher-state/"+pack->id+".json",pack->state); release_textures(); pack->audio_fence=mixer?mixer->stop_all_fenced():0; retired.push_back(std::move(pack)); }
+            const bool had_builtin = builtin != nullptr;
             builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
-            if (pack) { pack->live = true; if(catalog.empty()) refresh(); } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
+            if (pack) {
+                pack->live = true;
+                if (had_builtin || catalog_language_stale) {
+                    catalog.replace({});
+                    catalog_language_stale = false;
+                    request_refresh();
+                } else if (catalog.empty()) {
+                    refresh();
+                }
+            } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
             if(save) { last_error.clear(); auto_checked=false; }
             std::fprintf(stderr,"PE_LAUNCHER_SELECTED id=%s\n",id.c_str()); return true;
         } catch (const std::exception& error) { last_error = error.what(); std::fprintf(stderr,"PE_LAUNCHER_REJECTED id=%s reason=%s\n",id.c_str(),last_error.c_str()); return false; }
@@ -427,9 +440,9 @@ struct RuntimeLauncher::Impl {
             std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
             ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
             // The library's names follow the language a game will use; read them again.
-            if(ok && v.language!=before.language) request_refresh();
+            if(ok && v.language!=before.language) { catalog.replace({}); catalog_language_stale=false; request_refresh(); }
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) request_refresh(); }
+        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) { catalog.replace({}); catalog_language_stale=false; request_refresh(); } }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
@@ -661,7 +674,20 @@ struct RuntimeLauncher::Impl {
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
         const bool poll_services=poll>=0.25f;
-        if(poll_services) { poll=0; cached_preferences=services.preferences(); }
+        if(poll_services) {
+            poll=0;
+            const Preferences latest=services.preferences();
+            const bool language_changed=latest.language!=cached_preferences.language ||
+                                        latest.menu_language!=cached_preferences.menu_language;
+            cached_preferences=latest;
+            if(language_changed) {
+                catalog_language_stale=true;
+                if(pack) {
+                    catalog.replace({});
+                    request_refresh();
+                }
+            }
+        }
         const auto& prefs=cached_preferences; look()={prefs.large_text,prefs.high_contrast,prefs.reduce_motion}; covers.pump(dt);
         for(auto it=retired.begin();it!=retired.end();) {
             if(mixer && !(*it)->audio_fence) (*it)->audio_fence=mixer->stop_all_fenced();
