@@ -3155,6 +3155,7 @@ if(PS5_NATIVE)
 endif()
 add_library(eden-metadata STATIC "${EDEN_PORT_DIR}/metadata_bridge.cpp")
 target_include_directories(eden-metadata PUBLIC "${EDEN_PORT_DIR}" PRIVATE "${PROJECT_SOURCE_DIR}/src")
+# ZLIB is for metadata_bridge's temporary bounded NACP reader; remove it with that workaround.
 target_link_libraries(eden-metadata PUBLIC core stb ZLIB::ZLIB)
 target_compile_options(eden-metadata PRIVATE -fno-rtti -Wall -Wextra -Werror -Wno-unused-parameter)
 if(PS5_NATIVE)

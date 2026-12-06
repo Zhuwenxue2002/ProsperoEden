@@ -262,10 +262,12 @@ std::string ReadLegacyTitle(const FileSys::VirtualDir& romfs) {
     return {};
 }
 
-// Every name in a control RomFS's NACP, compressed form included. The upstream FileSys::NACP
-// parser trusts the compressed size and copies a decompressed size that may not be a whole number
-// of entries into a shorter vector; this reader checks both before it copies anything. A broken
-// NACP gives no names (the game keeps its file name) rather than taking the launcher down.
+// TEMPORARY PE ADAPTER WORKAROUND - not an Eden upstream fix.
+// The pinned FileSys::NACP parser trusts the compressed size and copies a decompressed size that
+// may not be a whole number of entries into a shorter vector. PE needs compressed-NACP names for
+// this feature, so this bounded reader stays local to the metadata bridge only. Remove it when the
+// pinned Eden has a safe NACP reader; the general defect belongs upstream. A broken NACP gives no
+// names (the game keeps its file name) rather than taking the launcher down.
 std::vector<std::string> ReadNacpNames(const FileSys::VirtualDir& romfs) {
     auto nacp_file = romfs->GetFile("control.nacp");
     if (!nacp_file) nacp_file = romfs->GetFile("Control.nacp");
