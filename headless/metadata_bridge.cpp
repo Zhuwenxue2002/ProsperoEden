@@ -75,42 +75,42 @@ FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control)
     return romfs ? FileSys::ExtractRomFS(romfs) : FileSys::VirtualDir{};
 }
 
-// The control data of an update packed into the same NSP or XCI as the game (a dump holding the
-// game together with its update), or nothing. Eden runs such an update (AppLoader_NSP/XCI::
-// ReadUpdateRaw), and its control data replaces the game's.
-FileSys::VirtualDir PackedUpdateControl(const FileSys::NSP& package) {
-    const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
-    const auto ncas = package.GetNCAs();
-    const auto found = ncas.find(update);
-    if (found == ncas.end()) return {};
-    for (const auto& [key, nca] : found->second)
-        if (key.second == FileSys::ContentRecordType::Control)
-            if (auto romfs = ExtractControl(nca)) return romfs;
-    return {};
-}
+// An update packed into the same NSP or XCI as the game (a dump holding the game together with
+// its update): its version, for the same Update/Update@<version> filter as external updates, and
+// the Control RomFS Eden reads from it (AppLoader_NSP/XCI::ReadUpdateRaw). Both come from one NCA
+// table scan.
+struct PackedUpdate {
+    std::optional<uint32_t> version;
+    FileSys::VirtualDir control;
+};
 
-// The version of an update packed into the same file, from its CNMT. The title names must use
-// the same Update/Update@<version> filter as the external updates: a disabled packed update is
-// not what Eden boots, so its NACP must not name the Library's game.
-std::optional<uint32_t> PackedUpdateVersion(const FileSys::NSP& package) {
+PackedUpdate ReadPackedUpdate(const FileSys::NSP& package) {
+    PackedUpdate result;
     const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
     const auto ncas = package.GetNCAs();
     const auto found = ncas.find(update);
-    if (found == ncas.end()) return std::nullopt;
+    if (found == ncas.end()) return result;
     for (const auto& [key, nca] : found->second) {
-        if (key.first != FileSys::TitleType::Update ||
-            key.second != FileSys::ContentRecordType::Meta || !nca ||
-            nca->GetStatus() != Loader::ResultStatus::Success)
+        if (key.second == FileSys::ContentRecordType::Control) {
+            if (result.control) continue;
+            result.control = ExtractControl(nca);
             continue;
+        }
+        if (key.first != FileSys::TitleType::Update || key.second != FileSys::ContentRecordType::Meta ||
+            !nca || nca->GetStatus() != Loader::ResultStatus::Success)
+            continue;
+        if (result.version) continue;
         const auto sections = nca->GetSubdirectories();
         if (sections.empty()) continue;
         for (const auto& file : sections.front()->GetFiles()) {
             if (file->GetExtension() != "cnmt") continue;
             FileSys::CNMT cnmt(file);
-            return cnmt.GetTitleVersion();
+            result.version = cnmt.GetTitleVersion();
+            break;
         }
+        if (result.version && result.control) break;
     }
-    return std::nullopt;
+    return result;
 }
 
 // A game file's container: an .nsp is a PFS0 package whose .ncz content Eden opens as it is read,
@@ -173,12 +173,12 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
     if (packed_update) {
         *packed_update = {};
         if (allow_packed_update) {
-            const std::optional<uint32_t> version = PackedUpdateVersion(*container.package);
+            const PackedUpdate update = ReadPackedUpdate(*container.package);
             const uint64_t base = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
             // With no version we can still honor the generic "Update" disable; a versioned
             // entry cannot be matched until the CNMT exists.
-            if (!UpdateDisabled(base, version.value_or(0)))
-                *packed_update = PackedUpdateControl(*container.package);
+            if (!UpdateDisabled(base, update.version.value_or(0)))
+                *packed_update = update.control;
         }
     }
     if (container.image) return ExtractControl(container.image->GetNCAByType(FileSys::NCAContentType::Control));
@@ -689,23 +689,29 @@ std::map<uint64_t, AddOns>& ScannedAddOns() {
     return scanned;
 }
 
+std::string GameFolderPath(const char* rom_path) {
+    return rom_path ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
+                    : std::string{};
+}
+
+bool ScannedUpdateInScope(const ScannedUpdate& update, const std::string& folder) {
+    return update.present && (update.global || update.folder == folder);
+}
+
 // The update the game's own ROM loads: the highest version in updates/ or the ROM's own game
 // folder. An update in another game's folder is not loaded by this ROM and must not name it.
 const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) {
     const auto& scanned = ScannedAddOns();
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return nullptr;
-    const std::string folder = rom_path
-                                   ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
-                                   : std::string{};
+    const std::string folder = GameFolderPath(rom_path);
     const ScannedUpdate* best = nullptr;
     // The game loads the highest version from updates/ and its own folder; a folder's order
     // does not choose it, and a same-named folder elsewhere (roms/roms/) is not the ROM's own.
     // The same version in both keeps the game folder's data, as the provider's later scan of
     // that folder does.
     for (const ScannedUpdate& update : found->second.updates) {
-        if (!update.present || UpdateDisabled(title_id, update.version_number)) continue;
-        if (!update.global && update.folder != folder) continue;
+        if (!ScannedUpdateInScope(update, folder) || UpdateDisabled(title_id, update.version_number)) continue;
         if (best == nullptr || update.version_number > best->version_number ||
             (update.version_number == best->version_number && !update.global && best->global))
             best = &update;
@@ -717,11 +723,9 @@ bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
     const auto& scanned = ScannedAddOns();
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return false;
-    const std::string folder = rom_path
-                                   ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
-                                   : std::string{};
+    const std::string folder = GameFolderPath(rom_path);
     for (const ScannedUpdate& update : found->second.updates)
-        if (update.present && (update.global || update.folder == folder)) return true;
+        if (ScannedUpdateInScope(update, folder)) return true;
     return false;
 }
 
