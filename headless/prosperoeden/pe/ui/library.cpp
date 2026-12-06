@@ -173,6 +173,7 @@ void Launcher::apply_games(std::vector<Game> games)
         close_modal();
         game_from_home_ = false;
         game_settings_file_.clear();
+        game_settings_title_id_ = 0;
     }
     for (Game &game : games_)
         game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_name);
@@ -371,7 +372,7 @@ Game *Launcher::game_settings_game()
     if (game_settings_file_.empty())
         return nullptr;
     for (Game &game : games_)
-        if (!game.remote && game.file == game_settings_file_)
+        if (!game.remote && game.file == game_settings_file_ && game.title_id == game_settings_title_id_)
             return &game;
     return nullptr;
 }
@@ -513,6 +514,7 @@ void Launcher::press_library(Key key)
             return;
         }
         game_settings_file_ = game->file;
+        game_settings_title_id_ = game->title_id;
         game_settings_ = services_.game_settings(game->title_id);
         game_docked_ = selected_docked_;
         game_from_home_ = false;

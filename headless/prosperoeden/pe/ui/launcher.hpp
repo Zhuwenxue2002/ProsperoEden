@@ -509,6 +509,7 @@ class Launcher
     std::string selected_session_;   // what it runs with (session_line)
     bool game_from_home_ = false;    // its settings were opened from the home screen: back goes there
     std::string game_settings_file_; // the game the settings dialog holds, stable across a rescan
+    std::uint64_t game_settings_title_id_ = 0; // and its title, so a replaced ROM closes the dialog
     tween::Spring pane_;             // the game page's focus: 0 on the kinds, 1 on the rows
 
     // settings and dialogs

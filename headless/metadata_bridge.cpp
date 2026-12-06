@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -65,6 +66,7 @@ constexpr std::array<const char*, 18> language_names{
 // The title names in the update file eden_scan_addons chose for a game, when it has one. The
 // update must be one the game's own file loads: the global updates folder, or the ROM's folder.
 std::vector<std::string> ScannedUpdateNames(uint64_t title_id, const char* rom_path);
+bool UpdateDisabled(uint64_t title_id, uint32_t version);
 
 FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control) {
     if (!control || control->GetStatus() != Loader::ResultStatus::Success) return {};
@@ -84,6 +86,30 @@ FileSys::VirtualDir PackedUpdateControl(const FileSys::NSP& package) {
         if (key.second == FileSys::ContentRecordType::Control)
             if (auto romfs = ExtractControl(nca)) return romfs;
     return {};
+}
+
+// The version of an update packed into the same file, from its CNMT. The title names must use
+// the same Update/Update@<version> filter as the external updates: a disabled packed update is
+// not what Eden boots, so its NACP must not name the Library's game.
+std::optional<uint32_t> PackedUpdateVersion(const FileSys::NSP& package) {
+    const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
+    const auto ncas = package.GetNCAs();
+    const auto found = ncas.find(update);
+    if (found == ncas.end()) return std::nullopt;
+    for (const auto& [key, nca] : found->second) {
+        if (key.first != FileSys::TitleType::Update ||
+            key.second != FileSys::ContentRecordType::Meta || !nca ||
+            nca->GetStatus() != Loader::ResultStatus::Success)
+            continue;
+        const auto sections = nca->GetSubdirectories();
+        if (sections.empty()) continue;
+        for (const auto& file : sections.front()->GetFiles()) {
+            if (file->GetExtension() != "cnmt") continue;
+            FileSys::CNMT cnmt(file);
+            return cnmt.GetTitleVersion();
+        }
+    }
+    return std::nullopt;
 }
 
 // A game file's container: an .nsp is a PFS0 package whose .ncz content Eden opens as it is read,
@@ -142,7 +168,15 @@ bool HasGameExtension(const std::string& name) {
 FileSys::VirtualDir OpenControlRomFs(const Container& container,
                                      FileSys::VirtualDir* packed_update = nullptr) {
     if (!container) return {};
-    if (packed_update) *packed_update = PackedUpdateControl(*container.package);
+    if (packed_update) {
+        *packed_update = {};
+        const std::optional<uint32_t> version = PackedUpdateVersion(*container.package);
+        const uint64_t base = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
+        // With no version we can still honor the generic "Update" disable; a versioned entry
+        // cannot be matched until the CNMT exists.
+        if (!UpdateDisabled(base, version.value_or(0)))
+            *packed_update = PackedUpdateControl(*container.package);
+    }
     if (container.image) return ExtractControl(container.image->GetNCAByType(FileSys::NCAContentType::Control));
     return ExtractControl(container.package->GetNCA(FileSys::GetBaseTitleID(container.package->GetProgramTitleID()),
                                                     FileSys::ContentRecordType::Control));

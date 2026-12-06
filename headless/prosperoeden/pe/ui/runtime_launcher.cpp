@@ -144,6 +144,10 @@ struct RuntimeLauncher::Impl {
     Preferences cached_preferences;
     std::map<std::string, std::pair<float,Json>> query_cache;
     Json query_result;
+    // The last home() answer. A pack may query home while a library scan holds the bridge lock;
+    // answer from this snapshot then, and refresh it once the scan has finished.
+    Json home_snapshot = Json::object();
+    bool home_snapshot_valid{};
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
     std::function<void(gfx::Font&)> configure_font;
     std::string data_root, active = "builtin", last_error, next_id, selected, discovery_error, discovery_report;
@@ -151,6 +155,9 @@ struct RuntimeLauncher::Impl {
     // Mixer clip references remain valid until the frontend has stopped its audio thread.
     std::vector<std::unique_ptr<Pack>> retired;
     std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
+    // The names as EdenServices read them, before a launcher font is applied. A pack or the
+    // built-in launcher chooses its own font, so each catalog is filtered from these.
+    std::vector<Game> raw_games;
     // A refresh asked for while the scan runs: it starts when that scan is done, not lost.
     bool rescan{};
     // The built-in launcher changed the language its names are shown in; the pack's catalog
@@ -167,6 +174,8 @@ struct RuntimeLauncher::Impl {
     Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
+        // A first pack query can arrive while the initial library scan holds the bridge lock.
+        try { home_snapshot = services.home(); home_snapshot_valid = true; } catch (...) {}
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
         pack_updates=std::make_unique<launcher_updates::Manager>(data_root,std::move(host));
@@ -187,6 +196,17 @@ struct RuntimeLauncher::Impl {
         }
     }
     void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
+    void apply_catalog() {
+        auto games = raw_games;
+        if (games.empty()) {
+            catalog.replace({});
+            return;
+        }
+        const gfx::Font* font = pack ? &pack->font : fonts.font;
+        for (Game& game : games)
+            game.name = shown_name(font, game.name, game.file, game.fallback_name);
+        catalog.replace(std::move(games));
+    }
     void language_applied() {
         if (menu_language_refresh_pending) {
             menu_language_refresh_pending = false;
@@ -349,6 +369,9 @@ struct RuntimeLauncher::Impl {
             builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
             if (pack) {
                 pack->live = true;
+                // The catalog may have been filtered for the built-in font before this pack and
+                // its own font were loaded; apply the active launcher's font again.
+                apply_catalog();
                 if (had_builtin || catalog_language_stale) {
                     // Keep the old list while the scan runs: its game handles stay usable. If a
                     // menu language change is still waiting for the frontend, language_applied()
@@ -385,7 +408,12 @@ struct RuntimeLauncher::Impl {
         if (name == "launcher_updates") return pack_updates->status(p.id);
         if (name == "runtime") return {{"api_major",1},{"api_minor",1},{"host_contract","launcher-v1.0"},{"capabilities",kCapabilities}};
         if (name == "state") return p.state;
-        if (name == "home") return services.home();
+        if (name == "home") {
+            if (scan.valid()) return home_snapshot_valid ? home_snapshot : Json::object();
+            home_snapshot = services.home();
+            home_snapshot_valid = true;
+            return home_snapshot;
+        }
         if (name == "profiles") { Json list=services.profiles(); for(std::size_t i=0;i<list.size();++i) list[i]["handle"]=services.profile_key(static_cast<int>(i)); return list; }
         if (name == "preferences") return cached_preferences;
         if (name == "choices") return {{"resolution",services.resolution_labels()},{"resolution_keys",services.resolution_keys()},{"filter",services.filter_labels()},{"astc",services.astc_labels()},{"post_processing",services.post_processing_labels()},{"language",services.language_labels()},{"frame_gen_state",services.frame_gen_state()},{"speed_limit",std::vector<int>(std::begin(kSpeedLimitPercents),std::end(kSpeedLimitPercents))},{"slow_speed",std::vector<int>(std::begin(kSlowSpeedPercents),std::end(kSlowSpeedPercents))},{"turbo_speed",std::vector<int>(std::begin(kTurboSpeedPercents),std::end(kTurboSpeedPercents))}};
@@ -697,12 +725,9 @@ struct RuntimeLauncher::Impl {
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
         if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             try {
-                auto games=scan.get();
-                // Launcher packs draw `name` themselves; hand them the name this host font can
-                // actually draw, before the catalog becomes visible.
-                for (Game& game : games)
-                    game.name=shown_name(fonts.font, game.name, game.file, game.fallback_name);
-                catalog.replace(std::move(games));
+                raw_games=scan.get();
+                apply_catalog();
+                query_cache.clear();
             } catch(const std::exception& e) { last_error=e.what(); }
             if(rescan) { rescan=false; refresh(); }
         }

@@ -146,6 +146,7 @@ void Launcher::press_home(Key key)
                 return;
             }
             game_settings_file_ = game.file;
+            game_settings_title_id_ = game.title_id;
             game_settings_ = services_.game_settings(game.title_id);
             game_docked_ = selected_docked_;
             game_from_home_ = true;
