@@ -58,6 +58,7 @@ public:
     int mihawkgen_state() override;
     const std::vector<std::string>& language_labels() override;
     std::string language_region(int language) override;
+    bool setup_ready() override;
     std::string setup_details() override;
     std::string crash_reports_folder() override;
 

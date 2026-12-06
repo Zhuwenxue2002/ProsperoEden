@@ -672,9 +672,11 @@ struct ScannedUpdate {
     std::string folder; // the global updates path, or the game folder's full path
     bool global = false;
     std::string version; // its display string ("v1.2.0")
+    uint64_t update_title_id = 0; // exact title ID Eden queries (program_id | 0x800)
     uint32_t version_number = 0;
     bool present = false;
     bool control = false; // this folder supplied the Control NCA for this version
+    bool disabled = false; // skipped by the current profile's add-on settings
     uint32_t languages = 0;
     std::vector<std::string> names;
 };
@@ -706,13 +708,16 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return nullptr;
     const std::string folder = GameFolderPath(rom_path);
+    const uint64_t update_title_id = FileSys::GetUpdateTitleID(title_id);
     const ScannedUpdate* best = nullptr;
     // The game loads the highest version from updates/ and its own folder; a folder's order
     // does not choose it, and a same-named folder elsewhere (roms/roms/) is not the ROM's own.
     // The same version in both keeps the game folder's data, as the provider's later scan of
     // that folder does.
     for (const ScannedUpdate& update : found->second.updates) {
-        if (!ScannedUpdateInScope(update, folder) || UpdateDisabled(title_id, update.version_number)) continue;
+        if (!ScannedUpdateInScope(update, folder) || update.update_title_id != update_title_id ||
+            update.disabled)
+            continue;
         if (best == nullptr || update.version_number > best->version_number ||
             (update.version_number == best->version_number && !update.global && best->global))
             best = &update;
@@ -723,8 +728,8 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     // Program NCA must not hide another folder's Control data.
     const ScannedUpdate* control = nullptr;
     for (const ScannedUpdate& update : found->second.updates) {
-        if (update.version_number != best->version_number || !ScannedUpdateInScope(update, folder) ||
-            UpdateDisabled(title_id, update.version_number))
+        if (update.version_number != best->version_number || update.update_title_id != update_title_id ||
+            !ScannedUpdateInScope(update, folder) || update.disabled)
             continue;
         if (update.control) control = &update;
     }
@@ -736,8 +741,9 @@ bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return false;
     const std::string folder = GameFolderPath(rom_path);
+    const uint64_t update_title_id = FileSys::GetUpdateTitleID(title_id);
     for (const ScannedUpdate& update : found->second.updates)
-        if (ScannedUpdateInScope(update, folder)) return true;
+        if (update.update_title_id == update_title_id && ScannedUpdateInScope(update, folder)) return true;
     return false;
 }
 
@@ -812,20 +818,31 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             directories.push_back(std::move(folder));
         if (directories.empty()) return;
         std::set<uint64_t> dlc;
+        // Parse each game's disabled add-on list once for this scan, not once per update version.
+        std::map<uint64_t, std::vector<std::string>> disabled_by_title;
+        const auto disabled_for = [&](uint64_t title_id) -> const std::vector<std::string>& {
+            const uint64_t base = FileSys::GetBaseTitleID(title_id);
+            auto [it, inserted] = disabled_by_title.try_emplace(base);
+            if (inserted) it->second = Eden::LoadDisabledMods(base);
+            return it->second;
+        };
         for (const GameFolder& entry : directories) {
             const FileSys::VirtualDir& directory = entry.directory;
             std::vector<FileSys::VirtualDir> one{directory};
             const FileSys::ExternalContentProvider provider(std::move(one));
             const auto add_update = [&](uint64_t title_id, ScannedUpdate update) {
                 auto& addons = scanned[FileSys::GetBaseTitleID(title_id)];
-                if (!UpdateDisabled(title_id, update.version_number) &&
+                update.update_title_id = title_id;
+                update.disabled = UpdateListDisabled(disabled_for(title_id), update.version_number);
+                if (!update.disabled &&
                     (addons.update.empty() || update.version_number > addons.best_version)) {
                     addons.best_version = update.version_number;
                     addons.update = update.version;
                 }
                 const bool known = std::any_of(
                     addons.updates.begin(), addons.updates.end(), [&](const ScannedUpdate& other) {
-                        return other.folder == update.folder && other.version_number == update.version_number;
+                        return other.folder == update.folder && other.version_number == update.version_number &&
+                               other.update_title_id == update.update_title_id;
                     });
                 if (!known) addons.updates.push_back(std::move(update));
             };

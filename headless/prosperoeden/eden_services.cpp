@@ -1407,6 +1407,10 @@ std::string EdenServices::language_region(int language) {
 
 std::string EdenServices::crash_reports_folder() { return Eden::LogsDir(); }
 
+bool EdenServices::setup_ready() {
+    return setup_.empty() && Eden::FilesystemAccess();
+}
+
 std::string EdenServices::setup_details() {
     return setup_.empty() ?
         tr("Keys and firmware: startup checks passed. Game-specific compatibility is checked at launch.") :

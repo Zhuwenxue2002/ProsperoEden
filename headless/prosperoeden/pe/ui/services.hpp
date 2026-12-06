@@ -574,6 +574,7 @@ class Services
     }
     virtual const std::vector<std::string> &language_labels() = 0;
     virtual std::string language_region(int language) = 0;
+    virtual bool setup_ready() { return false; }
     virtual std::string setup_details() = 0;
     virtual std::string crash_reports_folder() { return {}; }
 

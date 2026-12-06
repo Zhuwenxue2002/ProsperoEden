@@ -196,14 +196,20 @@ struct RuntimeLauncher::Impl {
     }
     void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
     void apply_catalog() {
-        auto games = raw_games;
-        if (games.empty()) {
+        const std::size_t count = std::min(raw_games.size(), RuntimeCatalog::kMaxGames);
+        if (count == 0) {
             catalog.replace({});
             return;
         }
+        // Copy and check glyphs only for entries the catalog can keep.
+        std::vector<Game> games;
+        games.reserve(count);
         const gfx::Font* font = pack ? &pack->font : fonts.font;
-        for (Game& game : games)
+        for (std::size_t i = 0; i < count; ++i) {
+            Game game = raw_games[i];
             game.name = shown_name(font, game.name, game.file, game.fallback_name);
+            games.push_back(std::move(game));
+        }
         catalog.replace(std::move(games));
     }
     void language_applied() {
@@ -215,6 +221,9 @@ struct RuntimeLauncher::Impl {
     Json home_loading() {
         Home home;
         home.loading = true;
+        // Old launcher packs may only look at setup_ready; keep the current profile's real
+        // setup state while the rest of home is being read.
+        home.setup_ready = services.setup_ready();
         return home;
     }
     Json home_with_font(Json home) {
@@ -758,6 +767,7 @@ struct RuntimeLauncher::Impl {
         if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             try {
                 raw_games=scan.get();
+                if (raw_games.size() > RuntimeCatalog::kMaxGames) raw_games.resize(RuntimeCatalog::kMaxGames);
                 apply_catalog();
                 query_cache.clear();
             } catch(const std::exception& e) { last_error=e.what(); }
