@@ -345,8 +345,9 @@ struct RuntimeLauncher::Impl {
                 pack->live = true;
                 if (had_builtin || catalog_language_stale) {
                     // Keep the old list while the scan runs: its game handles stay usable. The
-                    // scan replaces it when it finishes.
-                    request_refresh();
+                    // scan replaces it when it finishes; one frame lets a menu language chosen in
+                    // the built-in launcher reach the frontend first.
+                    menu_language_refresh_pending = true;
                 } else if (catalog.empty()) {
                     refresh();
                 }
@@ -416,8 +417,17 @@ struct RuntimeLauncher::Impl {
             if (launch.value("stage","idle")!="idle") throw std::runtime_error("A game launch is pending");
             int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
             if (services.room_status().phase!=Eden::Multiplayer::Phase::Idle) { services.leave_room(); throw std::runtime_error("Leaving the room. Select the profile again when disconnected."); }
-            ok=services.choose_profile(index); if(ok) cached_preferences=services.preferences();
-            if(ok) { catalog_language_stale=true; request_refresh(); }
+            const Preferences before_profile=services.preferences();
+            ok=services.choose_profile(index);
+            if(ok) {
+                const Preferences after_profile=services.preferences();
+                cached_preferences=after_profile;
+                catalog_language_stale=true;
+                // A profile has its own menu language. The frontend applies it after this query;
+                // wait one frame before scanning so the catalog uses the language actually shown.
+                if(after_profile.menu_language!=before_profile.menu_language) menu_language_refresh_pending=true;
+                else request_refresh();
+            }
         }
         else if (name == "profile.add") return {{"ok",true},{"index",services.add_profile()}};
         else if (name == "profile.rename" || name == "profile.remove") {

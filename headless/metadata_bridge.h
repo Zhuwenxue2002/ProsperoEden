@@ -81,9 +81,12 @@ int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char
 // Nonzero when the whole file may be deleted; 0 when it holds another game's content (or could not
 // be read) and has to be kept.
 int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir);
-// For a base game: the newest update's display version (empty without one) and its DLC count.
-// Returns nonzero when either exists.
-int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count);
+// For a base game: the update the game loads (the highest enabled version in updates/ or in
+// rom_path's game folder) and its DLC count. `update_version` is empty without an update;
+// `rom_path` may be null to use the highest update found anywhere. Returns nonzero when either
+// exists.
+int eden_game_addons(uint64_t title_id, const char* rom_path, char* update_version, size_t capacity,
+                     unsigned* dlc_count);
 
 // Save transfer for one game (ryujinx_saves.h). Sources, in the game files folder next to roms/:
 // save-import/<title ID>/ (a save folder copied by hand) or ryujinx/ (a Ryujinx data folder).

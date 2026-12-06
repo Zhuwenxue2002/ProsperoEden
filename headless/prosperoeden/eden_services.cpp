@@ -60,10 +60,10 @@ struct AddOns {
     unsigned dlc = 0;
 };
 
-AddOns ReadAddOns(uint64_t title_id) {
+AddOns ReadAddOns(uint64_t title_id, const std::string& rom_path = std::string{}) {
     char update[64]{};
     AddOns result;
-    eden_game_addons(title_id, update, sizeof(update), &result.dlc);
+    eden_game_addons(title_id, rom_path.empty() ? nullptr : rom_path.c_str(), update, sizeof(update), &result.dlc);
     result.update = update;
     return result;
 }
@@ -77,10 +77,6 @@ std::string AddOnSummary(const AddOns& addons, bool brief = false) {
     }
     if (addons.dlc) text += (text.empty() ? "" : ", ") + fill(tr("{0} DLC"), {std::to_string(addons.dlc)});
     return text;
-}
-
-std::string AddOnSummary(uint64_t title_id, bool brief = false) {
-    return AddOnSummary(ReadAddOns(title_id), brief);
 }
 
 // The language a game will use for the chosen one (Settings > Language), and a note when the game
@@ -745,7 +741,7 @@ pe::ui::Home EdenServices::home() {
             const uint64_t title_id = eden_game_title_id(last_path.c_str());
             const GameLanguage language = LanguageFor(last_path, title_id, Eden::PreferencesFor(title_id).language);
             home.last_title_id = title_id;
-            home.last_addons = AddOnSummary(title_id);
+            home.last_addons = AddOnSummary(ReadAddOns(title_id, last_path));
             home.last_language = language.label;
             if (!language.note.empty()) {
                 home.last_caption = language.note;
@@ -908,7 +904,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 game_folders_[game.title_id] = folder;
             }
             const GameLanguage language = LanguageWords(chosen, used);
-            const AddOns addons = ReadAddOns(game.title_id);
+            const AddOns addons = ReadAddOns(game.title_id, path);
             game.addons = AddOnSummary(addons);
             game.addons_short = AddOnSummary(addons, true);
             game.language = language.label;
