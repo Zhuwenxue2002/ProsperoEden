@@ -156,6 +156,9 @@ struct RuntimeLauncher::Impl {
     // The built-in launcher changed the language its names are shown in; the pack's catalog
     // still has the old names and is read again when the pack is selected.
     bool catalog_language_stale{};
+    // A menu language change is applied by the frontend after this update; ask for the scan on
+    // the next update, when the effective language tag has been published.
+    bool menu_language_refresh_pending{};
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
@@ -177,7 +180,12 @@ struct RuntimeLauncher::Impl {
         if (auto* found = catalog.find(file)) return *found;
         throw std::runtime_error("Game is no longer in the library");
     }
-    void refresh() { if (!scan.valid()) scan = std::async(std::launch::async, [&] { return services.games(); }); }
+    void refresh() {
+        if (!scan.valid()) {
+            catalog_language_stale = false;
+            scan = std::async(std::launch::async, [&] { return services.games(); });
+        }
+    }
     void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
@@ -336,8 +344,8 @@ struct RuntimeLauncher::Impl {
             if (pack) {
                 pack->live = true;
                 if (had_builtin || catalog_language_stale) {
-                    catalog.replace({});
-                    catalog_language_stale = false;
+                    // Keep the old list while the scan runs: its game handles stay usable. The
+                    // scan replaces it when it finishes.
                     request_refresh();
                 } else if (catalog.empty()) {
                     refresh();
@@ -409,6 +417,7 @@ struct RuntimeLauncher::Impl {
             int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
             if (services.room_status().phase!=Eden::Multiplayer::Phase::Idle) { services.leave_room(); throw std::runtime_error("Leaving the room. Select the profile again when disconnected."); }
             ok=services.choose_profile(index); if(ok) cached_preferences=services.preferences();
+            if(ok) { catalog_language_stale=true; request_refresh(); }
         }
         else if (name == "profile.add") return {{"ok",true},{"index",services.add_profile()}};
         else if (name == "profile.rename" || name == "profile.remove") {
@@ -440,9 +449,9 @@ struct RuntimeLauncher::Impl {
             std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
             ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
             // The library's names follow the language a game will use; read them again.
-            if(ok && v.language!=before.language) { catalog.replace({}); catalog_language_stale=false; request_refresh(); }
+            if(ok && v.language!=before.language) { catalog_language_stale=true; request_refresh(); }
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) { catalog.replace({}); catalog_language_stale=false; request_refresh(); } }
+        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) { catalog_language_stale=true; request_refresh(); } }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
@@ -669,6 +678,10 @@ struct RuntimeLauncher::Impl {
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
+        if(menu_language_refresh_pending) {
+            menu_language_refresh_pending=false;
+            if(pack) request_refresh();
+        }
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
         if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} if(rescan) { rescan=false; refresh(); } }
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
@@ -677,15 +690,17 @@ struct RuntimeLauncher::Impl {
         if(poll_services) {
             poll=0;
             const Preferences latest=services.preferences();
-            const bool language_changed=latest.language!=cached_preferences.language ||
-                                        latest.menu_language!=cached_preferences.menu_language;
+            const bool menu_changed=latest.menu_language!=cached_preferences.menu_language;
+            const bool language_changed=latest.language!=cached_preferences.language;
             cached_preferences=latest;
-            if(language_changed) {
+            if(menu_changed) {
+                // The frontend applies the menu language after this update; the scan waits for
+                // the next frame so it reads the tag that is actually in use.
                 catalog_language_stale=true;
-                if(pack) {
-                    catalog.replace({});
-                    request_refresh();
-                }
+                menu_language_refresh_pending=true;
+            } else if(language_changed) {
+                catalog_language_stale=true;
+                if(pack) request_refresh();
             }
         }
         const auto& prefs=cached_preferences; look()={prefs.large_text,prefs.high_contrast,prefs.reduce_motion}; covers.pump(dt);

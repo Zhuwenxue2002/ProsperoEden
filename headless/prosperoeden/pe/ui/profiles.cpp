@@ -121,6 +121,9 @@ void Launcher::press_profiles(Key key)
         // Its settings, its game on the home screen and its recently played games are its own.
         prefs_ = services_.preferences();
         apply_look();
+        // Per-game languages can differ between profiles even when the global one does not:
+        // read the names again after the home screen's immediate refresh.
+        language_rescan_ = true;
         read_home();
         say(fill(tr("Playing as {0}"), {playing_}));
         cue(Cue::toggle);

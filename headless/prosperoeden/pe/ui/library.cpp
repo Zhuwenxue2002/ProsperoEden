@@ -96,21 +96,36 @@ void Launcher::start_scan()
 // console's. One with nothing left that says anything (a name in a script no font here has, or
 // on a console whose fonts could not be read) is replaced by the name its file gives, rather than
 // drawn as question marks.
-static std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file)
+static std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
+                              const std::string &fallback = std::string{})
 {
-    if (font == nullptr || name.empty() || font->can_draw(name))
+    if (font == nullptr)
         return name;
-    std::string kept;
-    for (const char c : font->drawable(name))
-        if (c != ' ' || (!kept.empty() && kept.back() != ' '))
-            kept += c;
-    while (!kept.empty() && kept.back() == ' ')
-        kept.pop_back();
-    const bool says = std::any_of(kept.begin(), kept.end(), [](char c)
-                                  { return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
-                                           static_cast<unsigned char>(c) >= 0x80; });
-    if (says)
-        return kept;
+    const auto drawable = [font](const std::string &text, std::string *shown) {
+        if (text.empty())
+            return false;
+        if (font->can_draw(text))
+        {
+            *shown = text;
+            return true;
+        }
+        std::string kept;
+        for (const char c : font->drawable(text))
+            if (c != ' ' || (!kept.empty() && kept.back() != ' '))
+                kept += c;
+        while (!kept.empty() && kept.back() == ' ')
+            kept.pop_back();
+        const bool says = std::any_of(kept.begin(), kept.end(), [](char c)
+                                      { return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+                                               static_cast<unsigned char>(c) >= 0x80; });
+        if (!says)
+            return false;
+        *shown = kept;
+        return true;
+    };
+    std::string shown;
+    if (drawable(name, &shown) || drawable(fallback, &shown))
+        return shown;
     const std::string stem = file.substr(0, file.find_last_of('.'));
     return stem.empty() ? name : stem;
 }
@@ -144,7 +159,7 @@ void Launcher::apply_games(std::vector<Game> games)
                                      std::string{};
     games_ = std::move(games);
     for (Game &game : games_)
-        game.name = shown_name(fonts_.font, game.name, game.file);
+        game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_name);
     games_loaded_ = true;
     for (Game &game : games_)
         if (game.title_id != 0)
@@ -165,8 +180,11 @@ void Launcher::apply_games(std::vector<Game> games)
 void Launcher::name_home_games()
 {
     // Games carry their own names; until one has been read the home screen names it by its file.
+    // A remote entry can share an installed game's path; only the installed game names it.
     for (const Game &game : games_)
     {
+        if (game.remote)
+            continue;
         if (game.file == home_.last_file)
             home_.last_title = game.name;
         for (Recent &recent : home_.recents)
@@ -185,9 +203,15 @@ void Launcher::read_home()
         return;
     }
     home_ = services_.home();
-    home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file);
+    const auto fallback = [this](const std::string &file) {
+        for (const Game &game : games_)
+            if (!game.remote && game.file == file)
+                return game.fallback_name;
+        return std::string{};
+    };
+    home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file, fallback(home_.last_file));
     for (Recent &recent : home_.recents)
-        recent.title = shown_name(fonts_.font, recent.title, recent.file);
+        recent.title = shown_name(fonts_.font, recent.title, recent.file, fallback(recent.file));
     if (home_.last_title_id == 0)
         return;
     const std::vector<Mod> mods = game_mods(home_.last_title_id);

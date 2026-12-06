@@ -251,7 +251,7 @@ std::string EnsureCover(const std::string& filename) {
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     char extracted[513]{};
     const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), cover.c_str(),
-                                                    nullptr, -1, nullptr, extracted, sizeof(extracted), nullptr, 0);
+                                                    nullptr, -1, nullptr, extracted, sizeof(extracted), nullptr, 0, nullptr, 0);
     // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
     if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
     if (metadata & EDEN_METADATA_TITLE) SaveTitle(filename, extracted);
@@ -870,6 +870,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         try {
             char title[513]{};
             char display_title[513]{};
+            char fallback_title[513]{};
             const std::uint64_t title_id = eden_game_title_id(path.c_str());
             // The game's own language (Library > Game settings > Language) or Settings > Language:
             // the name shown is read in the launcher's language first, then in this one.
@@ -883,7 +884,8 @@ std::vector<pe::ui::Game> EdenServices::games() {
             const std::string staged = cover + ".new";
             const int metadata = eden_extract_game_metadata(
                 path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(),
-                Eden::kLanguageSettings[chosen], &used, title, sizeof(title), display_title, sizeof(display_title));
+                Eden::kLanguageSettings[chosen], &used, title, sizeof(title), display_title,
+                sizeof(display_title), fallback_title, sizeof(fallback_title));
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
@@ -894,6 +896,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 game.name = title;
                 SaveTitle(file, game.name);
             }
+            game.fallback_name = fallback_title;
             if (display_title[0]) shown_names[file] = display_title;
             if ((metadata & EDEN_METADATA_COVER) && std::rename(staged.c_str(), cover.c_str()) == 0)
                 game.cover = cover;
@@ -1018,6 +1021,12 @@ bool EdenServices::choose_profile(int index) {
     if (index < 0 || index >= static_cast<int>(who.profiles.size())) return false;
     const auto& profile = who.profiles[static_cast<std::size_t>(index)];
     if (!Eden::Profiles::Choose(profile, user_)) return false;
+    {
+        // The shown names were read with this profile's languages; the next scan reads the new
+        // profile's own per-game settings.
+        const std::lock_guard lock(shown_names_lock_);
+        shown_names_.clear();
+    }
     Eden::Report("profile", ("Now playing: " + profile.name).c_str());
     return true;
 }

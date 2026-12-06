@@ -67,6 +67,7 @@ struct UpdateStatus
 struct Game
 {
     std::string name; // as the Library shows it: the menu language's name when the game has one
+    std::string fallback_name; // an English name to try when the font cannot draw `name`
     std::string format; // "NSP", "XCI", "NSZ" or "XCZ"
     std::string size;   // "1.2 GB"
     std::string file;   // its name in the games folder
