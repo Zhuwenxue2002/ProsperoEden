@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 #include <dirent.h>
 #include <exception>
 #include <fcntl.h>
@@ -59,6 +60,20 @@ struct AddOns {
     std::string update;
     unsigned dlc = 0;
 };
+
+std::vector<std::string> SplitFallbackNames(const char* text) {
+    std::vector<std::string> names;
+    if (!text) return names;
+    std::string_view remaining{text};
+    while (!remaining.empty()) {
+        const std::size_t end = remaining.find('\x1f');
+        const std::string_view name = remaining.substr(0, end);
+        if (!name.empty()) names.emplace_back(name);
+        if (end == std::string_view::npos) break;
+        remaining.remove_prefix(end + 1);
+    }
+    return names;
+}
 
 AddOns ReadAddOns(uint64_t title_id, const std::string& rom_path = std::string{}) {
     char update[64]{};
@@ -247,7 +262,8 @@ std::string EnsureCover(const std::string& filename) {
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     char extracted[513]{};
     const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), cover.c_str(),
-                                                    nullptr, -1, nullptr, extracted, sizeof(extracted), nullptr, 0, nullptr, 0);
+                                                    nullptr, -1, nullptr, extracted, sizeof(extracted), nullptr, 0,
+                                                    nullptr, 0, nullptr, 0);
     // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
     if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
     if (metadata & EDEN_METADATA_TITLE) SaveTitle(filename, extracted);
@@ -871,6 +887,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
             char title[513]{};
             char display_title[513]{};
             char fallback_title[513]{};
+            char fallback_titles[16384]{};
             const std::uint64_t title_id = eden_game_title_id(path.c_str());
             // The game's own language (Library > Game settings > Language) or Settings > Language:
             // the name shown is read in the launcher's language first, then in this one.
@@ -885,7 +902,8 @@ std::vector<pe::ui::Game> EdenServices::games() {
             const int metadata = eden_extract_game_metadata(
                 path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(),
                 Eden::kLanguageSettings[chosen], &used, title, sizeof(title), display_title,
-                sizeof(display_title), fallback_title, sizeof(fallback_title));
+                sizeof(display_title), fallback_title, sizeof(fallback_title), fallback_titles,
+                sizeof(fallback_titles));
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
@@ -897,6 +915,8 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 SaveTitle(file, game.name);
             }
             game.fallback_name = fallback_title;
+            game.fallback_names = SplitFallbackNames(fallback_titles);
+            if (game.fallback_names.empty() && fallback_title[0]) game.fallback_names.emplace_back(fallback_title);
             if (display_title[0]) shown_names[file] = display_title;
             if ((metadata & EDEN_METADATA_COVER) && std::rename(staged.c_str(), cover.c_str()) == 0)
                 game.cover = cover;

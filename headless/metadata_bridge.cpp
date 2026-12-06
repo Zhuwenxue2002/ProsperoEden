@@ -86,7 +86,7 @@ struct PackedUpdate {
 
 PackedUpdate ReadPackedUpdate(const FileSys::NSP& package) {
     PackedUpdate result;
-    const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
+    const u64 update = FileSys::GetUpdateTitleID(package.GetProgramTitleID());
     const auto ncas = package.GetNCAs();
     const auto found = ncas.find(update);
     if (found == ncas.end()) return result;
@@ -174,10 +174,10 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
         *packed_update = {};
         if (allow_packed_update) {
             const PackedUpdate update = ReadPackedUpdate(*container.package);
-            const uint64_t base = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
+            const uint64_t program = container.package->GetProgramTitleID();
             // With no version we can still honor the generic "Update" disable; a versioned
             // entry cannot be matched until the CNMT exists.
-            if (!UpdateDisabled(base, update.version.value_or(0)))
+            if (!UpdateDisabled(program, update.version.value_or(0)))
                 *packed_update = update.control;
         }
     }
@@ -315,7 +315,8 @@ std::vector<std::string> ReadNacpNames(const FileSys::VirtualDir& romfs) {
 struct GameTitles {
     std::string identity;
     std::string display;
-    std::string fallback;
+    std::string fallback; // first fallback, kept for the existing C API
+    std::vector<std::string> fallbacks; // in the same priority order
 };
 
 GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
@@ -331,13 +332,15 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
         if (name.empty() || !Eden::UsableName(name)) return nullptr;
         return &name;
     };
-    // An update's name for a language comes before the game's own: the update eden_scan_addons
-    // chose is the one the game will boot with, then one packed into the game's own file.
-    const auto shown = [&](int index) -> const std::string* {
-        if (const std::string* name = usable(scanned_update_names, index)) return name;
-        if (const std::string* name = usable(packed_names, index)) return name;
-        return usable(base_names, index);
-    };
+    // An update replaces the whole Control RomFS: once one is selected, every language comes
+    // from that update, even when the base file has a name in the menu's language. Do not fill
+    // missing language slots from the base file.
+    const std::vector<std::string>* source = &base_names;
+    if (!scanned_update_names.empty())
+        source = &scanned_update_names;
+    else if (!packed_names.empty())
+        source = &packed_names;
+    const auto shown = [&](int index) -> const std::string* { return usable(*source, index); };
     std::array<int, 7> preferred{};
     int preferred_count = 0;
     const auto prefer = [&](int language) {
@@ -361,34 +364,25 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
         }
     // Nothing in the preferred languages: the first usable name anywhere (an update's first).
     if (titles.display.empty()) {
-        const std::size_t count = std::max({base_names.size(), packed_names.size(), scanned_update_names.size()});
-        for (std::size_t index = 0; index < count && titles.display.empty(); ++index)
+        for (std::size_t index = 0; index < source->size() && titles.display.empty(); ++index)
             if (const std::string* name = shown(static_cast<int>(index)))
                 titles.display = Eden::PlainName(*name);
     }
-    // A font that cannot draw the chosen title can still draw English: the UI tries this before
-    // it falls back to the file name.
-    const auto english_name = [&](int index) -> std::string {
-        const std::string* name = shown(index);
-        return name ? Eden::PlainName(*name) : std::string{};
-    };
-    for (const int index : {static_cast<int>(FileSys::Language::AmericanEnglish),
-                            static_cast<int>(FileSys::Language::BritishEnglish)}) {
-        const std::string name = english_name(index);
-        if (!name.empty() && name != titles.display) {
-            titles.fallback = name;
-            break;
-        }
-    }
-    if (titles.fallback.empty()) {
-        const std::size_t count = std::max({base_names.size(), packed_names.size(), scanned_update_names.size()});
-        for (std::size_t index = 0; index < count && titles.fallback.empty(); ++index) {
-            const std::string name = english_name(static_cast<int>(index));
-            if (!name.empty() && name != titles.display) titles.fallback = name;
-        }
-    }
     if (titles.display.empty()) titles.display = titles.identity;
-    if (titles.fallback == titles.display) titles.fallback.clear();
+    // A font that cannot draw the chosen title may draw another candidate. Keep every candidate
+    // in the original priority order so the UI can try complete names before a partial one.
+    const auto add_fallback = [&](int index) {
+        const std::string* name = shown(index);
+        if (!name) return;
+        const std::string plain = Eden::PlainName(*name);
+        if (plain.empty() || plain == titles.display ||
+            std::find(titles.fallbacks.cbegin(), titles.fallbacks.cend(), plain) != titles.fallbacks.cend())
+            return;
+        titles.fallbacks.push_back(plain);
+    };
+    for (int i = 0; i < preferred_count; ++i) add_fallback(preferred[static_cast<std::size_t>(i)]);
+    for (std::size_t index = 0; index < source->size(); ++index) add_fallback(static_cast<int>(index));
+    if (!titles.fallbacks.empty()) titles.fallback = titles.fallbacks.front();
     if (titles.identity.empty() && titles.display.empty())
         std::fprintf(stderr,
                      "[ProsperoEden] library: no usable name in a game's control data; its file name is used\n");
@@ -580,11 +574,13 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* name_language_tag, int chosen_language, int* used_language,
                                char* title, size_t title_capacity,
                                char* display_title, size_t display_capacity,
-                               char* fallback_title, size_t fallback_capacity) {
+                               char* fallback_title, size_t fallback_capacity,
+                               char* fallback_titles, size_t fallback_titles_capacity) {
     if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
     title[0] = '\0';
     if (display_title && display_capacity) display_title[0] = '\0';
     if (fallback_title && fallback_capacity) fallback_title[0] = '\0';
+    if (fallback_titles && fallback_titles_capacity) fallback_titles[0] = '\0';
     if (used_language) *used_language = chosen_language;
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
@@ -624,6 +620,15 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     }
     if (fallback_title && fallback_capacity && !titles.fallback.empty())
         std::snprintf(fallback_title, fallback_capacity, "%s", titles.fallback.c_str());
+    if (fallback_titles && fallback_titles_capacity) {
+        std::string list;
+        for (const std::string& fallback : titles.fallbacks) {
+            if (fallback.empty()) continue;
+            if (!list.empty()) list.push_back('\x1f');
+            list += fallback;
+        }
+        std::snprintf(fallback_titles, fallback_titles_capacity, "%s", list.c_str());
+    }
     if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
         result |= EDEN_METADATA_COVER;
     return result;
@@ -665,10 +670,16 @@ bool UpdateListDisabled(const std::vector<std::string>& disabled, uint32_t versi
            std::find(disabled.cbegin(), disabled.cend(), versioned) != disabled.cend();
 }
 
+// Eden's disabled-add-on settings are keyed by the exact program title ID. An update ID is
+// program_id | 0x800, so clear that bit before reading the profile's list.
+uint64_t ProgramTitleID(uint64_t title_id) {
+    return title_id & ~uint64_t{0x800};
+}
+
 bool UpdateDisabled(uint64_t title_id, uint32_t version) {
     // Settings::values is only filled when a game starts. Reading the current profile's saved
     // add-on list here makes cold starts and profile switches agree with the next launch.
-    return UpdateListDisabled(Eden::LoadDisabledMods(FileSys::GetBaseTitleID(title_id)), version);
+    return UpdateListDisabled(Eden::LoadDisabledMods(ProgramTitleID(title_id)), version);
 }
 
 // One update file: the folder it was found in, whether that folder is the global updates folder,
@@ -721,7 +732,7 @@ const ScannedUpdate* FindScannedUpdateImpl(uint64_t title_id, const char* rom_pa
     const auto is_disabled = [&](const ScannedUpdate& update) {
         if (!live_disabled) return update.disabled;
         if (!disabled_loaded) {
-            disabled = Eden::LoadDisabledMods(FileSys::GetBaseTitleID(title_id));
+            disabled = Eden::LoadDisabledMods(ProgramTitleID(title_id));
             disabled_loaded = true;
         }
         return UpdateListDisabled(disabled, update.version_number);
@@ -846,9 +857,9 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
         // Parse each game's disabled add-on list once for this scan, not once per update version.
         std::map<uint64_t, std::vector<std::string>> disabled_by_title;
         const auto disabled_for = [&](uint64_t title_id) -> const std::vector<std::string>& {
-            const uint64_t base = FileSys::GetBaseTitleID(title_id);
-            auto [it, inserted] = disabled_by_title.try_emplace(base);
-            if (inserted) it->second = Eden::LoadDisabledMods(base);
+            const uint64_t program = ProgramTitleID(title_id);
+            auto [it, inserted] = disabled_by_title.try_emplace(program);
+            if (inserted) it->second = Eden::LoadDisabledMods(program);
             return it->second;
         };
         for (const GameFolder& entry : directories) {

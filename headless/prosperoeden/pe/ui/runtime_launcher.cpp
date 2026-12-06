@@ -218,7 +218,7 @@ struct RuntimeLauncher::Impl {
         const gfx::Font* font = pack ? &pack->font : fonts.font;
         for (std::size_t i = 0; i < count; ++i) {
             Game game = raw_games[i];
-            game.name = shown_name(font, game.name, game.file, game.fallback_name);
+            game.name = shown_name(font, game.name, game.file, game.fallback_names);
             games.push_back(std::move(game));
         }
         catalog.replace(std::move(games));
@@ -240,8 +240,8 @@ struct RuntimeLauncher::Impl {
     Json home_with_font(Json home, const gfx::Font* font) {
         const auto fallback = [&](const std::string& file) {
             for (const Game& game : raw_games)
-                if (!game.remote && game.file == file) return game.fallback_name;
-            return std::string{};
+                if (!game.remote && game.file == file) return game.fallback_names;
+            return std::vector<std::string>{};
         };
         if (home.contains("last_title") && home["last_title"].is_string()) {
             const std::string file = home.value("last_file", std::string{});

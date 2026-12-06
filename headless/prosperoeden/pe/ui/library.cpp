@@ -97,7 +97,7 @@ void Launcher::start_scan()
 // on a console whose fonts could not be read) is replaced by the name its file gives, rather than
 // drawn as question marks.
 std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
-                       const std::string &fallback)
+                       const std::vector<std::string> &fallbacks)
 {
     if (font == nullptr)
         return name;
@@ -124,14 +124,19 @@ std::string shown_name(const gfx::Font *font, const std::string &name, const std
         return true;
     };
     // A partial localization must not hide a complete fallback: a Japanese title on a console
-    // without Japanese glyphs can leave just "2", while its full English name draws fine.
+    // without Japanese glyphs can leave just "2". Try every complete candidate in priority order
+    // before accepting a partial title.
     if (!name.empty() && font->can_draw(name))
         return name;
-    if (!fallback.empty() && font->can_draw(fallback))
-        return fallback;
+    for (const std::string &fallback : fallbacks)
+        if (!fallback.empty() && font->can_draw(fallback))
+            return fallback;
     std::string shown;
-    if (drawable(name, &shown) || drawable(fallback, &shown))
+    if (drawable(name, &shown))
         return shown;
+    for (const std::string &fallback : fallbacks)
+        if (drawable(fallback, &shown))
+            return shown;
     const std::string stem = file.substr(0, file.find_last_of('.'));
     return stem.empty() ? name : stem;
 }
@@ -176,7 +181,7 @@ void Launcher::apply_games(std::vector<Game> games)
         game_settings_title_id_ = 0;
     }
     for (Game &game : games_)
-        game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_name);
+        game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_names);
     games_loaded_ = true;
     for (Game &game : games_)
         if (game.title_id != 0)
@@ -223,8 +228,8 @@ void Launcher::read_home()
     const auto fallback = [this](const std::string &file) {
         for (const Game &game : games_)
             if (!game.remote && game.file == file)
-                return game.fallback_name;
-        return std::string{};
+                return game.fallback_names;
+        return std::vector<std::string>{};
     };
     home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file, fallback(home_.last_file));
     for (Recent &recent : home_.recents)

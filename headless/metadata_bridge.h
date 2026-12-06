@@ -32,14 +32,16 @@ int eden_container_supported(const char* rom_path, const char* keys_dir);
 // then the language the game will actually use (an Eden Settings::Language value, resolved from
 // `chosen_language` against the file read now), then English, then the first usable name.
 // `used_language`, when given, receives that resolved language. `display_title` stays empty when
-// the control data has no usable name; `fallback_title`, when given, is an English name to try
-// when the display font cannot draw `display_title`.
+// the control data has no usable name; `fallback_title`, when given, is the first fallback name.
+// `fallback_titles`, when given, holds all fallback candidates in priority order separated by
+// 0x1F, so the UI can try every complete candidate before a partial title.
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                                const char* cover_tga_path,
                                const char* name_language_tag, int chosen_language, int* used_language,
                                char* title, size_t title_capacity,
                                char* display_title, size_t display_capacity,
-                               char* fallback_title, size_t fallback_capacity);
+                               char* fallback_title, size_t fallback_capacity,
+                               char* fallback_titles, size_t fallback_titles_capacity);
 
 // A cover in a picture file's bytes (PNG or JPEG, as a download source sends it) as the TGA the
 // launcher draws, at most 512 pixels a side. Nonzero when it was written.

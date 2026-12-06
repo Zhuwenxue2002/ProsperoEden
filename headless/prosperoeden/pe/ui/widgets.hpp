@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pe::ui
 {
@@ -28,7 +29,7 @@ struct Fonts
 // fallback, then a drawable part, then the file name. Shared by the built-in launcher and the
 // host-side name handoff to launcher packs.
 std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
-                       const std::string &fallback = std::string{});
+                       const std::vector<std::string> &fallbacks = {});
 
 // The animated background: the theme's artwork drifting slowly, a breathing glow at its light and
 // a few motes of light. Panels sample its blurred copy.
