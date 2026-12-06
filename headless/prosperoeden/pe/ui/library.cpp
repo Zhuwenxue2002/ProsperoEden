@@ -123,6 +123,12 @@ static std::string shown_name(const gfx::Font *font, const std::string &name, co
         *shown = kept;
         return true;
     };
+    // A partial localization must not hide a complete fallback: a Japanese title on a console
+    // without Japanese glyphs can leave just "2", while its full English name draws fine.
+    if (!name.empty() && font->can_draw(name))
+        return name;
+    if (!fallback.empty() && font->can_draw(fallback))
+        return fallback;
     std::string shown;
     if (drawable(name, &shown) || drawable(fallback, &shown))
         return shown;

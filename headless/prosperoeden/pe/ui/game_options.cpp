@@ -482,10 +482,14 @@ void Launcher::press_game_options(Key key)
     const bool saved = services_.set_game_settings(game.title_id, next);
     if (saved)
         game_settings_ = next;
-    // The game's language decides which of its names the Library shows (EdenServices::games):
-    // read the list again so the name is in the language chosen here.
+    // The game's language decides which of its names the Library shows (EdenServices::games)
+    // and the home screen's language caption: read the list and the home screen again after the
+    // scan has read the new choice.
     if (saved && game_options_ == category_language && row == 0)
+    {
         language_rescan_ = true;
+        home_text_stale_ = true;
+    }
     // 120 Hz is a request: the display has the last word.
     const bool fast = saved && game_options_ == category_video && row == kRefreshRow &&
                       (game_settings_.refresh >= 0 ? game_settings_.refresh : prefs_.refresh) == 1;

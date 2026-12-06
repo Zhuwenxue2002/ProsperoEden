@@ -40,6 +40,7 @@
 
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
+#include "common/settings.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
@@ -608,6 +609,17 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
 }
 
 namespace {
+// Eden's PatchManager skips an external update when the game's disabled-addons list names its
+// version ("Update@<version>") or all updates ("Update"). Use the same list here so the Library
+// names the update the game will actually boot.
+bool UpdateDisabled(uint64_t title_id, uint32_t version) {
+    const auto found = Settings::values.disabled_addons.find(FileSys::GetBaseTitleID(title_id));
+    if (found == Settings::values.disabled_addons.end()) return false;
+    const std::string versioned = "Update@" + std::to_string(version);
+    return std::find(found->second.cbegin(), found->second.cend(), "Update") != found->second.cend() ||
+           std::find(found->second.cbegin(), found->second.cend(), versioned) != found->second.cend();
+}
+
 // One update file: the folder it was found in, whether that folder is the global updates folder,
 // its version, and the control data that replaces the game's when the game boots.
 struct ScannedUpdate {
@@ -646,7 +658,7 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     // The same version in both keeps the game folder's data, as the provider's later scan of
     // that folder does.
     for (const ScannedUpdate& update : found->second.updates) {
-        if (!update.present) continue;
+        if (!update.present || UpdateDisabled(title_id, update.version_number)) continue;
         if (!update.global && update.folder != folder) continue;
         if (best == nullptr || update.version_number > best->version_number ||
             (update.version_number == best->version_number && !update.global && best->global))
@@ -732,7 +744,8 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             const FileSys::ExternalContentProvider provider(std::move(one));
             const auto add_update = [&](uint64_t title_id, ScannedUpdate update) {
                 auto& addons = scanned[FileSys::GetBaseTitleID(title_id)];
-                if (addons.update.empty() || update.version_number > addons.best_version) {
+                if (!UpdateDisabled(title_id, update.version_number) &&
+                    (addons.update.empty() || update.version_number > addons.best_version)) {
                     addons.best_version = update.version_number;
                     addons.update = update.version;
                 }

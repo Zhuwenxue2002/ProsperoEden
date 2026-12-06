@@ -349,16 +349,18 @@ void Launcher::update(float dt)
     {
         // A scan just read this game's metadata: home() says its language, update and DLC from
         // what the scan kept, so this does not read the game again.
+        // Start the language scan before reading the home screen: read_home() then sees the
+        // scan in flight and leaves its text stale until the scan has the new language facts.
+        if (language_rescan_)
+        {
+            language_rescan_ = false;
+            start_scan();
+        }
         if (home_text_stale_)
         {
             home_text_stale_ = false;
             read_home();
             name_home_games();
-        }
-        if (language_rescan_)
-        {
-            language_rescan_ = false;
-            start_scan();
         }
     }
     poll_sources(dt);
