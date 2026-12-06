@@ -148,6 +148,7 @@ struct RuntimeLauncher::Impl {
     // answer from this snapshot then, and refresh it once the scan has finished.
     Json home_snapshot = Json::object();
     bool home_snapshot_valid{};
+    std::string home_snapshot_profile;
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
     std::function<void(gfx::Font&)> configure_font;
     std::string data_root, active = "builtin", last_error, next_id, selected, discovery_error, discovery_report;
@@ -175,7 +176,11 @@ struct RuntimeLauncher::Impl {
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
         // A first pack query can arrive while the initial library scan holds the bridge lock.
-        try { home_snapshot = services.home(); home_snapshot_valid = true; } catch (...) {}
+        try {
+            home_snapshot = services.home();
+            home_snapshot_profile = current_profile();
+            home_snapshot_valid = true;
+        } catch (...) {}
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
         pack_updates=std::make_unique<launcher_updates::Manager>(data_root,std::move(host));
@@ -212,6 +217,31 @@ struct RuntimeLauncher::Impl {
             menu_language_refresh_pending = false;
             if (pack) request_refresh();
         }
+    }
+    Json home_loading() {
+        Home home;
+        home.loading = true;
+        return home;
+    }
+    Json home_with_font(Json home) {
+        const gfx::Font* font = pack ? &pack->font : fonts.font;
+        const auto fallback = [&](const std::string& file) {
+            for (const Game& game : raw_games)
+                if (game.file == file) return game.fallback_name;
+            return std::string{};
+        };
+        if (home.contains("last_title") && home["last_title"].is_string()) {
+            const std::string file = home.value("last_file", std::string{});
+            home["last_title"] = shown_name(font, home["last_title"].get<std::string>(), file, fallback(file));
+        }
+        if (home.contains("recents") && home["recents"].is_array()) {
+            for (auto& recent : home["recents"]) {
+                if (!recent.is_object() || !recent.contains("title") || !recent["title"].is_string()) continue;
+                const std::string file = recent.value("file", std::string{});
+                recent["title"] = shown_name(font, recent["title"].get<std::string>(), file, fallback(file));
+            }
+        }
+        return home;
     }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
@@ -409,10 +439,16 @@ struct RuntimeLauncher::Impl {
         if (name == "runtime") return {{"api_major",1},{"api_minor",1},{"host_contract","launcher-v1.0"},{"capabilities",kCapabilities}};
         if (name == "state") return p.state;
         if (name == "home") {
-            if (scan.valid()) return home_snapshot_valid ? home_snapshot : Json::object();
+            const std::string profile = current_profile();
+            if (scan.valid()) {
+                if (home_snapshot_valid && home_snapshot_profile == profile)
+                    return home_with_font(home_snapshot);
+                return home_with_font(home_loading());
+            }
             home_snapshot = services.home();
+            home_snapshot_profile = profile;
             home_snapshot_valid = true;
-            return home_snapshot;
+            return home_with_font(home_snapshot);
         }
         if (name == "profiles") { Json list=services.profiles(); for(std::size_t i=0;i<list.size();++i) list[i]["handle"]=services.profile_key(static_cast<int>(i)); return list; }
         if (name == "preferences") return cached_preferences;
@@ -456,6 +492,8 @@ struct RuntimeLauncher::Impl {
             if(ok) {
                 const Preferences after_profile=services.preferences();
                 cached_preferences=after_profile;
+                home_snapshot_valid=false;
+                home_snapshot_profile.clear();
                 catalog_language_stale=true;
                 // A profile has its own menu language. The frontend applies it after this query;
                 // language_applied() starts the scan once the catalog uses the language shown.

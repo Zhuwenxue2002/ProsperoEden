@@ -66,6 +66,7 @@ constexpr std::array<const char*, 18> language_names{
 // The title names in the update file eden_scan_addons chose for a game, when it has one. The
 // update must be one the game's own file loads: the global updates folder, or the ROM's folder.
 std::vector<std::string> ScannedUpdateNames(uint64_t title_id, const char* rom_path);
+bool HasScannedUpdate(uint64_t title_id, const char* rom_path);
 bool UpdateDisabled(uint64_t title_id, uint32_t version);
 
 FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control) {
@@ -166,16 +167,19 @@ bool HasGameExtension(const std::string& name) {
 
 // The game's control RomFS; with `packed_update`, also that of an update packed in the same file.
 FileSys::VirtualDir OpenControlRomFs(const Container& container,
-                                     FileSys::VirtualDir* packed_update = nullptr) {
+                                     FileSys::VirtualDir* packed_update = nullptr,
+                                     bool allow_packed_update = true) {
     if (!container) return {};
     if (packed_update) {
         *packed_update = {};
-        const std::optional<uint32_t> version = PackedUpdateVersion(*container.package);
-        const uint64_t base = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
-        // With no version we can still honor the generic "Update" disable; a versioned entry
-        // cannot be matched until the CNMT exists.
-        if (!UpdateDisabled(base, version.value_or(0)))
-            *packed_update = PackedUpdateControl(*container.package);
+        if (allow_packed_update) {
+            const std::optional<uint32_t> version = PackedUpdateVersion(*container.package);
+            const uint64_t base = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
+            // With no version we can still honor the generic "Update" disable; a versioned
+            // entry cannot be matched until the CNMT exists.
+            if (!UpdateDisabled(base, version.value_or(0)))
+                *packed_update = PackedUpdateControl(*container.package);
+        }
     }
     if (container.image) return ExtractControl(container.image->GetNCAByType(FileSys::NCAContentType::Control));
     return ExtractControl(container.package->GetNCA(FileSys::GetBaseTitleID(container.package->GetProgramTitleID()),
@@ -593,12 +597,14 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     // fail to start (Eden's own game list leaves such a container out).
     if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
     FileSys::VirtualDir packed_update;
-    const auto romfs = OpenControlRomFs(container, &packed_update);
+    const uint64_t title_id = container.package->GetProgramTitleID();
+    // An independent update replaces a packed one when Eden starts the game, even when every
+    // independent version is disabled; do not let a packed update name the base version then.
+    const auto romfs = OpenControlRomFs(container, &packed_update, !HasScannedUpdate(title_id, rom_path));
     if (!romfs) return 0;
     // The languages of the file read now, not a cache from the file that was at this path before:
     // a replaced ROM can gain a language without changing its name.
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
-    const uint64_t title_id = container.package->GetProgramTitleID();
     const int used = chosen_language >= 0
                          ? eden_game_language(rom_path, keys_dir, title_id, chosen_language)
                          : chosen_language;
@@ -634,7 +640,8 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
         const auto container = OpenContainer(file);
         if (!container || !FullyBlockCompressed(container)) return 0;
         FileSys::VirtualDir packed_update;
-        const auto romfs = OpenControlRomFs(container, &packed_update);
+        const uint64_t title_id = container.package->GetProgramTitleID();
+        const auto romfs = OpenControlRomFs(container, &packed_update, !HasScannedUpdate(title_id, rom_path));
         if (!romfs) return 0;
         return GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
     } catch (const std::exception& error) {
@@ -704,6 +711,18 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
             best = &update;
     }
     return best;
+}
+
+bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
+    const auto& scanned = ScannedAddOns();
+    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
+    if (found == scanned.end()) return false;
+    const std::string folder = rom_path
+                                   ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
+                                   : std::string{};
+    for (const ScannedUpdate& update : found->second.updates)
+        if (update.present && (update.global || update.folder == folder)) return true;
+    return false;
 }
 
 std::vector<std::string> ScannedUpdateNames(uint64_t title_id, const char* rom_path) {

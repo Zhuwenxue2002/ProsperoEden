@@ -239,6 +239,7 @@ struct Recent
 struct Home
 {
     bool setup_ready = false;
+    bool loading = false; // the current profile's home data is still being read
     std::string status;    // a setup or launch problem; empty when there is none
     bool launch_failed = false; // the status is about the game that just failed to start
     std::string last_file; // the last game played; empty before the first one
