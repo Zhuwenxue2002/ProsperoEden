@@ -26,9 +26,16 @@ uint64_t eden_game_title_id(const char* rom_path);
 // use this, so a file left out is counted nowhere.
 int eden_container_supported(const char* rom_path, const char* keys_dir);
 
+// The game's first usable name in `title` (the identity name used for source matching and save
+// sync), and, when `display_title` is given, the name to show the player: its `name_language_tag`'s
+// name (the launcher's actual menu language; empty is English), then the same language's variant,
+// then `game_language` (an Eden Settings::Language value; -1 when unknown), then English, then the
+// first usable name. `display_title` stays empty when the control data has no usable name.
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity);
+                               const char* cover_tga_path,
+                               const char* name_language_tag, int game_language,
+                               char* title, size_t title_capacity,
+                               char* display_title, size_t display_capacity);
 
 // A cover in a picture file's bytes (PNG or JPEG, as a download source sends it) as the TGA the
 // launcher draws, at most 512 pixels a side. Nonzero when it was written.

@@ -20,6 +20,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
@@ -141,22 +143,116 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
                                                     FileSys::ContentRecordType::Control));
 }
 
-std::string ReadTitle(const FileSys::VirtualDir& romfs) {
-    auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
-    if (!nacp || nacp->GetSize() < 0x3000) return {};
-    // The first of the game's names (one per language, English first) that is text: a name can be
-    // empty or hold something else (game_name.h), and the next language's is then the one to show.
-    std::array<char, 0x200> name{};
-    for (std::size_t language = 0; language < 16; ++language) {
-        if (nacp->Read(reinterpret_cast<unsigned char*>(name.data()), name.size(),
-                       language * 0x300) != name.size()) return {};
-        name.back() = '\0';
-        if (!name.front()) continue;
-        if (Eden::UsableName(name.data())) return Eden::PlainName(name.data());
-        std::fprintf(stderr, "[ProsperoEden] library: name %zu of a game is not text; trying its next one\n", language);
+// The NACP name entry (FileSys::Language) a launcher menu language tag names, or -1 when the
+// menu language has no entry of its own (Finnish, Vietnamese and others). Empty is English.
+int NameLanguageForMenuTag(std::string_view tag) {
+    using Language = FileSys::Language;
+    if (tag.empty()) return static_cast<int>(Language::AmericanEnglish);
+    struct TaggedLanguage {
+        std::string_view tag;
+        Language language;
+    };
+    static constexpr TaggedLanguage kLanguages[] = {
+        {"en-US", Language::AmericanEnglish},       {"en-GB", Language::BritishEnglish},
+        {"ja-JP", Language::Japanese},               {"fr-FR", Language::French},
+        {"de-DE", Language::German},                 {"es-ES", Language::Spanish},
+        {"it-IT", Language::Italian},                {"nl-NL", Language::Dutch},
+        {"pt-PT", Language::Portuguese},             {"ru-RU", Language::Russian},
+        {"ko-KR", Language::Korean},                 {"zh-Hant", Language::TraditionalChinese},
+        {"zh-Hans", Language::SimplifiedChinese},    {"pl-PL", Language::Polish},
+        {"pt-BR", Language::BrazilianPortuguese},    {"es-419", Language::LatinAmericanSpanish},
+        {"fr-CA", Language::CanadianFrench},         {"th-TH", Language::Thai},
+    };
+    for (const TaggedLanguage& entry : kLanguages)
+        if (tag == entry.tag) return static_cast<int>(entry.language);
+    return -1;
+}
+
+// The other variant of a language the NACP keeps apart: English (US/GB), French (France/Canada),
+// Spanish (Spain/Latin America), Portuguese (Portugal/Brazil) and Chinese (Traditional/Simplified).
+int NameLanguageVariant(int language) {
+    constexpr std::pair<int, int> kVariants[] = {
+        {static_cast<int>(FileSys::Language::AmericanEnglish), static_cast<int>(FileSys::Language::BritishEnglish)},
+        {static_cast<int>(FileSys::Language::BritishEnglish), static_cast<int>(FileSys::Language::AmericanEnglish)},
+        {static_cast<int>(FileSys::Language::French), static_cast<int>(FileSys::Language::CanadianFrench)},
+        {static_cast<int>(FileSys::Language::CanadianFrench), static_cast<int>(FileSys::Language::French)},
+        {static_cast<int>(FileSys::Language::LatinAmericanSpanish), static_cast<int>(FileSys::Language::Spanish)},
+        {static_cast<int>(FileSys::Language::Spanish), static_cast<int>(FileSys::Language::LatinAmericanSpanish)},
+        {static_cast<int>(FileSys::Language::Portuguese), static_cast<int>(FileSys::Language::BrazilianPortuguese)},
+        {static_cast<int>(FileSys::Language::BrazilianPortuguese), static_cast<int>(FileSys::Language::Portuguese)},
+        {static_cast<int>(FileSys::Language::TraditionalChinese), static_cast<int>(FileSys::Language::SimplifiedChinese)},
+        {static_cast<int>(FileSys::Language::SimplifiedChinese), static_cast<int>(FileSys::Language::TraditionalChinese)},
+    };
+    for (const auto& [from, to] : kVariants)
+        if (from == language) return to;
+    return -1;
+}
+
+// The NACP name entry of Eden's Settings::Language value (the language a game will use), or -1
+// when it has none of its own.
+int NameLanguageForSettings(int language) {
+    const auto& codes = Service::Set::available_language_codes;
+    if (language < 0 || language >= static_cast<int>(codes.size())) return -1;
+    const auto application = Service::NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(language)]);
+    if (!application) return -1;
+    const int index = static_cast<int>(*application);
+    return index < static_cast<int>(FileSys::Language::Count) ? index : -1;
+}
+
+// A game's names from its control data. `identity` is the first usable name (what source matching
+// and save sync have always used); `display` is the name the Library shows: the menu language's,
+// then its variant, then the game's own language, then English, then the first usable one.
+struct GameTitles {
+    std::string identity;
+    std::string display;
+};
+
+GameTitles ReadTitles(const FileSys::VirtualDir& romfs, std::string_view menu_language, int game_language) {
+    auto nacp_file = romfs->GetFile("control.nacp");
+    if (!nacp_file) nacp_file = romfs->GetFile("Control.nacp");
+    if (!nacp_file || nacp_file->GetSize() < 0x3000) return {};
+    // FileSys::NACP reads both the uncompressed 16-entry form and the compressed one (18 entries,
+    // with Polish and Thai), and gives every language's name.
+    const FileSys::NACP nacp(nacp_file);
+    const std::vector<std::string> names = nacp.GetApplicationNames();
+    const auto usable = [&](int index) -> const std::string* {
+        if (index < 0 || index >= static_cast<int>(names.size())) return nullptr;
+        const std::string& name = names[static_cast<std::size_t>(index)];
+        if (name.empty() || !Eden::UsableName(name)) return nullptr;
+        return &name;
+    };
+    GameTitles titles;
+    for (int index = 0; index < static_cast<int>(names.size()); ++index)
+        if (const std::string* name = usable(index)) {
+            titles.identity = Eden::PlainName(*name);
+            break;
+        }
+    std::array<int, 7> preferred{};
+    int preferred_count = 0;
+    const auto prefer = [&](int language) {
+        if (language < 0) return;
+        for (int i = 0; i < preferred_count; ++i)
+            if (preferred[static_cast<std::size_t>(i)] == language) return;
+        if (preferred_count < static_cast<int>(preferred.size()))
+            preferred[static_cast<std::size_t>(preferred_count++)] = language;
+    };
+    if (const int menu = NameLanguageForMenuTag(menu_language); menu >= 0) {
+        prefer(menu);
+        prefer(NameLanguageVariant(menu));
     }
-    return {};
+    prefer(NameLanguageForSettings(game_language));
+    prefer(static_cast<int>(FileSys::Language::AmericanEnglish));
+    prefer(static_cast<int>(FileSys::Language::BritishEnglish));
+    for (int i = 0; i < preferred_count; ++i)
+        if (const std::string* name = usable(preferred[static_cast<std::size_t>(i)])) {
+            titles.display = Eden::PlainName(*name);
+            break;
+        }
+    if (titles.display.empty()) titles.display = titles.identity;
+    if (titles.identity.empty() && !names.empty())
+        std::fprintf(stderr,
+                     "[ProsperoEden] library: no usable name in a game's control data; its file name is used\n");
+    return titles;
 }
 
 // The supported-language flags of a control RomFS's NACP (bit n is NS ApplicationLanguage n); 0
@@ -340,10 +436,13 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
 }
 
 int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity) {
+                               const char* cover_tga_path,
+                               const char* name_language_tag, int game_language,
+                               char* title, size_t title_capacity,
+                               char* display_title, size_t display_capacity) {
     if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
     title[0] = '\0';
+    if (display_title && display_capacity) display_title[0] = '\0';
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
@@ -360,10 +459,14 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
 
     int result = 0;
-    const auto extracted_title = ReadTitle(romfs);
-    if (!extracted_title.empty()) {
-        std::snprintf(title, title_capacity, "%s", extracted_title.c_str());
+    const GameTitles titles = ReadTitles(romfs, name_language_tag ? name_language_tag : "", game_language);
+    if (!titles.identity.empty()) {
+        std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
         result |= EDEN_METADATA_TITLE;
+    }
+    if (display_title && display_capacity) {
+        const std::string& shown = titles.display.empty() ? titles.identity : titles.display;
+        if (!shown.empty()) std::snprintf(display_title, display_capacity, "%s", shown.c_str());
     }
     if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
         result |= EDEN_METADATA_COVER;

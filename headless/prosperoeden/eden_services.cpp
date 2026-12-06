@@ -232,8 +232,9 @@ void SaveTitle(const std::string& filename, const std::string& title) {
         (void)std::remove(staged.c_str());
 }
 
-// The name kept for a game, when it is one that can be shown (game_name.h: an earlier version
-// kept whatever the game's first name held), else the name its file gives.
+// The game's identity name, when it is one that can be shown (game_name.h: an earlier version kept
+// whatever the game's first name held), else the name its file gives. The Library may show a name
+// in another language (EdenServices::games); source matching and save sync keep this one.
 std::string GameTitle(const std::string& filename) {
     const std::string saved = SavedTitle(filename);
     return Eden::UsableName(saved) ? Eden::PlainName(saved) : CleanTitle(filename);
@@ -248,7 +249,7 @@ std::string EnsureCover(const std::string& filename, std::string* title = nullpt
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     char extracted[513]{};
     const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), cover.c_str(),
-                                                    extracted, sizeof(extracted));
+                                                    nullptr, -1, extracted, sizeof(extracted), nullptr, 0);
     // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
     if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
     if (metadata & EDEN_METADATA_TITLE) {
@@ -701,7 +702,7 @@ pe::ui::Home EdenServices::home() {
     const std::string last_path = Eden::AssetsPath("roms/" + home.last_file);
     home.last_exists = !home.last_file.empty() && IsFile(last_path);
     if (!home.last_file.empty()) {
-        std::string title = GameTitle(home.last_file);
+        std::string title = ShownTitle(home.last_file);
         std::string cover = CoverPath(home.last_file);
         bool has_cover = Eden::FileExists(cover);
         if (home.last_exists && home.setup_ready && !has_cover) {
@@ -762,7 +763,7 @@ pe::ui::Home EdenServices::home() {
     }
     for (const auto& name : history) {
         if (!IsFile(Eden::AssetsPath("roms/" + name))) continue;
-        home.recents.push_back({name, GameTitle(name), EnsureCover(name)});
+        home.recents.push_back({name, ShownTitle(name), EnsureCover(name)});
     }
     const int installed = CountInstalledGames();
     home.system_status = fill(installed == 1 ? tr("{0} game installed") : tr("{0} games installed"),
@@ -805,6 +806,15 @@ void EdenServices::RememberScanned(const std::string& file, ScannedGame facts) {
     scanned_valid_ = true;
 }
 
+// The name the Library shows for a game; the identity name until a scan has read one.
+std::string EdenServices::ShownTitle(const std::string& file) {
+    {
+        const std::lock_guard lock(shown_names_lock_);
+        if (const auto found = shown_names_.find(file); found != shown_names_.end()) return found->second;
+    }
+    return GameTitle(file);
+}
+
 std::vector<pe::ui::Game> EdenServices::games() {
     // This runs on the scan thread. What it translates (a game's language, its update and DLC)
     // stays in the catalog it started with while the menu can load another one (Settings >
@@ -818,6 +828,13 @@ std::vector<pe::ui::Game> EdenServices::games() {
     // is used by one thread at a time.
     const std::lock_guard lock(bridge_);
     std::vector<pe::ui::Game> games;
+    // The language the launcher's own text is in; every game's shown name is read in it. A scan
+    // keeps the language it started with while the menu loads another one; a language change
+    // starts another scan (pe/ui/launcher.cpp).
+    const std::string menu_language = pe::ui::active_language_tag();
+    // A game's name to show, by its file: the scan reads it with the metadata, and the names that
+    // source matching uses must stay the control data's first name (see the loop below).
+    std::map<std::string, std::string> shown_names;
     (void)mkdir(Eden::ConfigDir().c_str(), 0777);
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     // Without a roms folder there are still the download sources' games.
@@ -853,11 +870,18 @@ std::vector<pe::ui::Game> EdenServices::games() {
         // .nsz/.xcz, which could not start at all, is not.
         try {
             char title[513]{};
+            char display_title[513]{};
+            const std::uint64_t title_id = eden_game_title_id(path.c_str());
+            // The game's own language (Library > Game settings > Language) or Settings > Language:
+            // the name shown is read in the launcher's language first, then in this one.
+            const Eden::Preferences game_preferences = Eden::PreferencesFor(title_id);
+            const int chosen = game_preferences.language;
             // The cover is replaced in one step: the menu may be loading the old one right now.
             const std::string cover = CoverPath(file);
             const std::string staged = cover + ".new";
-            const int metadata = eden_extract_game_metadata(path.c_str(), Eden::AssetsPath("keys").c_str(),
-                                                            staged.c_str(), title, sizeof(title));
+            const int metadata = eden_extract_game_metadata(
+                path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(),
+                Eden::kLanguageSettings[chosen], title, sizeof(title), display_title, sizeof(display_title));
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
@@ -868,17 +892,16 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 game.name = title;
                 SaveTitle(file, game.name);
             }
+            if (display_title[0]) shown_names[file] = display_title;
             if ((metadata & EDEN_METADATA_COVER) && std::rename(staged.c_str(), cover.c_str()) == 0)
                 game.cover = cover;
             else
                 (void)std::remove(staged.c_str());
-            game.title_id = eden_game_title_id(path.c_str());
+            game.title_id = title_id;
             if (const std::string folder = GameFolderOf(file); game.title_id && !folder.empty()) {
                 const std::lock_guard folders(game_folders_lock_);
                 game_folders_[game.title_id] = folder;
             }
-            // The game's own language (Library > Game settings > Language) or Settings > Language.
-            const int chosen = Eden::PreferencesFor(game.title_id).language;
             const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(),
                                                 game.title_id, Eden::kLanguageSettings[chosen]);
             const GameLanguage language = LanguageWords(chosen, used);
@@ -926,8 +949,19 @@ std::vector<pe::ui::Game> EdenServices::games() {
         game.remote = true;
         games.push_back(std::move(game));
     }
+    // The Library's order stays by the identity name (the first name the control data holds):
+    // a name in another language would order the list differently. The shown name replaces it
+    // only after the matching above and the sort.
     std::sort(games.begin(), games.end(),
               [](const pe::ui::Game& a, const pe::ui::Game& b) { return a.name < b.name; });
+    for (pe::ui::Game& game : games) {
+        const auto shown = shown_names.find(game.file);
+        if (shown != shown_names.end() && !shown->second.empty()) game.name = shown->second;
+    }
+    {
+        const std::lock_guard lock(shown_names_lock_);
+        shown_names_ = std::move(shown_names);
+    }
     return games;
 }
 

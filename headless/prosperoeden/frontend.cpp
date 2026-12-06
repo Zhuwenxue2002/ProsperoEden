@@ -220,6 +220,9 @@ bool ApplyLanguage(pe::gfx::Font& font, std::string_view tag) {
     Eden::BootTrace::Line("menu language %s, texts %s; console language %s (%d, rc %#x); console fonts: %zu in %s",
                           language.tag.c_str(), catalog.c_str(), console.tag.c_str(), console.value,
                           static_cast<unsigned>(console.rc), fonts.files, fonts.folder.c_str());
+    // What the launcher's own text is in; a game's name follows it (metadata_bridge's ReadTitles).
+    // A language without a catalog shows the English text in the code: it is English there too.
+    pe::ui::set_active_language_tag(language.texts > 0 ? language.tag : std::string{});
     return spoken;
 }
 
@@ -237,6 +240,7 @@ bool ApplyInitialLanguage(pe::gfx::Font& font, int menu_language) {
     language.tag.clear();
     language.texts = 0;
     pe::catalog().clear();
+    pe::ui::set_active_language_tag(std::string{});
     return false;
 }
 

@@ -158,6 +158,11 @@ private:
     std::string scanned_file_; // the last game the scan read these for
     ScannedGame scanned_;
     bool scanned_valid_ = false;
+    // The name the Library shows for each game file, as the last scan read it in the menu's
+    // language. The home screen uses it too; source matching and save sync keep GameTitle().
+    std::string ShownTitle(const std::string& file);
+    std::mutex shown_names_lock_;
+    std::map<std::string, std::string> shown_names_;
     Eden::Multiplayer::RoomClient& rooms_;
     int user_ = -1; // the PS5 user in front when the menu opened (negative: unknown)
     std::string launch_error_;
