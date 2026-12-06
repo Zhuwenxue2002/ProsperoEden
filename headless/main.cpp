@@ -1402,7 +1402,8 @@ int main(int argc, char** argv) {
             int language = Eden::kLanguageSettings[choice];
 #ifdef PS5_NATIVE
             if (game && guest)
-                language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), eden_game_title_id(guest), language);
+                language = eden_game_language_current(guest, Eden::AssetsPath("keys").c_str(),
+                                                      eden_game_title_id(guest), language);
 #endif
             Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
             Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));

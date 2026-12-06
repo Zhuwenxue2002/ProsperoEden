@@ -145,10 +145,13 @@ struct RuntimeLauncher::Impl {
     std::map<std::string, std::pair<float,Json>> query_cache;
     Json query_result;
     // The last home() answer. A pack may query home while a library scan holds the bridge lock;
-    // answer from this snapshot then, and refresh it once the scan has finished.
+    // answer from this snapshot then, and refresh it once the scan has finished. The first
+    // snapshot is prepared off the frame path so a pack that queries home in init has data.
     Json home_snapshot = Json::object();
     bool home_snapshot_valid{};
     std::string home_snapshot_profile;
+    std::future<Json> home_future;
+    std::string home_future_profile;
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
     std::function<void(gfx::Font&)> configure_font;
     std::string data_root, active = "builtin", last_error, next_id, selected, discovery_error, discovery_report;
@@ -175,6 +178,13 @@ struct RuntimeLauncher::Impl {
     Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
+        try {
+            home_future_profile = current_profile();
+            home_future = std::async(std::launch::async, [this] {
+                Home home = services.home();
+                return Json(home);
+            });
+        } catch (...) {}
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
         pack_updates=std::make_unique<launcher_updates::Manager>(data_root,std::move(host));
@@ -226,8 +236,7 @@ struct RuntimeLauncher::Impl {
         home.setup_ready = services.setup_ready();
         return home;
     }
-    Json home_with_font(Json home) {
-        const gfx::Font* font = pack ? &pack->font : fonts.font;
+    Json home_with_font(Json home, const gfx::Font* font) {
         const auto fallback = [&](const std::string& file) {
             for (const Game& game : raw_games)
                 if (!game.remote && game.file == file) return game.fallback_name;
@@ -445,13 +454,29 @@ struct RuntimeLauncher::Impl {
             const std::string profile = current_profile();
             if (scan.valid()) {
                 if (home_snapshot_valid && home_snapshot_profile == profile)
-                    return home_with_font(home_snapshot);
-                return home_with_font(home_loading());
+                    return home_with_font(home_snapshot, &p.font);
+                if (home_future.valid() && home_future_profile == profile) {
+                    try {
+                        home_snapshot = home_future.get();
+                        home_snapshot_profile = profile;
+                        home_snapshot_valid = true;
+                        return home_with_font(home_snapshot, &p.font);
+                    } catch (...) {}
+                }
+                return home_with_font(home_loading(), &p.font);
+            }
+            if (home_future.valid() && home_future_profile == profile) {
+                try {
+                    home_snapshot = home_future.get();
+                    home_snapshot_profile = profile;
+                    home_snapshot_valid = true;
+                    return home_with_font(home_snapshot, &p.font);
+                } catch (...) {}
             }
             home_snapshot = services.home();
             home_snapshot_profile = profile;
             home_snapshot_valid = true;
-            return home_with_font(home_snapshot);
+            return home_with_font(home_snapshot, &p.font);
         }
         if (name == "profiles") { Json list=services.profiles(); for(std::size_t i=0;i<list.size();++i) list[i]["handle"]=services.profile_key(static_cast<int>(i)); return list; }
         if (name == "preferences") return cached_preferences;

@@ -54,6 +54,9 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
 // its update's control data when the last eden_scan_addons found one, else from its own; `chosen`
 // itself when the game's languages are unknown.
 int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen);
+// The same resolution for starting a game: uses the current profile's disabled-add-on settings,
+// not the snapshot kept by the last library scan.
+int eden_game_language_current(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen);
 
 // What an NSP, XCI, NSZ or XCZ holds: a game (it has an application), else an update, else DLC; 0
 // when it cannot be read (no keys yet, a damaged file, solid-compressed content).

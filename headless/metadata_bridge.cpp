@@ -703,12 +703,24 @@ bool ScannedUpdateInScope(const ScannedUpdate& update, const std::string& folder
 
 // The update the game's own ROM loads: the highest version in updates/ or the ROM's own game
 // folder. An update in another game's folder is not loaded by this ROM and must not name it.
-const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) {
+// `live_disabled` reads the current profile's saved add-on list instead of the scan's cache, for
+// the launch path where a profile can change while the previous scan is still finishing.
+const ScannedUpdate* FindScannedUpdateImpl(uint64_t title_id, const char* rom_path, bool live_disabled) {
     const auto& scanned = ScannedAddOns();
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (found == scanned.end()) return nullptr;
     const std::string folder = GameFolderPath(rom_path);
     const uint64_t update_title_id = FileSys::GetUpdateTitleID(title_id);
+    std::vector<std::string> disabled;
+    bool disabled_loaded = false;
+    const auto is_disabled = [&](const ScannedUpdate& update) {
+        if (!live_disabled) return update.disabled;
+        if (!disabled_loaded) {
+            disabled = Eden::LoadDisabledMods(FileSys::GetBaseTitleID(title_id));
+            disabled_loaded = true;
+        }
+        return UpdateListDisabled(disabled, update.version_number);
+    };
     const ScannedUpdate* best = nullptr;
     // The game loads the highest version from updates/ and its own folder; a folder's order
     // does not choose it, and a same-named folder elsewhere (roms/roms/) is not the ROM's own.
@@ -716,7 +728,7 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     // that folder does.
     for (const ScannedUpdate& update : found->second.updates) {
         if (!ScannedUpdateInScope(update, folder) || update.update_title_id != update_title_id ||
-            update.disabled)
+            is_disabled(update))
             continue;
         if (best == nullptr || update.version_number > best->version_number ||
             (update.version_number == best->version_number && !update.global && best->global))
@@ -729,11 +741,19 @@ const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) 
     const ScannedUpdate* control = nullptr;
     for (const ScannedUpdate& update : found->second.updates) {
         if (update.version_number != best->version_number || update.update_title_id != update_title_id ||
-            !ScannedUpdateInScope(update, folder) || update.disabled)
+            !ScannedUpdateInScope(update, folder) || is_disabled(update))
             continue;
         if (update.control) control = &update;
     }
     return control ? control : best;
+}
+
+const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) {
+    return FindScannedUpdateImpl(title_id, rom_path, false);
+}
+
+const ScannedUpdate* FindScannedUpdateCurrent(uint64_t title_id, const char* rom_path) {
+    return FindScannedUpdateImpl(title_id, rom_path, true);
 }
 
 bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
@@ -1051,11 +1071,14 @@ int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char
     }
 }
 
-int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
+int GameLanguage(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen, bool live_disabled) {
     const auto& codes = Service::Set::available_language_codes;
     if (chosen < 0 || chosen >= static_cast<int>(codes.size())) return chosen;
     uint32_t supported = 0;
-    if (const ScannedUpdate* update = title_id ? FindScannedUpdate(title_id, rom_path) : nullptr)
+    if (const ScannedUpdate* update = title_id
+                                         ? (live_disabled ? FindScannedUpdateCurrent(title_id, rom_path)
+                                                          : FindScannedUpdate(title_id, rom_path))
+                                         : nullptr)
         supported = update->languages;
     if (!supported) supported = eden_game_supported_languages(rom_path, keys_dir);
     namespace NS = Service::NS;
@@ -1081,6 +1104,14 @@ int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t titl
         }
     }
     return chosen;
+}
+
+int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
+    return GameLanguage(rom_path, keys_dir, title_id, chosen, false);
+}
+
+int eden_game_language_current(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
+    return GameLanguage(rom_path, keys_dir, title_id, chosen, true);
 }
 
 int eden_game_addons(uint64_t title_id, const char* rom_path, char* update_version, size_t capacity,
