@@ -301,11 +301,6 @@ void Launcher::press_language(Key key)
     {
     case Key::circle:
         open(Screen::settings, false);
-        // The home screen names the language the last game will use, and so does the Library.
-        read_home();
-        name_home_games();
-        finish_scan(false);
-        start_scan();
         return;
     case Key::up:
     case Key::down:
@@ -330,6 +325,10 @@ void Launcher::press_language(Key key)
         const bool saved = services_.set_preferences(prefs_);
         if (!saved)
             prefs_.language = before;
+        else {
+            language_rescan_ = true;
+            home_text_stale_ = true;
+        }
         say(saved ? tr("Saved. Applies when a game starts.") : tr("Could not save. Please try again."),
             !saved);
         cue(saved ? Cue::saved : Cue::error);

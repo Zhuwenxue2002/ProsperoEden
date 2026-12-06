@@ -151,6 +151,8 @@ struct RuntimeLauncher::Impl {
     // Mixer clip references remain valid until the frontend has stopped its audio thread.
     std::vector<std::unique_ptr<Pack>> retired;
     std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
+    // A refresh asked for while the scan runs: it starts when that scan is done, not lost.
+    bool rescan{};
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
@@ -173,6 +175,7 @@ struct RuntimeLauncher::Impl {
         throw std::runtime_error("Game is no longer in the library");
     }
     void refresh() { if (!scan.valid()) scan = std::async(std::launch::async, [&] { return services.games(); }); }
+    void request_refresh() { if (scan.valid()) rescan = true; else refresh(); }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
         std::string details;
@@ -387,7 +390,7 @@ struct RuntimeLauncher::Impl {
         if (name == "state.save") { if (!args.is_object() || args.dump().size()>131072) throw std::runtime_error("Invalid UI state"); p.state=args; ok=write_json(data_root+"/config/launcher-state/"+p.id+".json",p.state); }
         else if (name == "launcher.select") { const auto id=args.at("id").get<std::string>(); if (id!="builtin" && !identifier(id)) throw std::runtime_error("Invalid launcher ID"); next_id=id; }
         else if (name == "launcher.picker") { discover(); picker=true; picker_row=0; }
-        else if (name == "library.refresh") refresh();
+        else if (name == "library.refresh") request_refresh();
         else if (name == "profile.choose") {
             if (launch.value("stage","idle")!="idle") throw std::runtime_error("A game launch is pending");
             int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
@@ -423,8 +426,10 @@ struct RuntimeLauncher::Impl {
             std::set<int> mapped; for(int button:v.mapping) if(button<0 || button>=kPadButtons || !mapped.insert(button).second) throw std::runtime_error("Invalid controller mapping");
             std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
             ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
+            // The library's names follow the language a game will use; read them again.
+            if(ok && v.language!=before.language) request_refresh();
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); }
+        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) request_refresh(); }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
@@ -436,7 +441,7 @@ struct RuntimeLauncher::Impl {
         else if (name == "sources.refresh") services.refresh_sources();
         else if (name == "download.start") { const auto& g=game(args); const int source=args.value("source",0); if(source<0 || source>=static_cast<int>(g.sources.size())) throw std::runtime_error("Invalid download source"); ok=services.download(g,source,args.value("first",false)); }
         else if (name == "download.cancel") ok=services.cancel_download(args.at("key"));
-        else if (name == "game.delete") { const auto& g=game(args); if(!args.value("confirmed",false)) throw std::runtime_error("Confirmation required"); ok=services.delete_game(g,&message); refresh(); }
+        else if (name == "game.delete") { const auto& g=game(args); if(!args.value("confirmed",false)) throw std::runtime_error("Confirmation required"); ok=services.delete_game(g,&message); request_refresh(); }
         else if (name == "room.refresh") { if(!directory.valid()) { stop=false; directory=std::async(std::launch::async,[&]{return services.public_rooms(stop);}); } }
         else if (name == "room.leave") services.leave_room();
         else if (name == "room.join_public") {
@@ -651,8 +656,8 @@ struct RuntimeLauncher::Impl {
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
-        if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} }
+        if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; request_refresh(); } }
+        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} if(rescan) { rescan=false; refresh(); } }
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
         const bool poll_services=poll>=0.25f;

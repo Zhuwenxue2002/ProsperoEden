@@ -240,10 +240,12 @@ std::string GameTitle(const std::string& filename) {
     return Eden::UsableName(saved) ? Eden::PlainName(saved) : CleanTitle(filename);
 }
 
-// The cached cover of a ROM, extracted from it when missing; empty when it has none.
-std::string EnsureCover(const std::string& filename, std::string* title = nullptr) {
+// The cached cover of a ROM, extracted from it when missing; empty when it has none. It keeps the
+// game's identity name for the home screen's next read, but never returns a name: the caller may
+// already have the localized title and it must not be replaced by the identity one.
+std::string EnsureCover(const std::string& filename) {
     const std::string cover = CoverPath(filename);
-    if (Eden::FileExists(cover) && !title) return cover;
+    if (Eden::FileExists(cover)) return cover;
     const std::string rom = Eden::AssetsPath("roms/" + filename);
     if (!Eden::FileExists(rom)) return {};
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
@@ -252,10 +254,7 @@ std::string EnsureCover(const std::string& filename, std::string* title = nullpt
                                                     nullptr, -1, extracted, sizeof(extracted), nullptr, 0);
     // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
     if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
-    if (metadata & EDEN_METADATA_TITLE) {
-        SaveTitle(filename, extracted);
-        if (title) *title = extracted;
-    }
+    if (metadata & EDEN_METADATA_TITLE) SaveTitle(filename, extracted);
     if (metadata & EDEN_METADATA_COVER) return cover;
     Eden::Report("cover", ("No cover extracted from " + filename).c_str());
     return Eden::FileExists(cover) ? cover : std::string{};
@@ -706,7 +705,7 @@ pe::ui::Home EdenServices::home() {
         std::string cover = CoverPath(home.last_file);
         bool has_cover = Eden::FileExists(cover);
         if (home.last_exists && home.setup_ready && !has_cover) {
-            cover = EnsureCover(home.last_file, &title);
+            cover = EnsureCover(home.last_file);
             has_cover = !cover.empty();
         }
         home.last_title = title;
@@ -876,12 +875,16 @@ std::vector<pe::ui::Game> EdenServices::games() {
             // the name shown is read in the launcher's language first, then in this one.
             const Eden::Preferences game_preferences = Eden::PreferencesFor(title_id);
             const int chosen = game_preferences.language;
+            // The language the game will actually use (it may fall back from the chosen one): both
+            // its language label and the name fallback follow that language.
+            const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(),
+                                                title_id, Eden::kLanguageSettings[chosen]);
             // The cover is replaced in one step: the menu may be loading the old one right now.
             const std::string cover = CoverPath(file);
             const std::string staged = cover + ".new";
             const int metadata = eden_extract_game_metadata(
-                path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(),
-                Eden::kLanguageSettings[chosen], title, sizeof(title), display_title, sizeof(display_title));
+                path.c_str(), Eden::AssetsPath("keys").c_str(), staged.c_str(), menu_language.c_str(), used,
+                title, sizeof(title), display_title, sizeof(display_title));
             // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
             // than list a game that cannot start (Eden's own game list does the same).
             if (metadata == EDEN_METADATA_UNSUPPORTED) {
@@ -902,8 +905,6 @@ std::vector<pe::ui::Game> EdenServices::games() {
                 const std::lock_guard folders(game_folders_lock_);
                 game_folders_[game.title_id] = folder;
             }
-            const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(),
-                                                game.title_id, Eden::kLanguageSettings[chosen]);
             const GameLanguage language = LanguageWords(chosen, used);
             const AddOns addons = ReadAddOns(game.title_id);
             game.addons = AddOnSummary(addons);

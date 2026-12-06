@@ -23,6 +23,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <zlib.h>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
 // from a download source (a RomM server's) is a PNG as often: this file has a reader of its own
@@ -199,34 +200,90 @@ int NameLanguageForSettings(int language) {
     return index < static_cast<int>(FileSys::Language::Count) ? index : -1;
 }
 
-// A game's names from its control data. `identity` is the first usable name (what source matching
-// and save sync have always used); `display` is the name the Library shows: the menu language's,
-// then its variant, then the game's own language, then English, then the first usable one.
+// The first usable name of the old fixed 16-entry NACP read. It stays the identity name (source
+// matching and save sync), so a compressed NACP that this read could not name keeps the file name
+// as its matching key, as it did before localized titles were read.
+std::string ReadLegacyTitle(const FileSys::VirtualDir& romfs) {
+    auto nacp = romfs->GetFile("control.nacp");
+    if (!nacp) nacp = romfs->GetFile("Control.nacp");
+    if (!nacp || nacp->GetSize() < 0x3000) return {};
+    std::array<char, 0x200> name{};
+    for (std::size_t language = 0; language < 16; ++language) {
+        if (nacp->Read(reinterpret_cast<unsigned char*>(name.data()), name.size(),
+                       language * 0x300) != name.size()) return {};
+        name.back() = '\0';
+        if (!name.front()) continue;
+        if (Eden::UsableName(name.data())) return Eden::PlainName(name.data());
+        std::fprintf(stderr, "[ProsperoEden] library: name %zu of a game is not text; trying its next one\n", language);
+    }
+    return {};
+}
+
+// Every name in a control RomFS's NACP, compressed form included. The upstream FileSys::NACP
+// parser trusts the compressed size and copies a decompressed size that may not be a whole number
+// of entries into a shorter vector; this reader checks both before it copies anything. A broken
+// NACP gives no names (the game keeps its file name) rather than taking the launcher down.
+std::vector<std::string> ReadNacpNames(const FileSys::VirtualDir& romfs) {
+    auto nacp_file = romfs->GetFile("control.nacp");
+    if (!nacp_file) nacp_file = romfs->GetFile("Control.nacp");
+    if (!nacp_file) return {};
+    FileSys::RawNACP raw{};
+    if (nacp_file->ReadObject(&raw) != sizeof(raw)) return {};
+    std::vector<FileSys::LanguageEntry> entries;
+    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) {
+        constexpr std::size_t kMostEntries = 32;
+        const std::size_t compressed_size = raw.language_entries.compressed_data.buffer_size;
+        if (compressed_size == 0 || compressed_size > sizeof(raw.language_entries.compressed_data.buffer)) return {};
+        entries.resize(kMostEntries);
+        z_stream stream{};
+        stream.next_in = reinterpret_cast<Bytef*>(raw.language_entries.compressed_data.buffer);
+        stream.avail_in = static_cast<uInt>(compressed_size);
+        stream.next_out = reinterpret_cast<Bytef*>(entries.data());
+        stream.avail_out = static_cast<uInt>(entries.size() * sizeof(FileSys::LanguageEntry));
+        if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return {};
+        const int inflated = inflate(&stream, Z_FINISH);
+        const uLong produced = stream.total_out;
+        inflateEnd(&stream);
+        // A partial entry is a broken NACP: its names cannot be read safely.
+        if (inflated != Z_STREAM_END || produced == 0 || produced % sizeof(FileSys::LanguageEntry) != 0) return {};
+        entries.resize(static_cast<std::size_t>(produced) / sizeof(FileSys::LanguageEntry));
+    } else {
+        entries.assign(raw.language_entries.language_entries.begin(),
+                       raw.language_entries.language_entries.end());
+    }
+    std::vector<std::string> names;
+    names.reserve(entries.size());
+    for (const FileSys::LanguageEntry& entry : entries) names.push_back(entry.GetApplicationName());
+    return names;
+}
+
+// A game's names from its control data. `identity` is what source matching and save sync have
+// always used; `display` is the name the Library shows: the menu language's, then its variant,
+// then the game's own language, then English, then the first usable one. A packed update's
+// control data replaces the game's when it is read (a game can gain a language in an update), so
+// its name for a language comes first.
 struct GameTitles {
     std::string identity;
     std::string display;
 };
 
-GameTitles ReadTitles(const FileSys::VirtualDir& romfs, std::string_view menu_language, int game_language) {
-    auto nacp_file = romfs->GetFile("control.nacp");
-    if (!nacp_file) nacp_file = romfs->GetFile("Control.nacp");
-    if (!nacp_file || nacp_file->GetSize() < 0x3000) return {};
-    // FileSys::NACP reads both the uncompressed 16-entry form and the compressed one (18 entries,
-    // with Polish and Thai), and gives every language's name.
-    const FileSys::NACP nacp(nacp_file);
-    const std::vector<std::string> names = nacp.GetApplicationNames();
-    const auto usable = [&](int index) -> const std::string* {
+GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
+                      std::string_view menu_language, int game_language) {
+    GameTitles titles;
+    titles.identity = ReadLegacyTitle(game);
+    const std::vector<std::string> base_names = ReadNacpNames(game);
+    const std::vector<std::string> update_names = packed_update ? ReadNacpNames(packed_update) : std::vector<std::string>{};
+    const auto usable = [](const std::vector<std::string>& names, int index) -> const std::string* {
         if (index < 0 || index >= static_cast<int>(names.size())) return nullptr;
         const std::string& name = names[static_cast<std::size_t>(index)];
         if (name.empty() || !Eden::UsableName(name)) return nullptr;
         return &name;
     };
-    GameTitles titles;
-    for (int index = 0; index < static_cast<int>(names.size()); ++index)
-        if (const std::string* name = usable(index)) {
-            titles.identity = Eden::PlainName(*name);
-            break;
-        }
+    // The update's name for a language comes before the game's own.
+    const auto shown = [&](int index) -> const std::string* {
+        if (const std::string* name = usable(update_names, index)) return name;
+        return usable(base_names, index);
+    };
     std::array<int, 7> preferred{};
     int preferred_count = 0;
     const auto prefer = [&](int language) {
@@ -244,12 +301,19 @@ GameTitles ReadTitles(const FileSys::VirtualDir& romfs, std::string_view menu_la
     prefer(static_cast<int>(FileSys::Language::AmericanEnglish));
     prefer(static_cast<int>(FileSys::Language::BritishEnglish));
     for (int i = 0; i < preferred_count; ++i)
-        if (const std::string* name = usable(preferred[static_cast<std::size_t>(i)])) {
+        if (const std::string* name = shown(preferred[static_cast<std::size_t>(i)])) {
             titles.display = Eden::PlainName(*name);
             break;
         }
+    // Nothing in the preferred languages: the first usable name anywhere (the update's first).
+    if (titles.display.empty()) {
+        const std::size_t count = std::max(base_names.size(), update_names.size());
+        for (std::size_t index = 0; index < count && titles.display.empty(); ++index)
+            if (const std::string* name = shown(static_cast<int>(index)))
+                titles.display = Eden::PlainName(*name);
+    }
     if (titles.display.empty()) titles.display = titles.identity;
-    if (titles.identity.empty() && !names.empty())
+    if (titles.identity.empty() && titles.display.empty())
         std::fprintf(stderr,
                      "[ProsperoEden] library: no usable name in a game's control data; its file name is used\n");
     return titles;
@@ -459,7 +523,8 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
 
     int result = 0;
-    const GameTitles titles = ReadTitles(romfs, name_language_tag ? name_language_tag : "", game_language);
+    const GameTitles titles =
+        ReadTitles(romfs, packed_update, name_language_tag ? name_language_tag : "", game_language);
     if (!titles.identity.empty()) {
         std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
         result |= EDEN_METADATA_TITLE;
