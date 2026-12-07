@@ -587,12 +587,14 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             // The unversioned index holds whichever update file was scanned last; read the Control
             // of the version the game will load (the newest, as Eden's PatchManager picks it).
             std::unique_ptr<FileSys::NCA> control;
-            if (selected_version)
+            if (selected_version) {
                 if (auto file = provider.GetEntryForVersion(entry.title_id,
                                                            FileSys::ContentRecordType::Control,
                                                            *selected_version))
                     control = std::make_unique<FileSys::NCA>(std::move(file));
-            if (!control) control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
+            } else {
+                control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
+            }
             if (control && control->GetStatus() == Loader::ResultStatus::Success)
                 if (const auto romfs = control->GetRomFS())
                     if (const auto files = FileSys::ExtractRomFS(romfs)) {
