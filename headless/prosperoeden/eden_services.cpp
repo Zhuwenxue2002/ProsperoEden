@@ -935,11 +935,12 @@ std::vector<pe::ui::Game> EdenServices::games() {
     }
     std::sort(games.begin(), games.end(),
               [](const pe::ui::Game& a, const pe::ui::Game& b) { return a.name < b.name; });
-    // The cached identity name, source matching and order are all settled before assigning UI titles.
+    // Source matching and sorting use the identity name above. Home needs every local display
+    // title, including names carried over from the identity or file name.
     for (auto& game : games) {
         if (game.remote) continue;
-        if (const auto found = display_titles.find(game.file); found != display_titles.end())
-            game.name = found->second;
+        const auto [title, inserted] = display_titles.try_emplace(game.file, game.name);
+        if (!inserted) game.name = title->second;
     }
     display_titles_ = std::move(display_titles);
     return games;

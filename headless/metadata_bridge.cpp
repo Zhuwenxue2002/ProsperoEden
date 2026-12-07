@@ -415,16 +415,19 @@ std::string_view Eden::LocalizedGameTitle(const GameMetadata& metadata, std::str
     };
 
     if (menu_language.empty()) menu_language = "en-US";
-    const auto menu = MenuApplicationLanguage(menu_language);
-    if (const auto* priority = menu ? NS::GetApplicationLanguagePriorityList(*menu) : nullptr) {
+    const auto& codes = Service::Set::available_language_codes;
+    if (const auto menu = MenuApplicationLanguage(menu_language)) {
+        if (const auto name = title_for(*menu); !name.empty()) return name;
+
+        // A menu language variant can be absent from Eden's game-language priorities (pt-BR
+        // for pt-PT). All same-language variants are eligible for display.
         const auto family = menu_language.substr(0, 2);
-        for (const auto language : *priority) {
-            const auto code = NS::ConvertToLanguageCode(language);
-            if (code && LanguageTag(*code).substr(0, 2) == family)
-                if (const auto name = title_for(language); !name.empty()) return name;
+        for (const auto& code : codes) {
+            if (LanguageTag(code).substr(0, 2) != family) continue;
+            if (const auto variant = NS::ConvertToApplicationLanguage(code); variant && *variant != *menu)
+                if (const auto name = title_for(*variant); !name.empty()) return name;
         }
     }
-    const auto& codes = Service::Set::available_language_codes;
     if (game_language >= 0 && static_cast<std::size_t>(game_language) < codes.size())
         if (const auto game = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(game_language)]))
             if (const auto name = title_for(*game); !name.empty()) return name;
