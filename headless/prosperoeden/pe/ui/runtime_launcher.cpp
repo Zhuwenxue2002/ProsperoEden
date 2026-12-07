@@ -685,7 +685,15 @@ struct RuntimeLauncher::Impl {
             language_rescan = true;
         }
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} }
+        if (scan.valid() && scan.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                catalog.replace(scan.get());
+                // The next Home query must see the same scan as the new library.
+                query_cache.clear();
+            } catch (const std::exception& e) {
+                last_error = e.what();
+            }
+        }
         if (pack && language_rescan) refresh();
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
