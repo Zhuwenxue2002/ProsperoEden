@@ -19,9 +19,16 @@ struct GameMetadata {
 
 GameMetadata ReadGameMetadata(const char* rom_path, const char* keys_dir, const char* cover_tga_path,
                               bool read_localized_titles = false);
-// A view into an ordinary NACP's titles, empty when the caller should use its legacy fallback.
+// The titles of the update the last eden_scan_addons selected for `title_id`, in NACP language
+// order (empty where a name is not text). False when that scan found no update Control data;
+// `titles` is then empty. An update's Control replaces the game's, so the Library shows these
+// instead of the game's own titles, even when the update's list is empty.
+bool ScannedUpdateTitles(uint64_t title_id, std::vector<std::string>* titles);
+// A view into a game's titles: the update's when `update_titles` is given (an update Control
+// replaced the game's), else the game's own. Empty when the caller should use its legacy fallback.
 std::string_view LocalizedGameTitle(const GameMetadata& metadata, std::string_view menu_language,
-                                   int game_language);
+                                   int game_language,
+                                   const std::vector<std::string>* update_titles = nullptr);
 } // namespace Eden
 
 extern "C" {
