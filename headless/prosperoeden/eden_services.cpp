@@ -23,6 +23,7 @@
 #include "version.h"
 #include "video_core/post_processing/fx_preset.h"
 #include "../system_keyboard.h"
+#include "common/settings.h"
 #include "common/string_util.h"
 
 #include <algorithm>
@@ -248,7 +249,8 @@ void SaveTitle(const std::string& filename, const std::string& title) {
 // in another language (EdenServices::games); source matching and save sync keep this one.
 std::string GameTitle(const std::string& filename) {
     const std::string saved = SavedTitle(filename);
-    return Eden::UsableName(saved) ? Eden::PlainName(saved) : CleanTitle(filename);
+    const std::string plain = Eden::PlainName(saved);
+    return Eden::UsableName(plain) ? plain : CleanTitle(filename);
 }
 
 // The cached cover of a ROM, extracted from it when missing; empty when it has none. It keeps the
@@ -756,9 +758,16 @@ pe::ui::Home EdenServices::home() {
                 home.last_caption_warning = true;
             }
         } else {
+            const uint64_t title_id = eden_game_title_id(last_path.c_str());
+            if (title_id) {
+                if (const std::string folder = GameFolderOf(home.last_file); !folder.empty()) {
+                    const std::lock_guard folders(game_folders_lock_);
+                    game_folders_[title_id] = folder;
+                }
+                RefreshDisabledAddons(title_id);
+            }
             eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                              Eden::AssetsPath("keys").c_str());
-            const uint64_t title_id = eden_game_title_id(last_path.c_str());
             const GameLanguage language = LanguageFor(last_path, title_id, Eden::PreferencesFor(title_id).language);
             home.last_title_id = title_id;
             home.last_addons = AddOnSummary(ReadAddOns(title_id, last_path));
@@ -854,6 +863,20 @@ std::vector<pe::ui::Game> EdenServices::games() {
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
     // Without a roms folder there are still the download sources' games.
     const std::vector<std::string> files = GameFiles();
+    // The update scan below must see the same disabled list Eden gets at launch, including the
+    // game's Mods switch. Find each title and its folder first, then fill that effective list.
+    std::map<std::string, std::uint64_t> title_ids;
+    for (const std::string& file : files) {
+        const std::string path = Eden::AssetsPath("roms/" + file);
+        const std::uint64_t title_id = eden_game_title_id(path.c_str());
+        if (!title_id) continue;
+        title_ids[file] = title_id;
+        if (const std::string folder = GameFolderOf(file); !folder.empty()) {
+            const std::lock_guard lock(game_folders_lock_);
+            game_folders_[title_id] = folder;
+        }
+        RefreshDisabledAddons(title_id);
+    }
     eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                      Eden::AssetsPath("keys").c_str());
     // The download sources' games, each title once: one that is on the console can be downloaded
@@ -888,7 +911,9 @@ std::vector<pe::ui::Game> EdenServices::games() {
             char display_title[513]{};
             char fallback_title[513]{};
             char fallback_titles[16384]{};
-            const std::uint64_t title_id = eden_game_title_id(path.c_str());
+            const auto known_title = title_ids.find(file);
+            const std::uint64_t title_id =
+                known_title != title_ids.end() ? known_title->second : eden_game_title_id(path.c_str());
             // The game's own language (Library > Game settings > Language) or Settings > Language:
             // the name shown is read in the launcher's language first, then in this one.
             const Eden::Preferences game_preferences = Eden::PreferencesFor(title_id);
@@ -1553,6 +1578,21 @@ Eden::Mods::Places EdenServices::ModPlaces(std::uint64_t title_id) {
     return places;
 }
 
+void EdenServices::RefreshDisabledAddons(std::uint64_t title_id) {
+    if (!title_id || Eden::LoadModsEnabled(title_id)) {
+        Settings::values.disabled_addons.erase(title_id);
+        return;
+    }
+    // The same list main.cpp hands to Eden at launch: a mod named Update is skipped, and with
+    // it Eden's update, when the game's Mods switch is off.
+    const bool cheats_enabled = Eden::LoadCheatsEnabled(title_id);
+    const auto chosen = cheats_enabled ? Eden::LoadChosenCheats(title_id) : std::vector<std::string>{};
+    auto switched = Eden::Mods::Switches(Eden::Mods::List(ModPlaces(title_id), title_id),
+                                         Eden::LoadDisabledMods(title_id), chosen,
+                                         Eden::LoadCheatsOff(title_id), false, cheats_enabled);
+    Settings::values.disabled_addons[title_id] = std::move(switched.mods_off);
+}
+
 // Mods (headless/mods.h): what a game has, which of them are switched off and which cheats are
 // chosen (settings_store.h).
 std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
@@ -1617,6 +1657,7 @@ bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::LoadChe
 bool EdenServices::set_cheats_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveCheatsEnabled(title_id, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's cheats switch");
+    else RefreshDisabledAddons(title_id);
     return saved;
 }
 
@@ -1630,6 +1671,7 @@ std::string EdenServices::cheats_folder(std::uint64_t title_id) {
 bool EdenServices::set_mod_enabled(std::uint64_t title_id, const std::string& name, bool enabled) {
     const bool saved = Eden::SaveModEnabled(title_id, name, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's mods");
+    else RefreshDisabledAddons(title_id);
     return saved;
 }
 
@@ -1638,6 +1680,7 @@ bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::LoadModsE
 bool EdenServices::set_mods_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveModsEnabled(title_id, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's mods switch");
+    else RefreshDisabledAddons(title_id);
     return saved;
 }
 

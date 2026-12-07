@@ -40,6 +40,7 @@
 #pragma GCC diagnostic pop
 
 #include "common/fs/path_util.h"
+#include "common/settings.h"
 #include "common/hex_util.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
@@ -260,7 +261,8 @@ std::string ReadLegacyTitle(const FileSys::VirtualDir& romfs) {
                        language * 0x300) != name.size()) return {};
         name.back() = '\0';
         if (!name.front()) continue;
-        if (Eden::UsableName(name.data())) return Eden::PlainName(name.data());
+        const std::string plain = Eden::PlainName(name.data());
+        if (Eden::UsableName(plain)) return plain;
         std::fprintf(stderr, "[ProsperoEden] library: name %zu of a game is not text; trying its next one\n", language);
     }
     return {};
@@ -320,7 +322,7 @@ struct GameTitles {
 };
 
 GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
-                      const std::vector<std::string>& scanned_update_names, std::string_view menu_language,
+                      const std::vector<std::string>* scanned_update_names, std::string_view menu_language,
                       int game_language) {
     GameTitles titles;
     titles.identity = ReadLegacyTitle(game);
@@ -329,16 +331,19 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
     const auto usable = [](const std::vector<std::string>& names, int index) -> const std::string* {
         if (index < 0 || index >= static_cast<int>(names.size())) return nullptr;
         const std::string& name = names[static_cast<std::size_t>(index)];
-        if (name.empty() || !Eden::UsableName(name)) return nullptr;
+        if (name.empty() || !Eden::UsableName(Eden::PlainName(name))) return nullptr;
         return &name;
     };
     // An update replaces the whole Control RomFS: once one is selected, every language comes
     // from that update, even when the base file has a name in the menu's language. Do not fill
     // missing language slots from the base file.
+    // A selected update's Control replaces the base Control even when its NACP has no readable
+    // titles; the same is true of a packed update. Source presence, not a non-empty name list,
+    // decides which Control supplies (or fails to supply) the display names.
     const std::vector<std::string>* source = &base_names;
-    if (!scanned_update_names.empty())
-        source = &scanned_update_names;
-    else if (!packed_names.empty())
+    if (scanned_update_names)
+        source = scanned_update_names;
+    else if (packed_update)
         source = &packed_names;
     const auto shown = [&](int index) -> const std::string* { return usable(*source, index); };
     std::array<int, 7> preferred{};
@@ -377,7 +382,7 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
         const std::string* name = shown(index);
         if (!name) return;
         const std::string plain = Eden::PlainName(*name);
-        if (plain.empty() || plain == titles.display ||
+        if (plain.empty() || !Eden::UsableName(plain) || plain == titles.display ||
             std::find(titles.fallbacks.cbegin(), titles.fallbacks.cend(), plain) != titles.fallbacks.cend())
             return;
         titles.fallbacks.push_back(plain);
@@ -608,9 +613,10 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                          : chosen_language;
     if (used_language) *used_language = used;
 
+    const ScannedUpdate* selected_update = title_id ? FindScannedUpdate(title_id, rom_path) : nullptr;
     int result = 0;
     const GameTitles titles =
-        ReadTitles(romfs, packed_update, ScannedUpdateNames(title_id, rom_path),
+        ReadTitles(romfs, packed_update, selected_update ? &selected_update->names : nullptr,
                    name_language_tag ? name_language_tag : "", used);
     if (!titles.identity.empty()) {
         std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
@@ -676,10 +682,18 @@ uint64_t ProgramTitleID(uint64_t title_id) {
     return title_id & ~uint64_t{0x800};
 }
 
+// The list Eden is actually given at launch: the saved mods_off list plus the mods that the
+// game's Mods switch disables (main.cpp fills that effective list for the title being started).
+std::vector<std::string> EffectiveDisabledMods(uint64_t title_id) {
+    const auto found = Settings::values.disabled_addons.find(title_id);
+    if (found != Settings::values.disabled_addons.end()) return found->second;
+    return Eden::LoadDisabledMods(title_id);
+}
+
 bool UpdateDisabled(uint64_t title_id, uint32_t version) {
     // Settings::values is only filled when a game starts. Reading the current profile's saved
     // add-on list here makes cold starts and profile switches agree with the next launch.
-    return UpdateListDisabled(Eden::LoadDisabledMods(ProgramTitleID(title_id)), version);
+    return UpdateListDisabled(EffectiveDisabledMods(ProgramTitleID(title_id)), version);
 }
 
 // One update file: the folder it was found in, whether that folder is the global updates folder,
@@ -732,7 +746,7 @@ const ScannedUpdate* FindScannedUpdateImpl(uint64_t title_id, const char* rom_pa
     const auto is_disabled = [&](const ScannedUpdate& update) {
         if (!live_disabled) return update.disabled;
         if (!disabled_loaded) {
-            disabled = Eden::LoadDisabledMods(ProgramTitleID(title_id));
+            disabled = EffectiveDisabledMods(ProgramTitleID(title_id));
             disabled_loaded = true;
         }
         return UpdateListDisabled(disabled, update.version_number);
@@ -838,8 +852,19 @@ std::vector<GameFolder> GameFolders(FileSys::RealVfsFilesystem& vfs, const char*
 
 void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir, uint64_t only_update_title) {
     auto& scanned = ScannedAddOns();
-    scanned.clear();
-    if (directories.empty() || !keys_dir) return;
+    uint64_t only_base = 0;
+    unsigned only_dlc = 0;
+    if (only_update_title) {
+        only_base = FileSys::GetBaseTitleID(only_update_title);
+        if (const auto old = scanned.find(only_base); old != scanned.end()) only_dlc = old->second.dlc;
+        scanned.erase(only_base);
+    } else {
+        scanned.clear();
+    }
+    if (directories.empty() || !keys_dir) {
+        if (only_base) scanned[only_base].dlc = only_dlc;
+        return;
+    }
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
         std::set<uint64_t> dlc;
@@ -848,7 +873,7 @@ void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir
         const auto disabled_for = [&](uint64_t title_id) -> const std::vector<std::string>& {
             const uint64_t program = ProgramTitleID(title_id);
             auto [it, inserted] = disabled_by_title.try_emplace(program);
-            if (inserted) it->second = Eden::LoadDisabledMods(program);
+            if (inserted) it->second = EffectiveDisabledMods(program);
             return it->second;
         };
         for (const GameFolder& entry : directories) {
@@ -925,6 +950,7 @@ void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir
                                                                      std::nullopt))
                     if (dlc.insert(entry.title_id).second) ++scanned[FileSys::GetBaseTitleID(entry.title_id)].dlc;
         }
+        if (only_base) scanned[only_base].dlc = only_dlc;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
         scanned.clear();
@@ -958,10 +984,7 @@ void eden_scan_update_for_game(const char* rom_path, const char* updates_dir, co
     if (!rom_path || !keys_dir) return;
     try {
         const uint64_t program = eden_game_title_id(rom_path);
-        if (!program) {
-            ScannedAddOns().clear();
-            return;
-        }
+        if (!program) return;
         FileSys::RealVfsFilesystem vfs;
         std::vector<GameFolder> directories;
         if (updates_dir)
