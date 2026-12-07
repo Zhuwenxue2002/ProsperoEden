@@ -17,10 +17,10 @@ ProsperoEden（PE）交付的是 Eden 的 PS5 移植。PE 采用经过验证的�
 
 ## 构建与测试环境
 
-- 编译和打包统一交给 GitHub Actions 运行（`.github/workflows/release.yml` 的 Release build）。本地宿主测试套件已移除，验收以云端构建产物和真机结果为准；本地 checkout 只用于代码修改、提交、推送和审查。
+- **禁止在本地构建。** 构建工具和依赖的安装、编译、打包及构建验证统一在 GitHub Actions 上进行（`.github/workflows/release.yml` 的 Release build）。本地 checkout 只用于代码修改、提交、推送和静态审查。
 - 不要在宿主机上运行 `make deps`、`make prepare`、`make package` 或 `make release`，也不要用 `docker commit`、`docker run` 创建或复用编译/测试容器。
 - 不要在 worktree 里保留 `.deps/`、`build/`、`dist/`、`results/` 等本地构建产物或依赖目录；旧的本地编译/测试环境应清理，不作为交付依据。
-- 确需本地复现或临时验证时，先取得项目负责人明确同意，并说明原因和清理方式；验证结束后立即删除产生的环境。构建记录和 ZIP 优先从 GitHub Actions 获取。
+- 本地宿主测试套件已移除。构建记录和 ZIP 从 GitHub Actions 获取，验收以云端构建产物和真机结果为准。
 - 只改 README、docs 等不改变构建输入、二进制或打包逻辑的文件时，不触发云端 Release 构建；在 PR 说明文档变更即可，发布前再统一构建。
 
 ## Code Review Rules
