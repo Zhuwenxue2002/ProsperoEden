@@ -23,6 +23,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <zlib.h>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
 // from a download source (a RomM server's) is a PNG as often: this file has a reader of its own
@@ -165,34 +166,79 @@ std::string ReadTitle(const FileSys::VirtualDir& romfs) {
     return {};
 }
 
+// Every title in a NACP, in its language order: the ordinary table's 16 entries, or the 18+ a
+// compressed table carries. Empty when the table cannot be read.
+//
+// The pinned Eden NACP parser trusts a compressed size that may not be a whole number of entries
+// and then copies more bytes than the shorter vector holds (control_metadata.cpp's NACP
+// constructor). PE reads compressed titles itself and rejects a partial entry. Remove this when
+// the pinned Eden has a safe reader; the general defect belongs upstream.
+std::vector<std::string> ReadNacpNames(FileSys::RawNACP raw) {
+    std::vector<FileSys::LanguageEntry> entries;
+    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) {
+        constexpr std::size_t kMostEntries = 32;
+        const std::size_t compressed_size = raw.language_entries.compressed_data.buffer_size;
+        if (compressed_size == 0 || compressed_size > sizeof(raw.language_entries.compressed_data.buffer))
+            return {};
+        entries.resize(kMostEntries);
+        z_stream stream{};
+        stream.next_in = reinterpret_cast<Bytef*>(raw.language_entries.compressed_data.buffer);
+        stream.avail_in = static_cast<uInt>(compressed_size);
+        stream.next_out = reinterpret_cast<Bytef*>(entries.data());
+        stream.avail_out = static_cast<uInt>(entries.size() * sizeof(FileSys::LanguageEntry));
+        if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return {};
+        const int inflated = inflate(&stream, Z_FINISH);
+        const uLong produced = stream.total_out;
+        inflateEnd(&stream);
+        // A partial entry is a broken NACP: its names cannot be read safely.
+        if (inflated != Z_STREAM_END || produced == 0 ||
+            produced % sizeof(FileSys::LanguageEntry) != 0)
+            return {};
+        entries.resize(static_cast<std::size_t>(produced) / sizeof(FileSys::LanguageEntry));
+    } else {
+        entries.assign(raw.language_entries.language_entries.begin(),
+                       raw.language_entries.language_entries.end());
+    }
+    std::vector<std::string> names;
+    names.reserve(entries.size());
+    for (const auto& entry : entries) names.push_back(entry.GetApplicationName());
+    return names;
+}
+
+// The titles the Library shows, in NACP order: a name that is not text is left empty, so the
+// next language's is chosen instead (game_name.h).
+std::vector<std::string> ReadDisplayTitles(const FileSys::RawNACP& raw) {
+    std::vector<std::string> titles = ReadNacpNames(raw);
+    for (auto& title : titles) {
+        auto plain = Eden::PlainName(title);
+        if (!Eden::UsableName(plain)) plain.clear();
+        title = std::move(plain);
+    }
+    return titles;
+}
+
 // The supported-language flags of a control RomFS's NACP (bit n is NS ApplicationLanguage n); 0
 // when they cannot be read.
 uint32_t ReadLanguages(const FileSys::VirtualDir& romfs, std::vector<std::string>* titles = nullptr) {
     const auto nacp = ControlNacp(romfs);
+    if (titles) titles->clear();
     FileSys::RawNACP raw{};
     if (!nacp || nacp->ReadObject(&raw) != sizeof(raw)) return 0;
-    // Both Chinese slots are present in the ordinary table. Compressed titles use the legacy
-    // fallback until the pinned Eden can read that format safely.
-    if (titles && raw.titles_data_format == FileSys::TitleDataFormat::Uncompressed) {
-        const auto& entries = raw.language_entries.language_entries;
-        titles->reserve(entries.size());
-        for (const auto& entry : entries) {
-            auto title = Eden::PlainName(entry.GetApplicationName());
-            if (!Eden::UsableName(title)) title.clear();
-            titles->push_back(std::move(title));
-        }
-    }
+    if (titles) *titles = ReadDisplayTitles(raw);
     return static_cast<uint32_t>(raw.supported_languages);
 }
 
 // The game's language flags: a packed update's when it has them (a game can gain languages in an
-// update), else the game's own. Display titles are collected from the base Control.
+// update), else the game's own. An update's Control replaces the game's, so its titles are the
+// ones to show when the file holds one.
 uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
                        std::vector<std::string>* titles = nullptr) {
-    const uint32_t updated = packed_update ? ReadLanguages(packed_update) : 0;
-    if (updated && !titles) return updated;
-    const uint32_t base = game ? ReadLanguages(game, titles) : 0;
-    return updated ? updated : base;
+    if (!packed_update) return game ? ReadLanguages(game, titles) : 0;
+    const uint32_t updated = ReadLanguages(packed_update, titles);
+    if (updated) return updated;
+    // An update's Control replaces the game's titles even when its flags are missing; the game's
+    // flags are then still the fallback for choosing the language. Read them without titles.
+    return game ? ReadLanguages(game) : 0;
 }
 
 std::string_view LanguageTag(const Service::Set::LanguageCode& code) {
@@ -405,9 +451,12 @@ Eden::GameMetadata Eden::ReadGameMetadata(const char* rom_path, const char* keys
 }
 
 std::string_view Eden::LocalizedGameTitle(const GameMetadata& metadata, std::string_view menu_language,
-                                          int game_language) {
+                                          int game_language,
+                                          const std::vector<std::string>* update_titles) {
     namespace NS = Service::NS;
-    const auto& titles = metadata.localized_titles;
+    // An update's Control replaces the game's, so its titles are the only ones to choose from
+    // when the scan found one, even when the update's list is empty.
+    const auto& titles = update_titles ? *update_titles : metadata.localized_titles;
     if (titles.empty()) return {};
     const auto title_for = [&](NS::ApplicationLanguage language) -> std::string_view {
         const auto index = static_cast<std::size_t>(language);
@@ -463,6 +512,8 @@ struct AddOns {
     std::string update;
     unsigned dlc = 0;
     uint32_t languages = 0;  // the update's own language flags (its control data replaces the game's)
+    std::vector<std::string> titles;  // the update's NACP titles (they replace the game's)
+    bool has_control = false;         // a Control NCA was read; `titles` may still be empty
 };
 // Base title ID -> its update and DLC files, from the last eden_scan_addons.
 std::map<uint64_t, AddOns>& ScannedAddOns() {
@@ -533,7 +584,10 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             if (const auto control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
                 control && control->GetStatus() == Loader::ResultStatus::Success)
                 if (const auto romfs = control->GetRomFS())
-                    if (const auto files = FileSys::ExtractRomFS(romfs)) addons.languages = ReadLanguages(files);
+                    if (const auto files = FileSys::ExtractRomFS(romfs)) {
+                        addons.languages = ReadLanguages(files, &addons.titles);
+                        addons.has_control = true;
+                    }
         }
         std::set<uint64_t> dlc;
         for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt, std::nullopt))
@@ -542,6 +596,16 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
         scanned.clear();
     }
+}
+
+bool Eden::ScannedUpdateTitles(uint64_t title_id, std::vector<std::string>* titles) {
+    if (!titles) return false;
+    titles->clear();
+    const auto& scanned = ScannedAddOns();
+    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
+    if (!title_id || found == scanned.end() || !found->second.has_control) return false;
+    *titles = found->second.titles;
+    return true;
 }
 
 namespace {

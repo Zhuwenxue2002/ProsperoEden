@@ -883,7 +883,12 @@ std::vector<pe::ui::Game> EdenServices::games() {
             const int chosen = Eden::PreferencesFor(game.title_id).language;
             const int used = eden_game_language(path.c_str(), keys.c_str(),
                                                 game.title_id, Eden::kLanguageSettings[chosen]);
-            const auto title = Eden::LocalizedGameTitle(metadata, text.language_tag(), used);
+            // An update's Control replaces the game's, so the scan's update titles are the ones
+            // to show; without an update the game's own titles are.
+            std::vector<std::string> update_titles;
+            const bool update_titles_found = Eden::ScannedUpdateTitles(metadata.title_id, &update_titles);
+            const auto title = Eden::LocalizedGameTitle(metadata, text.language_tag(), used,
+                                                        update_titles_found ? &update_titles : nullptr);
             if (!title.empty())
                 display_titles.emplace(file, std::string{title});
             else if (!Eden::UsableName(game.name))

@@ -68,6 +68,14 @@ def main():
     library = (LAUNCHER / "pe/ui/library.cpp").read_text(encoding="utf-8")
     if "home_text_stale_ = true;" not in library:
         problems.append("library.cpp lets read_home() wait for a scan that holds the metadata reader")
+    # An update's Control replaces the game's. Its titles must reach the display chooser, or a game
+    # whose menu-language name only an update carries (Mario Kart 8, Breath of the Wild) keeps the
+    # English name it showed before.
+    bridge = (ROOT / "headless/metadata_bridge.cpp").read_text(encoding="utf-8")
+    if "ReadDisplayTitles" not in bridge or "&addons.titles" not in bridge:
+        problems.append("metadata_bridge.cpp does not read an update's NACP titles")
+    if "ScannedUpdateTitles(metadata.title_id" not in services:
+        problems.append("eden_services.cpp does not offer an update's titles to LocalizedGameTitle")
     for problem in problems:
         print(f"check-menu-language: {problem}", file=sys.stderr)
     if problems:
