@@ -497,9 +497,9 @@ void Launcher::press_library(Key key)
         const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
         if (saved) {
             count_mods(chosen, game_mods(chosen.title_id));
-            // A mod named Update changes which update Eden loads; the Library's cached title
-            // and language must be read again.
-            start_scan();
+            // A mod named Update changes which update Eden loads; queue a re-read after any
+            // scan already running.
+            language_rescan_ = true;
         }
         say(saved ? tr("Saved for this game. Applies on next launch.") :
                     tr("Could not save. Please try again."),
@@ -1567,8 +1567,9 @@ void Launcher::press_mods(Key key)
                            services_.set_mod_enabled(game.title_id, mod.name, enabled);
         if (saved) {
             mod.enabled = enabled;
-            // A mod named Update changes which update Eden loads; refresh the cached title.
-            start_scan();
+            // A mod named Update changes which update Eden loads; queue a re-read after any
+            // scan already running.
+            language_rescan_ = true;
         }
         count_mods(game, mods_);
         say(saved ? tr("Saved for this game. Applies on next launch.") :

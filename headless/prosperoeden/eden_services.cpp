@@ -760,9 +760,11 @@ pe::ui::Home EdenServices::home() {
             const uint64_t title_id = eden_game_title_id(last_path.c_str());
             eden_scan_addons_clear_disabled();
             if (title_id) {
-                if (const std::string folder = GameFolderOf(home.last_file); !folder.empty()) {
+                const std::string folder = GameFolderOf(home.last_file);
+                {
                     const std::lock_guard folders(game_folders_lock_);
-                    game_folders_[title_id] = folder;
+                    if (folder.empty()) game_folders_.erase(title_id);
+                    else game_folders_[title_id] = folder;
                 }
                 SetScanDisabledAddons(title_id);
             }
@@ -873,9 +875,11 @@ std::vector<pe::ui::Game> EdenServices::games() {
         const std::uint64_t title_id = eden_game_title_id(path.c_str());
         if (!title_id) continue;
         title_ids[file] = title_id;
-        if (const std::string folder = GameFolderOf(file); !folder.empty()) {
+        const std::string folder = GameFolderOf(file);
+        {
             const std::lock_guard lock(game_folders_lock_);
-            game_folders_[title_id] = folder;
+            if (folder.empty()) game_folders_.erase(title_id);
+            else game_folders_[title_id] = folder;
         }
         SetScanDisabledAddons(title_id);
     }
