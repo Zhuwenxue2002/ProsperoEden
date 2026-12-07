@@ -2,7 +2,9 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
-## Unreleased
+## v1.005.007
+
+Beta 5 fix. PS5 hardware validation is pending for this package.
 
 - **Game titles from an update's control data.** A game whose menu-language title only its update carries (for example Mario Kart 8 Deluxe and The Legend of Zelda: Breath of the Wild) now shows that title instead of the English one. A compressed NACP's titles are read as well.
 
