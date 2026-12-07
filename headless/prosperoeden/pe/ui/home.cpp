@@ -179,8 +179,12 @@ void Launcher::press_home(Key key)
             }
             Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
             const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
-            if (saved)
+            if (saved) {
                 count_mods(chosen, game_mods(chosen.title_id));
+                // A mod named Update changes which update Eden loads; the Library's cached
+                // title and language must be read again.
+                start_scan();
+            }
             say(saved ? tr("Saved for this game. Applies on next launch.") :
                         tr("Could not save. Please try again."),
                 !saved);

@@ -74,6 +74,11 @@ int eden_rom_content(const char* rom_path, const char* keys_dir);
 // (its folders, one per game; roms_dir may be null), read with the provider that also applies them
 // to a running game. Replaces the previous scan; eden_game_addons queries it.
 void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir);
+// The effective disabled-add-on list for a Library scan, set by the launcher before
+// eden_scan_addons. It is kept separate from Eden's launch-time Settings::values table so a
+// background scan and a foreground mod switch never mutate the same map.
+void eden_scan_addons_set_disabled(uint64_t title_id, const char* const* names, size_t count);
+void eden_scan_addons_clear_disabled();
 // The same scan for one file's update only, used when a game starts: it refreshes the version
 // the Library may have scanned earlier and supplies one for a --rom launch. `game_dir` is the
 // file's folder in roms/ (null for a file directly in roms/).

@@ -173,8 +173,10 @@ private:
     std::mutex settings_lock_;
     // Each game's own folder in roms/ by its title ID, as the Library last found it (issue 168).
     Eden::Mods::Places ModPlaces(std::uint64_t title_id);
-    // The effective disabled-add-on list Eden will use, including the game's Mods switch.
-    void RefreshDisabledAddons(std::uint64_t title_id);
+    // The effective disabled-add-on list for a Library scan, including the game's Mods switch.
+    // The launch path fills Eden's Settings::values table separately.
+    void SetScanDisabledAddons(std::uint64_t title_id);
+    std::vector<std::string> EffectiveDisabledAddons(std::uint64_t title_id);
     std::mutex game_folders_lock_;
     std::map<std::uint64_t, std::string> game_folders_;
     // The download sources' games as titles (Remote::Titles), read again when their lists changed:

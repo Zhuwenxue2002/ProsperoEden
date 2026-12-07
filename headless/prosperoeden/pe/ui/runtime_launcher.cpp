@@ -566,8 +566,8 @@ struct RuntimeLauncher::Impl {
         else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); const int language=settings.language; Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); if(ok && settings.language!=language) { catalog_language_stale=true; request_refresh(); } }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
-        else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
-        else if (name == "mod.enabled") { const auto& g=game(args); ok=services.set_mod_enabled(g.title_id,args.at("name"),args.at("value")); }
+        else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); if(ok) request_refresh(); }
+        else if (name == "mod.enabled") { const auto& g=game(args); ok=services.set_mod_enabled(g.title_id,args.at("name"),args.at("value")); if(ok) request_refresh(); }
         else if (name == "cheat.enabled") { const auto& g=game(args); ok=services.set_cheat_enabled(g.title_id,args.at("mod"),args.at("name"),args.at("value")); }
         else if (name == "cheats.enabled") { const auto& g=game(args); ok=services.set_cheats_enabled(g.title_id,args.at("value")); }
         else if (name == "mods.folder") { const auto& g=game(args); ok=services.make_mods_folder(g.title_id); }

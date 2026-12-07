@@ -64,9 +64,15 @@ constexpr std::array<const char*, 18> language_names{
     "BrazilianPortuguese", "Polish", "Thai",
 };
 
-// The title names in the update file eden_scan_addons chose for a game, when it has one. The
-// update must be one the game's own file loads: the global updates folder, or the ROM's folder.
-std::vector<std::string> ScannedUpdateNames(uint64_t title_id, const char* rom_path);
+// What the selected external update contributes to a game's Control data. `selected` is true
+// whenever an enabled update is the one the game will load; `control` distinguishes a missing
+// Control NCA (Eden then keeps the base Control) from a Control whose NACP has no readable names.
+struct UpdateTitleSource {
+    bool selected = false;
+    bool control = false;
+    std::vector<std::string> names;
+};
+UpdateTitleSource ScannedUpdateTitleSource(uint64_t title_id, const char* rom_path);
 bool HasScannedUpdate(uint64_t title_id, const char* rom_path);
 bool UpdateDisabled(uint64_t title_id, uint32_t version);
 
@@ -613,10 +619,10 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
                          : chosen_language;
     if (used_language) *used_language = used;
 
-    const ScannedUpdate* selected_update = title_id ? FindScannedUpdate(title_id, rom_path) : nullptr;
+    const UpdateTitleSource update = title_id ? ScannedUpdateTitleSource(title_id, rom_path) : UpdateTitleSource{};
     int result = 0;
     const GameTitles titles =
-        ReadTitles(romfs, packed_update, selected_update ? &selected_update->names : nullptr,
+        ReadTitles(romfs, packed_update, update.control ? &update.names : nullptr,
                    name_language_tag ? name_language_tag : "", used);
     if (!titles.identity.empty()) {
         std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
@@ -682,9 +688,20 @@ uint64_t ProgramTitleID(uint64_t title_id) {
     return title_id & ~uint64_t{0x800};
 }
 
+// The scan thread's effective disabled-add-on lists. EdenServices fills this before a Library
+// scan; it is deliberately not Settings::values.disabled_addons, which the launch path owns.
+thread_local std::map<uint64_t, std::vector<std::string>> ScanDisabled;
+thread_local bool ScanDisabledActive = false;
+
 // The list Eden is actually given at launch: the saved mods_off list plus the mods that the
 // game's Mods switch disables (main.cpp fills that effective list for the title being started).
 std::vector<std::string> EffectiveDisabledMods(uint64_t title_id) {
+    if (ScanDisabledActive) {
+        if (const auto scan = ScanDisabled.find(title_id); scan != ScanDisabled.end()) return scan->second;
+        // The scan owns its effective table; do not fall back to a launch-time entry from another
+        // title while it runs.
+        return Eden::LoadDisabledMods(title_id);
+    }
     const auto found = Settings::values.disabled_addons.find(title_id);
     if (found != Settings::values.disabled_addons.end()) return found->second;
     return Eden::LoadDisabledMods(title_id);
@@ -797,9 +814,14 @@ bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
     return false;
 }
 
-std::vector<std::string> ScannedUpdateNames(uint64_t title_id, const char* rom_path) {
-    const ScannedUpdate* update = FindScannedUpdate(title_id, rom_path);
-    return update ? update->names : std::vector<std::string>{};
+UpdateTitleSource ScannedUpdateTitleSource(uint64_t title_id, const char* rom_path) {
+    UpdateTitleSource source;
+    if (const ScannedUpdate* update = FindScannedUpdate(title_id, rom_path)) {
+        source.selected = true;
+        source.control = update->control;
+        source.names = update->names;
+    }
+    return source;
 }
 }
 
@@ -955,6 +977,21 @@ void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
         scanned.clear();
     }
+}
+
+void eden_scan_addons_set_disabled(uint64_t title_id, const char* const* names, size_t count) {
+    if (!title_id) return;
+    std::vector<std::string> list;
+    if (names)
+        for (size_t i = 0; i < count; ++i)
+            if (names[i]) list.emplace_back(names[i]);
+    ScanDisabledActive = true;
+    ScanDisabled[title_id] = std::move(list);
+}
+
+void eden_scan_addons_clear_disabled() {
+    ScanDisabled.clear();
+    ScanDisabledActive = false;
 }
 
 void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir) {

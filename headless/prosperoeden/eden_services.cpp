@@ -23,7 +23,6 @@
 #include "version.h"
 #include "video_core/post_processing/fx_preset.h"
 #include "../system_keyboard.h"
-#include "common/settings.h"
 #include "common/string_util.h"
 
 #include <algorithm>
@@ -759,15 +758,17 @@ pe::ui::Home EdenServices::home() {
             }
         } else {
             const uint64_t title_id = eden_game_title_id(last_path.c_str());
+            eden_scan_addons_clear_disabled();
             if (title_id) {
                 if (const std::string folder = GameFolderOf(home.last_file); !folder.empty()) {
                     const std::lock_guard folders(game_folders_lock_);
                     game_folders_[title_id] = folder;
                 }
-                RefreshDisabledAddons(title_id);
+                SetScanDisabledAddons(title_id);
             }
             eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                              Eden::AssetsPath("keys").c_str());
+            eden_scan_addons_clear_disabled();
             const GameLanguage language = LanguageFor(last_path, title_id, Eden::PreferencesFor(title_id).language);
             home.last_title_id = title_id;
             home.last_addons = AddOnSummary(ReadAddOns(title_id, last_path));
@@ -865,6 +866,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
     const std::vector<std::string> files = GameFiles();
     // The update scan below must see the same disabled list Eden gets at launch, including the
     // game's Mods switch. Find each title and its folder first, then fill that effective list.
+    eden_scan_addons_clear_disabled();
     std::map<std::string, std::uint64_t> title_ids;
     for (const std::string& file : files) {
         const std::string path = Eden::AssetsPath("roms/" + file);
@@ -875,7 +877,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
             const std::lock_guard lock(game_folders_lock_);
             game_folders_[title_id] = folder;
         }
-        RefreshDisabledAddons(title_id);
+        SetScanDisabledAddons(title_id);
     }
     eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                      Eden::AssetsPath("keys").c_str());
@@ -1016,6 +1018,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
             shown_names[game.file] = game.name;
         }
     }
+    eden_scan_addons_clear_disabled();
     {
         const std::lock_guard lock(shown_names_lock_);
         shown_names_ = std::move(shown_names);
@@ -1578,11 +1581,8 @@ Eden::Mods::Places EdenServices::ModPlaces(std::uint64_t title_id) {
     return places;
 }
 
-void EdenServices::RefreshDisabledAddons(std::uint64_t title_id) {
-    if (!title_id || Eden::LoadModsEnabled(title_id)) {
-        Settings::values.disabled_addons.erase(title_id);
-        return;
-    }
+std::vector<std::string> EdenServices::EffectiveDisabledAddons(std::uint64_t title_id) {
+    if (!title_id || Eden::LoadModsEnabled(title_id)) return Eden::LoadDisabledMods(title_id);
     // The same list main.cpp hands to Eden at launch: a mod named Update is skipped, and with
     // it Eden's update, when the game's Mods switch is off.
     const bool cheats_enabled = Eden::LoadCheatsEnabled(title_id);
@@ -1590,7 +1590,15 @@ void EdenServices::RefreshDisabledAddons(std::uint64_t title_id) {
     auto switched = Eden::Mods::Switches(Eden::Mods::List(ModPlaces(title_id), title_id),
                                          Eden::LoadDisabledMods(title_id), chosen,
                                          Eden::LoadCheatsOff(title_id), false, cheats_enabled);
-    Settings::values.disabled_addons[title_id] = std::move(switched.mods_off);
+    return std::move(switched.mods_off);
+}
+
+void EdenServices::SetScanDisabledAddons(std::uint64_t title_id) {
+    const std::vector<std::string> disabled = EffectiveDisabledAddons(title_id);
+    std::vector<const char*> names;
+    names.reserve(disabled.size());
+    for (const std::string& name : disabled) names.push_back(name.c_str());
+    eden_scan_addons_set_disabled(title_id, names.data(), names.size());
 }
 
 // Mods (headless/mods.h): what a game has, which of them are switched off and which cheats are
@@ -1657,7 +1665,6 @@ bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::LoadChe
 bool EdenServices::set_cheats_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveCheatsEnabled(title_id, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's cheats switch");
-    else RefreshDisabledAddons(title_id);
     return saved;
 }
 
@@ -1671,7 +1678,6 @@ std::string EdenServices::cheats_folder(std::uint64_t title_id) {
 bool EdenServices::set_mod_enabled(std::uint64_t title_id, const std::string& name, bool enabled) {
     const bool saved = Eden::SaveModEnabled(title_id, name, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's mods");
-    else RefreshDisabledAddons(title_id);
     return saved;
 }
 
@@ -1680,7 +1686,6 @@ bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::LoadModsE
 bool EdenServices::set_mods_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveModsEnabled(title_id, enabled);
     if (!saved) Eden::Report("settings", "Could not write the game's mods switch");
-    else RefreshDisabledAddons(title_id);
     return saved;
 }
 
