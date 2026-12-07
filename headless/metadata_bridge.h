@@ -4,17 +4,28 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Eden {
+struct GameMetadata {
+    uint64_t title_id = 0;
+    std::string identity_title; // The legacy title used for matching and save sync.
+    std::vector<std::string> localized_titles;
+    bool cover_written = false;
+    bool unsupported = false; // Solid-compressed NCZ.
+};
+
+GameMetadata ReadGameMetadata(const char* rom_path, const char* keys_dir, const char* cover_tga_path,
+                              bool read_localized_titles = false);
+// A view into an ordinary NACP's titles, empty when the caller should use its legacy fallback.
+std::string_view LocalizedGameTitle(const GameMetadata& metadata, std::string_view menu_language,
+                                   int game_language);
+} // namespace Eden
+
 extern "C" {
 #endif
-
-enum {
-    EDEN_METADATA_TITLE = 1,
-    EDEN_METADATA_COVER = 2,
-    // A container the emulator cannot open: a solid .nsz/.xcz (only block-compressed NCZ reads
-    // where it is asked for), the way Eden's own game list leaves it out. Returned on its own, not
-    // as a bit of a result.
-    EDEN_METADATA_UNSUPPORTED = -1,
-};
 
 // Cached for this process; restart after replacing setup files. Empty means ready.
 const char* eden_startup_error(void);
@@ -25,10 +36,6 @@ uint64_t eden_game_title_id(const char* rom_path);
 // An NSP or XCI is 1: it carries no NCZ to check. The Library scan and its installed count both
 // use this, so a file left out is counted nowhere.
 int eden_container_supported(const char* rom_path, const char* keys_dir);
-
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity);
 
 // A cover in a picture file's bytes (PNG or JPEG, as a download source sends it) as the TGA the
 // launcher draws, at most 512 pixels a side. Nonzero when it was written.

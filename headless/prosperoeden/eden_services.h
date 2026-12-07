@@ -163,6 +163,7 @@ private:
     std::string launch_error_;
     std::string setup_; // what is missing from keys and firmware; empty when ready
     std::mutex bridge_; // Eden's metadata reader keeps state between calls: one caller at a time
+    std::map<std::string, std::string> display_titles_; // Library titles for Home, guarded by bridge_.
     // Each game's own folder in roms/ by its title ID, as the Library last found it (issue 168).
     Eden::Mods::Places ModPlaces(std::uint64_t title_id);
     std::mutex game_folders_lock_;

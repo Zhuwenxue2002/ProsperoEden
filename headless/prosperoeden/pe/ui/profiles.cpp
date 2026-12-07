@@ -119,7 +119,10 @@ void Launcher::press_profiles(Key key)
         }
         read_profiles();
         // Its settings, its game on the home screen and its recently played games are its own.
+        const int previous_menu_language = prefs_.menu_language;
         prefs_ = services_.preferences();
+        if (prefs_.menu_language == previous_menu_language)
+            language_rescan_ = true;
         apply_look();
         read_home();
         say(fill(tr("Playing as {0}"), {playing_}));

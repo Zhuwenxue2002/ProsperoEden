@@ -37,7 +37,7 @@ bool quoted(std::string_view line, std::string *out)
 
 } // namespace
 
-std::size_t Catalog::load(std::string_view po)
+std::size_t Catalog::load(std::string_view po, std::string_view tag)
 {
     // Built on the side: the menu thread keeps reading the catalog in use until the new one is
     // whole, and a background scan keeps its own through its snapshot.
@@ -95,14 +95,16 @@ std::size_t Catalog::load(std::string_view po)
     const std::size_t count = parsed.size();
     const std::lock_guard lock(lock_);
     entries_ = std::make_shared<const Text>(std::move(parsed));
+    tag_ = count ? tag : std::string_view{};
     ++generation_;
     return count;
 }
 
-void Catalog::clear()
+void Catalog::clear(std::string_view tag)
 {
     const std::lock_guard lock(lock_);
     entries_ = std::make_shared<const Text>();
+    tag_ = tag;
     ++generation_;
 }
 
@@ -117,9 +119,10 @@ std::size_t Catalog::generation() const
     return generation_;
 }
 
-std::shared_ptr<const Catalog::Text> Catalog::snapshot() const
+std::shared_ptr<const Catalog::Text> Catalog::snapshot(std::string* tag) const
 {
     const std::lock_guard lock(lock_);
+    if (tag) *tag = tag_;
     return entries_;
 }
 
@@ -133,7 +136,7 @@ std::string_view Catalog::find(std::string_view english) const
     return found != entries.end() ? std::string_view{found->second} : english;
 }
 
-CatalogSnapshot::CatalogSnapshot() : held_(catalog().snapshot()), outer_(scoped_text)
+CatalogSnapshot::CatalogSnapshot() : held_(catalog().snapshot(&tag_)), outer_(scoped_text)
 {
     scoped_text = held_.get();
 }

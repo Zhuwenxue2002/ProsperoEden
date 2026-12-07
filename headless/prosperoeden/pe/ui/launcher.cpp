@@ -345,6 +345,13 @@ void Launcher::update(float dt)
     }
     textures_.pump(dt);
     finish_scan(false);
+    // The game settings dialog keeps the current selection until it closes.
+    if (language_rescan_ && !scan_.valid() && modal_ == Modal::none)
+    {
+        language_rescan_ = false;
+        home_text_stale_ = true;
+        start_scan();
+    }
     if (!scan_.valid())
     {
         // A scan just read this game's metadata: home() says its language, update and DLC from
@@ -354,11 +361,6 @@ void Launcher::update(float dt)
             home_text_stale_ = false;
             read_home();
             name_home_games();
-        }
-        if (language_rescan_)
-        {
-            language_rescan_ = false;
-            start_scan();
         }
     }
     poll_sources(dt);

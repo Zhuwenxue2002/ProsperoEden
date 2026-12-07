@@ -167,6 +167,8 @@ void Launcher::name_home_games()
     // Games carry their own names; until one has been read the home screen names it by its file.
     for (const Game &game : games_)
     {
+        if (game.remote)
+            continue;
         if (game.file == home_.last_file)
             home_.last_title = game.name;
         for (Recent &recent : home_.recents)

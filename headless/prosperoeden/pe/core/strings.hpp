@@ -39,8 +39,8 @@ class Catalog
     using Text = std::unordered_map<std::string, std::string, Hash, std::equal_to<>>;
 
     // Replaces the entries with those of a .po file; returns how many it holds.
-    std::size_t load(std::string_view po);
-    void clear();
+    std::size_t load(std::string_view po, std::string_view tag = {});
+    void clear(std::string_view tag = {});
     // The translation, or the English text itself. A thread holding a CatalogSnapshot reads its
     // entries; the menu thread reads the one in use.
     std::string_view find(std::string_view english) const;
@@ -48,8 +48,8 @@ class Catalog
     // A number that changes whenever the catalog is loaded or cleared: what caches text built
     // from it (a list of labels, say) compare to know they are out of date.
     std::size_t generation() const;
-    // The entries in use now, kept alive by the caller while it reads them.
-    std::shared_ptr<const Text> snapshot() const;
+    // The entries in use now, with their language tag when requested.
+    std::shared_ptr<const Text> snapshot(std::string* tag = nullptr) const;
     // Whether check(translation) holds for every entry.
     template <typename Check> bool every(Check &&check) const
     {
@@ -63,6 +63,7 @@ class Catalog
   private:
     mutable std::mutex lock_;
     std::shared_ptr<const Text> entries_ = std::make_shared<const Text>();
+    std::string tag_;
     std::size_t generation_ = 0;
 };
 
@@ -76,8 +77,10 @@ class CatalogSnapshot
     ~CatalogSnapshot();
     CatalogSnapshot(const CatalogSnapshot &) = delete;
     CatalogSnapshot &operator=(const CatalogSnapshot &) = delete;
+    std::string_view language_tag() const { return tag_; }
 
   private:
+    std::string tag_;
     std::shared_ptr<const Catalog::Text> held_;
     const Catalog::Text *outer_ = nullptr;
 };

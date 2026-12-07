@@ -301,11 +301,7 @@ void Launcher::press_language(Key key)
     {
     case Key::circle:
         open(Screen::settings, false);
-        // The home screen names the language the last game will use, and so does the Library.
-        read_home();
-        name_home_games();
-        finish_scan(false);
-        start_scan();
+        language_rescan_ = true;
         return;
     case Key::up:
     case Key::down:

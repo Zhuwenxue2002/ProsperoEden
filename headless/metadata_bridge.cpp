@@ -18,8 +18,10 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
@@ -141,9 +143,13 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
                                                     FileSys::ContentRecordType::Control));
 }
 
-std::string ReadTitle(const FileSys::VirtualDir& romfs) {
+FileSys::VirtualFile ControlNacp(const FileSys::VirtualDir& romfs) {
     auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
+    return nacp ? nacp : romfs->GetFile("Control.nacp");
+}
+
+std::string ReadTitle(const FileSys::VirtualDir& romfs) {
+    const auto nacp = ControlNacp(romfs);
     if (!nacp || nacp->GetSize() < 0x3000) return {};
     // The first of the game's names (one per language, English first) that is text: a name can be
     // empty or hold something else (game_name.h), and the next language's is then the one to show.
@@ -161,20 +167,52 @@ std::string ReadTitle(const FileSys::VirtualDir& romfs) {
 
 // The supported-language flags of a control RomFS's NACP (bit n is NS ApplicationLanguage n); 0
 // when they cannot be read.
-uint32_t ReadLanguages(const FileSys::VirtualDir& romfs) {
-    auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
+uint32_t ReadLanguages(const FileSys::VirtualDir& romfs, std::vector<std::string>* titles = nullptr) {
+    const auto nacp = ControlNacp(romfs);
     FileSys::RawNACP raw{};
     if (!nacp || nacp->ReadObject(&raw) != sizeof(raw)) return 0;
+    // Both Chinese slots are present in the ordinary table. Compressed titles use the legacy
+    // fallback until the pinned Eden can read that format safely.
+    if (titles && raw.titles_data_format == FileSys::TitleDataFormat::Uncompressed) {
+        const auto& entries = raw.language_entries.language_entries;
+        titles->reserve(entries.size());
+        for (const auto& entry : entries) {
+            auto title = Eden::PlainName(entry.GetApplicationName());
+            if (!Eden::UsableName(title)) title.clear();
+            titles->push_back(std::move(title));
+        }
+    }
     return static_cast<uint32_t>(raw.supported_languages);
 }
 
 // The game's language flags: a packed update's when it has them (a game can gain languages in an
-// update), else the game's own.
-uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update) {
-    if (packed_update)
-        if (const uint32_t languages = ReadLanguages(packed_update)) return languages;
-    return game ? ReadLanguages(game) : 0;
+// update), else the game's own. Display titles are collected from the base Control.
+uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
+                       std::vector<std::string>* titles = nullptr) {
+    const uint32_t updated = packed_update ? ReadLanguages(packed_update) : 0;
+    if (updated && !titles) return updated;
+    const uint32_t base = game ? ReadLanguages(game, titles) : 0;
+    return updated ? updated : base;
+}
+
+std::string_view LanguageTag(const Service::Set::LanguageCode& code) {
+    // Eden stores these NUL-terminated tags in a u64 on the PS5 and host.
+    const std::string_view bytes(reinterpret_cast<const char*>(&code), sizeof(code));
+    return bytes.substr(0, bytes.find('\0'));
+}
+
+std::optional<Service::NS::ApplicationLanguage> MenuApplicationLanguage(std::string_view tag) {
+    const auto& codes = Service::Set::available_language_codes;
+    const auto language = tag.substr(0, tag.find('-'));
+    // The launcher uses tags such as ja-JP and fr-FR, which Eden calls ja and fr.
+    const auto default_tag = language == "en" ? std::string_view{"en-US"} : language;
+    for (const auto candidate : {tag, default_tag}) {
+        const auto found = std::find_if(codes.begin(), codes.end(), [&](const auto& code) {
+            return LanguageTag(code) == candidate;
+        });
+        if (found != codes.end()) return Service::NS::ConvertToApplicationLanguage(*found);
+    }
+    return std::nullopt;
 }
 
 // Game file -> its language flags, kept from the Library's metadata pass over the same data.
@@ -339,35 +377,65 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
     return supported ? 1 : 0;
 }
 
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity) {
-    if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
-    title[0] = '\0';
+Eden::GameMetadata Eden::ReadGameMetadata(const char* rom_path, const char* keys_dir,
+                                          const char* cover_tga_path, bool read_localized_titles) {
+    GameMetadata result;
+    if (!rom_path || !keys_dir || !cover_tga_path) return result;
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
-    if (!file) return 0;
+    if (!file) return result;
     const auto container = OpenContainer(file);
-    if (!container) return 0;
+    if (!container) return result;
     // Every .ncz the container holds must be block-compressed before the Library takes the game:
     // a solid one cannot be read where a game asks for it, and the file would be listed only to
     // fail to start (Eden's own game list leaves such a container out).
-    if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
+    result.unsupported = !FullyBlockCompressed(container);
+    if (result.unsupported) return result;
+    result.title_id = container.package->GetProgramTitleID();
     FileSys::VirtualDir packed_update;
     const auto romfs = OpenControlRomFs(container, &packed_update);
-    if (!romfs) return 0;
-    GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
+    if (!romfs) return result;
+    GameLanguages()[rom_path] =
+        ReadLanguages(romfs, packed_update, read_localized_titles ? &result.localized_titles : nullptr);
 
-    int result = 0;
-    const auto extracted_title = ReadTitle(romfs);
-    if (!extracted_title.empty()) {
-        std::snprintf(title, title_capacity, "%s", extracted_title.c_str());
-        result |= EDEN_METADATA_TITLE;
-    }
-    if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
-        result |= EDEN_METADATA_COVER;
+    result.identity_title = ReadTitle(romfs).substr(0, 0x200); // Size kept by the legacy .name cache.
+    if (const auto icon = FindIcon(romfs)) result.cover_written = WriteTga(icon, cover_tga_path);
     return result;
+}
+
+std::string_view Eden::LocalizedGameTitle(const GameMetadata& metadata, std::string_view menu_language,
+                                          int game_language) {
+    namespace NS = Service::NS;
+    const auto& titles = metadata.localized_titles;
+    if (titles.empty()) return {};
+    const auto title_for = [&](NS::ApplicationLanguage language) -> std::string_view {
+        const auto index = static_cast<std::size_t>(language);
+        return index < titles.size() ? std::string_view{titles[index]} : std::string_view{};
+    };
+
+    if (menu_language.empty()) menu_language = "en-US";
+    const auto& codes = Service::Set::available_language_codes;
+    if (const auto menu = MenuApplicationLanguage(menu_language)) {
+        if (const auto name = title_for(*menu); !name.empty()) return name;
+
+        // A menu language variant can be absent from Eden's game-language priorities (pt-BR
+        // for pt-PT). All same-language variants are eligible for display.
+        const auto family = menu_language.substr(0, 2);
+        for (const auto& code : codes) {
+            if (LanguageTag(code).substr(0, 2) != family) continue;
+            if (const auto variant = NS::ConvertToApplicationLanguage(code); variant && *variant != *menu)
+                if (const auto name = title_for(*variant); !name.empty()) return name;
+        }
+    }
+    if (game_language >= 0 && static_cast<std::size_t>(game_language) < codes.size())
+        if (const auto game = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(game_language)]))
+            if (const auto name = title_for(*game); !name.empty()) return name;
+
+    // US and UK English are the first two slots in the ordinary NACP table.
+    for (const auto& title : titles)
+        if (!title.empty()) return title;
+    return {};
 }
 
 uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {

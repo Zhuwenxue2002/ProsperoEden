@@ -9,6 +9,7 @@
 #include "pe/audio/wav.hpp"
 #include "pe/core/file.hpp"
 #include "pe/core/log.hpp"
+#include "pe/core/strings.hpp"
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
@@ -151,6 +152,8 @@ struct RuntimeLauncher::Impl {
     // Mixer clip references remain valid until the frontend has stopped its audio thread.
     std::vector<std::unique_ptr<Pack>> retired;
     std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
+    std::size_t menu_language_generation = pe::catalog().generation();
+    bool language_rescan = false;
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
@@ -172,7 +175,11 @@ struct RuntimeLauncher::Impl {
         if (auto* found = catalog.find(file)) return *found;
         throw std::runtime_error("Game is no longer in the library");
     }
-    void refresh() { if (!scan.valid()) scan = std::async(std::launch::async, [&] { return services.games(); }); }
+    void refresh() {
+        if (scan.valid()) return;
+        language_rescan = false;
+        scan = std::async(std::launch::async, [&] { return services.games(); });
+    }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
         std::string details;
@@ -325,8 +332,12 @@ struct RuntimeLauncher::Impl {
             }
             if (save && !write_json(data_root + "/config/launcher.json",{{"schema",1},{"selected",id}})) throw std::runtime_error("Could not save launcher selection");
             if (pack) { call(*pack,"shutdown"); write_json(data_root+"/config/launcher-state/"+pack->id+".json",pack->state); release_textures(); pack->audio_fence=mixer?mixer->stop_all_fenced():0; retired.push_back(std::move(pack)); }
+            const bool from_builtin = builtin != nullptr;
             builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
-            if (pack) { pack->live = true; if(catalog.empty()) refresh(); } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
+            if (pack) {
+                pack->live = true;
+                if (from_builtin || catalog.empty()) language_rescan = true;
+            } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
             if(save) { last_error.clear(); auto_checked=false; }
             std::fprintf(stderr,"PE_LAUNCHER_SELECTED id=%s\n",id.c_str()); return true;
         } catch (const std::exception& error) { last_error = error.what(); std::fprintf(stderr,"PE_LAUNCHER_REJECTED id=%s reason=%s\n",id.c_str(),last_error.c_str()); return false; }
@@ -392,7 +403,12 @@ struct RuntimeLauncher::Impl {
             if (launch.value("stage","idle")!="idle") throw std::runtime_error("A game launch is pending");
             int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
             if (services.room_status().phase!=Eden::Multiplayer::Phase::Idle) { services.leave_room(); throw std::runtime_error("Leaving the room. Select the profile again when disconnected."); }
-            ok=services.choose_profile(index); if(ok) cached_preferences=services.preferences();
+            ok=services.choose_profile(index);
+            if (ok) {
+                const int previous_menu_language = cached_preferences.menu_language;
+                cached_preferences = services.preferences();
+                if (cached_preferences.menu_language == previous_menu_language) language_rescan = true;
+            }
         }
         else if (name == "profile.add") return {{"ok",true},{"index",services.add_profile()}};
         else if (name == "profile.rename" || name == "profile.remove") {
@@ -423,8 +439,21 @@ struct RuntimeLauncher::Impl {
             std::set<int> mapped; for(int button:v.mapping) if(button<0 || button>=kPadButtons || !mapped.insert(button).second) throw std::runtime_error("Invalid controller mapping");
             std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
             ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
+            if (ok && v.language != before.language) language_rescan = true;
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); }
+        else if (name == "game_settings.set") {
+            const auto& g = game(args);
+            auto settings = services.game_settings(g.title_id);
+            const int previous_language = settings.language;
+            Json values = settings;
+            for (auto it = args.at("patch").begin(); it != args.at("patch").end(); ++it) {
+                if (!values.contains(it.key())) throw std::runtime_error("Unknown game setting");
+                values[it.key()] = it.value();
+            }
+            from_json(values, settings);
+            ok = services.set_game_settings(g.title_id, settings);
+            if (ok && settings.language != previous_language) language_rescan = true;
+        }
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
@@ -651,8 +680,21 @@ struct RuntimeLauncher::Impl {
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
+        if (const auto generation = pe::catalog().generation(); pack && generation != menu_language_generation) {
+            menu_language_generation = generation;
+            language_rescan = true;
+        }
         if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} }
+        if (scan.valid() && scan.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                catalog.replace(scan.get());
+                // The next Home query must see the same scan as the new library.
+                query_cache.clear();
+            } catch (const std::exception& e) {
+                last_error = e.what();
+            }
+        }
+        if (pack && language_rescan) refresh();
         if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
         if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
         const bool poll_services=poll>=0.25f;

@@ -481,7 +481,11 @@ void Launcher::press_game_options(Key key)
     const GameSettings next = with_option(game_settings_, game_options_, row, value, prefs_);
     const bool saved = services_.set_game_settings(game.title_id, next);
     if (saved)
+    {
+        if (next.language != game_settings_.language)
+            language_rescan_ = true;
         game_settings_ = next;
+    }
     // 120 Hz is a request: the display has the last word.
     const bool fast = saved && game_options_ == category_video && row == kRefreshRow &&
                       (game_settings_.refresh >= 0 ? game_settings_.refresh : prefs_.refresh) == 1;

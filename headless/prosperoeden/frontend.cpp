@@ -169,11 +169,12 @@ ConsoleFonts ApplyConsoleFonts(pe::gfx::Font& font, std::string_view tag) {
 bool LoadCatalog(pe::gfx::Font& font, std::string_view tag, std::string* catalog, std::size_t* texts) {
     *catalog = "none";
     *texts = 0;
-    pe::catalog().clear();
+    const bool english = tag == "en" || tag.starts_with("en-");
+    pe::catalog().clear(english ? tag : std::string_view{});
     for (const std::string& candidate : pe::catalog_candidates(tag)) {
         std::string po;
         if (!pe::read_file(Eden::AppFile("ui/lang/" + candidate + ".po"), &po, 1u << 20)) continue;
-        *texts = pe::catalog().load(po);
+        *texts = pe::catalog().load(po, candidate);
         *catalog = candidate;
         break;
     }
