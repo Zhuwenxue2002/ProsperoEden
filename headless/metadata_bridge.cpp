@@ -575,14 +575,25 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             auto& addons = scanned[FileSys::GetBaseTitleID(entry.title_id)];
             if (!addons.update.empty()) continue;
             // Newest first; the display version comes from the update's own control data.
+            std::optional<uint32_t> selected_version;
             if (const auto versions = provider.ListUpdateVersions(entry.title_id); !versions.empty()) {
+                selected_version = versions.front().version;
                 addons.update = versions.front().version_string.empty()
                     ? "v" + std::to_string(versions.front().version) : versions.front().version_string;
             } else if (const auto version = provider.GetEntryVersion(entry.title_id)) {
+                selected_version = *version;
                 addons.update = "v" + std::to_string(*version);
             }
-            if (const auto control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
-                control && control->GetStatus() == Loader::ResultStatus::Success)
+            // The unversioned index holds whichever update file was scanned last; read the Control
+            // of the version the game will load (the newest, as Eden's PatchManager picks it).
+            std::unique_ptr<FileSys::NCA> control;
+            if (selected_version)
+                if (auto file = provider.GetEntryForVersion(entry.title_id,
+                                                           FileSys::ContentRecordType::Control,
+                                                           *selected_version))
+                    control = std::make_unique<FileSys::NCA>(std::move(file));
+            if (!control) control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
+            if (control && control->GetStatus() == Loader::ResultStatus::Success)
                 if (const auto romfs = control->GetRomFS())
                     if (const auto files = FileSys::ExtractRomFS(romfs)) {
                         addons.languages = ReadLanguages(files, &addons.titles);
