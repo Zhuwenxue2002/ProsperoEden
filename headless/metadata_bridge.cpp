@@ -229,16 +229,14 @@ uint32_t ReadLanguages(const FileSys::VirtualDir& romfs, std::vector<std::string
 }
 
 // The game's language flags: a packed update's when it has them (a game can gain languages in an
-// update), else the game's own. An update's Control replaces the game's, so its titles are the
-// ones to show when the file holds one.
+// update), else the game's own. Display titles are collected from the base Control; an external
+// update's titles are read by eden_scan_addons and offered separately.
 uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
                        std::vector<std::string>* titles = nullptr) {
-    if (!packed_update) return game ? ReadLanguages(game, titles) : 0;
-    const uint32_t updated = ReadLanguages(packed_update, titles);
-    if (updated) return updated;
-    // An update's Control replaces the game's titles even when its flags are missing; the game's
-    // flags are then still the fallback for choosing the language. Read them without titles.
-    return game ? ReadLanguages(game) : 0;
+    const uint32_t updated = packed_update ? ReadLanguages(packed_update) : 0;
+    if (updated && !titles) return updated;
+    const uint32_t base = game ? ReadLanguages(game, titles) : 0;
+    return updated ? updated : base;
 }
 
 std::string_view LanguageTag(const Service::Set::LanguageCode& code) {
