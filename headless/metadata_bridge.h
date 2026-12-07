@@ -74,6 +74,10 @@ int eden_rom_content(const char* rom_path, const char* keys_dir);
 // (its folders, one per game; roms_dir may be null), read with the provider that also applies them
 // to a running game. Replaces the previous scan; eden_game_addons queries it.
 void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir);
+// The same scan for one file's update only, for a launch that did not run the Library scan (--rom).
+// `game_dir` is the file's folder in roms/ (null for a file directly in roms/).
+void eden_scan_update_for_game(const char* rom_path, const char* updates_dir, const char* game_dir,
+                               const char* keys_dir);
 // The update and DLC files of a game in updates_dir and in game_dir, the game's own folder in
 // roms/ (null for a game directly in roms/), NSP, XCI, NSZ or XCZ at any depth, by the title IDs they hold:
 // each one's full path is handed to found. Returns how many there were.

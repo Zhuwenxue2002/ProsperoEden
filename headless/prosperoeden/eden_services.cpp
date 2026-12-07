@@ -983,6 +983,13 @@ std::vector<pe::ui::Game> EdenServices::games() {
         if (game.remote) continue;
         const auto shown = shown_names.find(game.file);
         if (shown != shown_names.end() && !shown->second.empty()) game.name = shown->second;
+        else {
+            // The control data had no usable display title (for example an update whose NACP
+            // title slots are all empty). The identity name remains in game.name for matching
+            // and save sync above; show the file name instead of the base package's old title.
+            game.name = CleanTitle(game.file);
+            shown_names[game.file] = game.name;
+        }
     }
     {
         const std::lock_guard lock(shown_names_lock_);

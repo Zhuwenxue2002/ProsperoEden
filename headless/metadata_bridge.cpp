@@ -368,7 +368,9 @@ GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir
             if (const std::string* name = shown(static_cast<int>(index)))
                 titles.display = Eden::PlainName(*name);
     }
-    if (titles.display.empty()) titles.display = titles.identity;
+    // The identity name belongs to source matching and save sync, not to the display fallback:
+    // an update whose NACP has no usable title leaves display empty, so the caller can use the
+    // file name instead of the base package's old name.
     // A font that cannot draw the chosen title may draw another candidate. Keep every candidate
     // in the original priority order so the UI can try complete names before a partial one.
     const auto add_fallback = [&](int index) {
@@ -614,10 +616,8 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
         std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
         result |= EDEN_METADATA_TITLE;
     }
-    if (display_title && display_capacity) {
-        const std::string& shown = titles.display.empty() ? titles.identity : titles.display;
-        if (!shown.empty()) std::snprintf(display_title, display_capacity, "%s", shown.c_str());
-    }
+    if (display_title && display_capacity && !titles.display.empty())
+        std::snprintf(display_title, display_capacity, "%s", titles.display.c_str());
     if (fallback_title && fallback_capacity && !titles.fallback.empty())
         std::snprintf(fallback_title, fallback_capacity, "%s", titles.fallback.c_str());
     if (fallback_titles && fallback_titles_capacity) {
@@ -836,23 +836,12 @@ std::vector<GameFolder> GameFolders(FileSys::RealVfsFilesystem& vfs, const char*
 }
 } // namespace
 
-void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir) {
+void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir, uint64_t only_update_title) {
     auto& scanned = ScannedAddOns();
     scanned.clear();
-    if (!updates_dir || !keys_dir) return;
+    if (directories.empty() || !keys_dir) return;
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
-        FileSys::RealVfsFilesystem vfs;
-        // Each directory is read on its own: an update names a game only when it is in the global
-        // updates folder or in the game's own folder, as the launch's external content dirs are.
-        std::vector<GameFolder> directories;
-        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read)) {
-            const std::string path = std::filesystem::path{updates_dir}.lexically_normal().string();
-            directories.push_back({path, true, std::move(updates)});
-        }
-        for (GameFolder& folder : GameFolders(vfs, roms_dir))
-            directories.push_back(std::move(folder));
-        if (directories.empty()) return;
         std::set<uint64_t> dlc;
         // Parse each game's disabled add-on list once for this scan, not once per update version.
         std::map<uint64_t, std::vector<std::string>> disabled_by_title;
@@ -896,6 +885,7 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             std::set<uint64_t> update_titles;
             for (const auto& listed : provider.ListEntriesFilter(FileSys::TitleType::Update, std::nullopt,
                                                                   std::nullopt)) {
+                if (only_update_title && listed.title_id != only_update_title) continue;
                 if (!update_titles.insert(listed.title_id).second) continue;
                 const auto versions = provider.ListUpdateVersions(listed.title_id);
                 if (!versions.empty()) {
@@ -930,13 +920,62 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
                     add_update(listed.title_id, std::move(update));
                 }
             }
-            for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt,
-                                                                 std::nullopt))
-                if (dlc.insert(entry.title_id).second) ++scanned[FileSys::GetBaseTitleID(entry.title_id)].dlc;
+            if (!only_update_title)
+                for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt,
+                                                                     std::nullopt))
+                    if (dlc.insert(entry.title_id).second) ++scanned[FileSys::GetBaseTitleID(entry.title_id)].dlc;
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
         scanned.clear();
+    }
+}
+
+void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir) {
+    if (!updates_dir || !keys_dir) {
+        ScannedAddOns().clear();
+        return;
+    }
+    try {
+        FileSys::RealVfsFilesystem vfs;
+        // Each directory is read on its own: an update names a game only when it is in the global
+        // updates folder or in the game's own folder, as the launch's external content dirs are.
+        std::vector<GameFolder> directories;
+        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
+            directories.push_back({std::filesystem::path{updates_dir}.lexically_normal().string(), true,
+                                   std::move(updates)});
+        for (GameFolder& folder : GameFolders(vfs, roms_dir))
+            directories.push_back(std::move(folder));
+        ScanAddons(directories, keys_dir, 0);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
+        ScannedAddOns().clear();
+    }
+}
+
+void eden_scan_update_for_game(const char* rom_path, const char* updates_dir, const char* game_dir,
+                               const char* keys_dir) {
+    if (!rom_path || !keys_dir) return;
+    try {
+        const uint64_t program = eden_game_title_id(rom_path);
+        if (!program) {
+            ScannedAddOns().clear();
+            return;
+        }
+        FileSys::RealVfsFilesystem vfs;
+        std::vector<GameFolder> directories;
+        if (updates_dir)
+            if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
+                directories.push_back({std::filesystem::path{updates_dir}.lexically_normal().string(), true,
+                                       std::move(updates)});
+        if (game_dir)
+            if (auto game = vfs.OpenDirectory(game_dir, FileSys::OpenMode::Read))
+                directories.push_back({std::filesystem::path{game_dir}.lexically_normal().string(), false,
+                                       std::move(game)});
+        ScanAddons(directories, keys_dir, FileSys::GetUpdateTitleID(program));
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[ProsperoEden] update scan: %s\n", error.what());
+        ScannedAddOns().clear();
     }
 }
 
