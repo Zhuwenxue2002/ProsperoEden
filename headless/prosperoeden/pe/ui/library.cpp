@@ -96,47 +96,21 @@ void Launcher::start_scan()
 // console's. One with nothing left that says anything (a name in a script no font here has, or
 // on a console whose fonts could not be read) is replaced by the name its file gives, rather than
 // drawn as question marks.
-std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file,
-                       const std::vector<std::string> &fallbacks)
+static std::string shown_name(const gfx::Font *font, const std::string &name, const std::string &file)
 {
-    if (font == nullptr)
+    if (font == nullptr || name.empty() || font->can_draw(name))
         return name;
-    const auto drawable = [font](const std::string &text, std::string *shown) {
-        if (text.empty())
-            return false;
-        if (font->can_draw(text))
-        {
-            *shown = text;
-            return true;
-        }
-        std::string kept;
-        for (const char c : font->drawable(text))
-            if (c != ' ' || (!kept.empty() && kept.back() != ' '))
-                kept += c;
-        while (!kept.empty() && kept.back() == ' ')
-            kept.pop_back();
-        const bool says = std::any_of(kept.begin(), kept.end(), [](char c)
-                                      { return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
-                                               static_cast<unsigned char>(c) >= 0x80; });
-        if (!says)
-            return false;
-        *shown = kept;
-        return true;
-    };
-    // A partial localization must not hide a complete fallback: a Japanese title on a console
-    // without Japanese glyphs can leave just "2". Try every complete candidate in priority order
-    // before accepting a partial title.
-    if (!name.empty() && font->can_draw(name))
-        return name;
-    for (const std::string &fallback : fallbacks)
-        if (!fallback.empty() && font->can_draw(fallback))
-            return fallback;
-    std::string shown;
-    if (drawable(name, &shown))
-        return shown;
-    for (const std::string &fallback : fallbacks)
-        if (drawable(fallback, &shown))
-            return shown;
+    std::string kept;
+    for (const char c : font->drawable(name))
+        if (c != ' ' || (!kept.empty() && kept.back() != ' '))
+            kept += c;
+    while (!kept.empty() && kept.back() == ' ')
+        kept.pop_back();
+    const bool says = std::any_of(kept.begin(), kept.end(), [](char c)
+                                  { return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+                                           static_cast<unsigned char>(c) >= 0x80; });
+    if (says)
+        return kept;
     const std::string stem = file.substr(0, file.find_last_of('.'));
     return stem.empty() ? name : stem;
 }
@@ -169,19 +143,8 @@ void Launcher::apply_games(std::vector<Game> games)
                                      games_[static_cast<std::size_t>(library_.selected)].file :
                                      std::string{};
     games_ = std::move(games);
-    // A scan can remove the game whose settings dialog is open. Close that dialog before the
-    // selection is repaired, rather than letting it write the old settings to the new game.
-    const bool game_dialog = modal_ == Modal::game || modal_ == Modal::game_options ||
-                             modal_ == Modal::mods || modal_ == Modal::cheats ||
-                             (modal_ == Modal::mapping && mapping_for_game_);
-    if (game_dialog && game_settings_game() == nullptr) {
-        close_modal();
-        game_from_home_ = false;
-        game_settings_file_.clear();
-        game_settings_title_id_ = 0;
-    }
     for (Game &game : games_)
-        game.name = shown_name(fonts_.font, game.name, game.file, game.fallback_names);
+        game.name = shown_name(fonts_.font, game.name, game.file);
     games_loaded_ = true;
     for (Game &game : games_)
         if (game.title_id != 0)
@@ -202,7 +165,6 @@ void Launcher::apply_games(std::vector<Game> games)
 void Launcher::name_home_games()
 {
     // Games carry their own names; until one has been read the home screen names it by its file.
-    // A remote entry can share an installed game's path; only the installed game names it.
     for (const Game &game : games_)
     {
         if (game.remote)
@@ -225,15 +187,9 @@ void Launcher::read_home()
         return;
     }
     home_ = services_.home();
-    const auto fallback = [this](const std::string &file) {
-        for (const Game &game : games_)
-            if (!game.remote && game.file == file)
-                return game.fallback_names;
-        return std::vector<std::string>{};
-    };
-    home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file, fallback(home_.last_file));
+    home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file);
     for (Recent &recent : home_.recents)
-        recent.title = shown_name(fonts_.font, recent.title, recent.file, fallback(recent.file));
+        recent.title = shown_name(fonts_.font, recent.title, recent.file);
     if (home_.last_title_id == 0)
         return;
     const std::vector<Mod> mods = game_mods(home_.last_title_id);
@@ -372,16 +328,6 @@ void Launcher::enter_library()
     mode_.snap(selected_docked_ ? 0.0f : 1.0f);
 }
 
-Game *Launcher::game_settings_game()
-{
-    if (game_settings_file_.empty())
-        return nullptr;
-    for (Game &game : games_)
-        if (!game.remote && game.file == game_settings_file_ && game.title_id == game_settings_title_id_)
-            return &game;
-    return nullptr;
-}
-
 void Launcher::refresh_selected_game()
 {
     const std::uint64_t id =
@@ -495,12 +441,8 @@ void Launcher::press_library(Key key)
         }
         Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
         const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
-        if (saved) {
+        if (saved)
             count_mods(chosen, game_mods(chosen.title_id));
-            // A mod named Update changes which update Eden loads; queue a re-read after any
-            // scan already running.
-            language_rescan_ = true;
-        }
         say(saved ? tr("Saved for this game. Applies on next launch.") :
                     tr("Could not save. Please try again."),
             !saved);
@@ -522,8 +464,6 @@ void Launcher::press_library(Key key)
             cue(Cue::error);
             return;
         }
-        game_settings_file_ = game->file;
-        game_settings_title_id_ = game->title_id;
         game_settings_ = services_.game_settings(game->title_id);
         game_docked_ = selected_docked_;
         game_from_home_ = false;
@@ -531,7 +471,7 @@ void Launcher::press_library(Key key)
                              services_.save_import_source(game->title_id) : SaveSource::none;
         import_armed_ = false;
         delete_armed_ = false;
-        read_mods(*game);
+        read_mods(games_[static_cast<std::size_t>(library_.selected)]);
         open_modal(Modal::game);
         pane_.snap(0.0f);
         game_rows_.visible = 11;
@@ -898,14 +838,7 @@ float Launcher::game_kind_pitch() const
 
 void Launcher::press_game(Key key)
 {
-    Game *found = game_settings_game();
-    if (found == nullptr)
-    {
-        close_modal();
-        game_from_home_ = false;
-        return;
-    }
-    Game &game = *found;
+    Game &game = games_[static_cast<std::size_t>(library_.selected)];
     const int kind = game_row(option_);
     switch (key)
     {
@@ -1068,10 +1001,9 @@ void Launcher::draw_game_page(Canvas &c, float open)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game *bound = game_settings_game();
-    if (bound == nullptr)
+    if (games_.empty())
         return;
-    const Game &game = *bound;
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     const float pane = tween::clamp01(pane_.value);
     list.push_opacity(open);
     // Its own ground over the Library: the artwork again, further back.
@@ -1297,10 +1229,7 @@ void Launcher::draw_mods_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game *bound = game_settings_game();
-    if (bound == nullptr)
-        return;
-    const Game &game = *bound;
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     if (mods_.empty())
     {
         text_block(c,
@@ -1358,10 +1287,7 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game *bound = game_settings_game();
-    if (bound == nullptr)
-        return;
-    const Game &game = *bound;
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     if (cheats_.empty())
     {
         text_block(c,
@@ -1426,10 +1352,7 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 void Launcher::draw_save_pane(Canvas &c, const Rect &pane, bool removing)
 {
     const Theme &t = th();
-    const Game *bound = game_settings_game();
-    if (bound == nullptr)
-        return;
-    const Game &game = *bound;
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     const Rect r{pane.x, pane.y, pane.w, 232.0f};
     plate_rest(c, tile_plate(), r);
     icon(c, removing ? Icon::downloads : Icon::sync, r.x + 72.0f, r.y + r.h * 0.5f, 72.0f,
@@ -1515,14 +1438,7 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
 
 void Launcher::press_mods(Key key)
 {
-    Game *found = game_settings_game();
-    if (found == nullptr)
-    {
-        close_modal();
-        game_from_home_ = false;
-        return;
-    }
-    Game &game = *found;
+    Game &game = games_[static_cast<std::size_t>(library_.selected)];
     switch (key)
     {
     case Key::circle:
@@ -1565,12 +1481,8 @@ void Launcher::press_mods(Key key)
         const bool enabled = revive || !mod.enabled;
         const bool saved = (!revive || services_.set_mods_enabled(game.title_id, true)) &&
                            services_.set_mod_enabled(game.title_id, mod.name, enabled);
-        if (saved) {
+        if (saved)
             mod.enabled = enabled;
-            // A mod named Update changes which update Eden loads; queue a re-read after any
-            // scan already running.
-            language_rescan_ = true;
-        }
         count_mods(game, mods_);
         say(saved ? tr("Saved for this game. Applies on next launch.") :
                     tr("Could not save. Please try again."),
@@ -1587,14 +1499,7 @@ void Launcher::press_mods(Key key)
 
 void Launcher::press_cheats(Key key)
 {
-    const Game *found = game_settings_game();
-    if (found == nullptr)
-    {
-        close_modal();
-        game_from_home_ = false;
-        return;
-    }
-    const Game &game = *found;
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     switch (key)
     {
     case Key::circle:

@@ -139,14 +139,12 @@ void Launcher::press_home(Key key)
         {
             if (count == 0)
                 return;
-            Game &game = games_[static_cast<std::size_t>(library_.selected)];
+            const Game &game = games_[static_cast<std::size_t>(library_.selected)];
             if (game.remote || game.title_id == 0)
             {
                 cue(Cue::error);
                 return;
             }
-            game_settings_file_ = game.file;
-            game_settings_title_id_ = game.title_id;
             game_settings_ = services_.game_settings(game.title_id);
             game_docked_ = selected_docked_;
             game_from_home_ = true;
@@ -154,7 +152,7 @@ void Launcher::press_home(Key key)
                                  services_.save_import_source(game.title_id) : SaveSource::none;
             import_armed_ = false;
             delete_armed_ = false;
-            read_mods(game);
+            read_mods(games_[static_cast<std::size_t>(library_.selected)]);
             open_modal(Modal::game);
             pane_.snap(0.0f);
             game_rows_.visible = 11;
@@ -179,12 +177,8 @@ void Launcher::press_home(Key key)
             }
             Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
             const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
-            if (saved) {
+            if (saved)
                 count_mods(chosen, game_mods(chosen.title_id));
-                // A mod named Update changes which update Eden loads; queue a re-read after
-                // any scan already running.
-                language_rescan_ = true;
-            }
             say(saved ? tr("Saved for this game. Applies on next launch.") :
                         tr("Could not save. Please try again."),
                 !saved);

@@ -2,7 +2,6 @@
 #pragma once
 
 #include "pe/ui/runtime_models.hpp"
-#include <cstddef>
 #include <cstdio>
 #include <unordered_map>
 #include <utility>
@@ -13,9 +12,8 @@ namespace pe::ui {
 // table on every query; the cached host snapshot cannot be modified by a pack.
 class RuntimeCatalog {
 public:
-    static constexpr std::size_t kMaxGames = 8192;
     void replace(std::vector<Game> games) {
-        if (games.size() > kMaxGames) games.resize(kMaxGames);
+        if (games.size() > 8192) games.resize(8192);
         games_ = std::move(games);
         ++generation_;
         release_cached_views();

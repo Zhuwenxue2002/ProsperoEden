@@ -1401,17 +1401,8 @@ int main(int argc, char** argv) {
             const int choice = Eden::PreferencesFor(game_title).language;
             int language = Eden::kLanguageSettings[choice];
 #ifdef PS5_NATIVE
-            if (game && guest) {
-                // Refresh this title's update from the same folders Eden uses. The Library scan
-                // can be older than the files on disk, and a --rom launch has no Library scan at
-                // all; both must resolve the language from the update the game will actually load.
-                const std::string& game_folder = Eden::Mods::SessionGameFolder();
-                eden_scan_update_for_game(guest, Eden::AssetsPath("updates").c_str(),
-                                          game_folder.empty() ? nullptr : game_folder.c_str(),
-                                          Eden::AssetsPath("keys").c_str());
-                language = eden_game_language_current(guest, Eden::AssetsPath("keys").c_str(),
-                                                      eden_game_title_id(guest), language);
-            }
+            if (game && guest)
+                language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), eden_game_title_id(guest), language);
 #endif
             Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
             Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));

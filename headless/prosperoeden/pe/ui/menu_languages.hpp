@@ -8,10 +8,7 @@
 
 #include <cstddef>
 #include <iterator>
-#include <mutex>
-#include <string>
 #include <string_view>
-#include <utility>
 
 namespace pe::ui
 {
@@ -93,35 +90,6 @@ inline const char *menu_language_name(int index)
 inline const char *menu_language_english(int index)
 {
     return index >= 0 && index < kMenuLanguageCount ? kMenuLanguages[index].english : kMenuLanguages[0].english;
-}
-
-// The language the launcher's own text is showing, as the frontend resolved it: the catalog in
-// use, or empty when the text in the code (English) is what shows. The frontend sets it whenever
-// it applies a language; game names are read in it when their control data has that language.
-struct ActiveLanguageTag
-{
-    std::mutex lock;
-    std::string tag;
-};
-
-inline ActiveLanguageTag &active_language_tag_state()
-{
-    static ActiveLanguageTag state;
-    return state;
-}
-
-inline std::string active_language_tag()
-{
-    ActiveLanguageTag &state = active_language_tag_state();
-    const std::lock_guard<std::mutex> guard(state.lock);
-    return state.tag;
-}
-
-inline void set_active_language_tag(std::string tag)
-{
-    ActiveLanguageTag &state = active_language_tag_state();
-    const std::lock_guard<std::mutex> guard(state.lock);
-    state.tag = std::move(tag);
 }
 
 } // namespace pe::ui

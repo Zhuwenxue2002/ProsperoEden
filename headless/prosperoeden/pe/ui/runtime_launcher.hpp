@@ -22,9 +22,6 @@ public:
     // Settings > Appearance > Menu language: an index into kMenuLanguages. The frontend loads
     // the catalog it names while the launcher runs.
     int menu_language() const;
-    // Called by the frontend after it has loaded the catalog for menu_language(); a queued
-    // language-dependent rescan starts now, with the language tag that is actually in use.
-    void language_applied();
     int output() const;
     bool done() const;
     const std::string& selected_game() const;

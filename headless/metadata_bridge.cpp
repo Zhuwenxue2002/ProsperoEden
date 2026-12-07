@@ -21,10 +21,8 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
-#include <zlib.h>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
 // from a download source (a RomM server's) is a PNG as often: this file has a reader of its own
@@ -40,7 +38,6 @@
 #pragma GCC diagnostic pop
 
 #include "common/fs/path_util.h"
-#include "common/settings.h"
 #include "common/hex_util.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
@@ -64,60 +61,24 @@ constexpr std::array<const char*, 18> language_names{
     "BrazilianPortuguese", "Polish", "Thai",
 };
 
-// What the selected external update contributes to a game's Control data. `selected` is true
-// whenever an enabled update is the one the game will load; `control` distinguishes a missing
-// Control NCA (Eden then keeps the base Control) from a Control whose NACP has no readable names.
-struct UpdateTitleSource {
-    bool selected = false;
-    bool control = false;
-    std::vector<std::string> names;
-};
-UpdateTitleSource ScannedUpdateTitleSource(uint64_t title_id, const char* rom_path);
-bool HasScannedUpdate(uint64_t title_id, const char* rom_path);
-bool UpdateDisabled(uint64_t title_id, uint32_t version);
-
 FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control) {
     if (!control || control->GetStatus() != Loader::ResultStatus::Success) return {};
     const auto romfs = control->GetRomFS();
     return romfs ? FileSys::ExtractRomFS(romfs) : FileSys::VirtualDir{};
 }
 
-// An update packed into the same NSP or XCI as the game (a dump holding the game together with
-// its update): its version, for the same Update/Update@<version> filter as external updates, and
-// the Control RomFS Eden reads from it (AppLoader_NSP/XCI::ReadUpdateRaw). Both come from one NCA
-// table scan.
-struct PackedUpdate {
-    std::optional<uint32_t> version;
-    FileSys::VirtualDir control;
-};
-
-PackedUpdate ReadPackedUpdate(const FileSys::NSP& package) {
-    PackedUpdate result;
-    const u64 update = FileSys::GetUpdateTitleID(package.GetProgramTitleID());
+// The control data of an update packed into the same NSP or XCI as the game (a dump holding the
+// game together with its update), or nothing. Eden runs such an update (AppLoader_NSP/XCI::
+// ReadUpdateRaw), and its control data replaces the game's.
+FileSys::VirtualDir PackedUpdateControl(const FileSys::NSP& package) {
+    const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
     const auto ncas = package.GetNCAs();
     const auto found = ncas.find(update);
-    if (found == ncas.end()) return result;
-    for (const auto& [key, nca] : found->second) {
-        if (key.second == FileSys::ContentRecordType::Control) {
-            if (result.control) continue;
-            result.control = ExtractControl(nca);
-            continue;
-        }
-        if (key.first != FileSys::TitleType::Update || key.second != FileSys::ContentRecordType::Meta ||
-            !nca || nca->GetStatus() != Loader::ResultStatus::Success)
-            continue;
-        if (result.version) continue;
-        const auto sections = nca->GetSubdirectories();
-        if (sections.empty()) continue;
-        for (const auto& file : sections.front()->GetFiles()) {
-            if (file->GetExtension() != "cnmt") continue;
-            FileSys::CNMT cnmt(file);
-            result.version = cnmt.GetTitleVersion();
-            break;
-        }
-        if (result.version && result.control) break;
-    }
-    return result;
+    if (found == ncas.end()) return {};
+    for (const auto& [key, nca] : found->second)
+        if (key.second == FileSys::ContentRecordType::Control)
+            if (auto romfs = ExtractControl(nca)) return romfs;
+    return {};
 }
 
 // A game file's container: an .nsp is a PFS0 package whose .ncz content Eden opens as it is read,
@@ -174,250 +135,84 @@ bool HasGameExtension(const std::string& name) {
 
 // The game's control RomFS; with `packed_update`, also that of an update packed in the same file.
 FileSys::VirtualDir OpenControlRomFs(const Container& container,
-                                     FileSys::VirtualDir* packed_update = nullptr,
-                                     bool allow_packed_update = true) {
+                                     FileSys::VirtualDir* packed_update = nullptr) {
     if (!container) return {};
-    if (packed_update) {
-        *packed_update = {};
-        if (allow_packed_update) {
-            const PackedUpdate update = ReadPackedUpdate(*container.package);
-            const uint64_t program = container.package->GetProgramTitleID();
-            // With no version we can still honor the generic "Update" disable; a versioned
-            // entry cannot be matched until the CNMT exists.
-            if (!UpdateDisabled(program, update.version.value_or(0)))
-                *packed_update = update.control;
-        }
-    }
+    if (packed_update) *packed_update = PackedUpdateControl(*container.package);
     if (container.image) return ExtractControl(container.image->GetNCAByType(FileSys::NCAContentType::Control));
     return ExtractControl(container.package->GetNCA(FileSys::GetBaseTitleID(container.package->GetProgramTitleID()),
                                                     FileSys::ContentRecordType::Control));
 }
 
-// The NACP name entry (FileSys::Language) a launcher menu language tag names, or -1 when the
-// menu language has no entry of its own (Finnish, Vietnamese and others). Empty is English.
-int NameLanguageForMenuTag(std::string_view tag) {
-    using Language = FileSys::Language;
-    if (tag.empty()) return static_cast<int>(Language::AmericanEnglish);
-    struct TaggedLanguage {
-        std::string_view tag;
-        Language language;
-    };
-    static constexpr TaggedLanguage kLanguages[] = {
-        {"en-US", Language::AmericanEnglish},       {"en-GB", Language::BritishEnglish},
-        {"ja-JP", Language::Japanese},               {"fr-FR", Language::French},
-        {"de-DE", Language::German},                 {"es-ES", Language::Spanish},
-        {"it-IT", Language::Italian},                {"nl-NL", Language::Dutch},
-        {"pt-PT", Language::Portuguese},             {"ru-RU", Language::Russian},
-        {"ko-KR", Language::Korean},                 {"zh-Hant", Language::TraditionalChinese},
-        {"zh-Hans", Language::SimplifiedChinese},    {"pl-PL", Language::Polish},
-        {"pt-BR", Language::BrazilianPortuguese},    {"es-419", Language::LatinAmericanSpanish},
-        {"fr-CA", Language::CanadianFrench},         {"th-TH", Language::Thai},
-    };
-    for (const TaggedLanguage& entry : kLanguages)
-        if (tag == entry.tag) return static_cast<int>(entry.language);
-    // A deployment's language.txt may name English without a region ("en", "en-CA", "en-AU"):
-    // the menu text is English there, so pick an English NACP entry rather than falling through to
-    // the game's own language.
-    if (tag == "en" || tag.rfind("en-", 0) == 0)
-        return static_cast<int>(Language::AmericanEnglish);
-    return -1;
-}
-
-// The other variant of a language the NACP keeps apart: English (US/GB), French (France/Canada),
-// Spanish (Spain/Latin America), Portuguese (Portugal/Brazil) and Chinese (Traditional/Simplified).
-int NameLanguageVariant(int language) {
-    constexpr std::pair<int, int> kVariants[] = {
-        {static_cast<int>(FileSys::Language::AmericanEnglish), static_cast<int>(FileSys::Language::BritishEnglish)},
-        {static_cast<int>(FileSys::Language::BritishEnglish), static_cast<int>(FileSys::Language::AmericanEnglish)},
-        {static_cast<int>(FileSys::Language::French), static_cast<int>(FileSys::Language::CanadianFrench)},
-        {static_cast<int>(FileSys::Language::CanadianFrench), static_cast<int>(FileSys::Language::French)},
-        {static_cast<int>(FileSys::Language::LatinAmericanSpanish), static_cast<int>(FileSys::Language::Spanish)},
-        {static_cast<int>(FileSys::Language::Spanish), static_cast<int>(FileSys::Language::LatinAmericanSpanish)},
-        {static_cast<int>(FileSys::Language::Portuguese), static_cast<int>(FileSys::Language::BrazilianPortuguese)},
-        {static_cast<int>(FileSys::Language::BrazilianPortuguese), static_cast<int>(FileSys::Language::Portuguese)},
-        {static_cast<int>(FileSys::Language::TraditionalChinese), static_cast<int>(FileSys::Language::SimplifiedChinese)},
-        {static_cast<int>(FileSys::Language::SimplifiedChinese), static_cast<int>(FileSys::Language::TraditionalChinese)},
-    };
-    for (const auto& [from, to] : kVariants)
-        if (from == language) return to;
-    return -1;
-}
-
-// The NACP name entry of Eden's Settings::Language value (the language a game will use), or -1
-// when it has none of its own.
-int NameLanguageForSettings(int language) {
-    const auto& codes = Service::Set::available_language_codes;
-    if (language < 0 || language >= static_cast<int>(codes.size())) return -1;
-    const auto application = Service::NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(language)]);
-    if (!application) return -1;
-    const int index = static_cast<int>(*application);
-    return index < static_cast<int>(FileSys::Language::Count) ? index : -1;
-}
-
-// The first usable name of the old fixed 16-entry NACP read. It stays the identity name (source
-// matching and save sync), so a compressed NACP that this read could not name keeps the file name
-// as its matching key, as it did before localized titles were read.
-std::string ReadLegacyTitle(const FileSys::VirtualDir& romfs) {
+FileSys::VirtualFile ControlNacp(const FileSys::VirtualDir& romfs) {
     auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
+    return nacp ? nacp : romfs->GetFile("Control.nacp");
+}
+
+std::string ReadTitle(const FileSys::VirtualDir& romfs) {
+    const auto nacp = ControlNacp(romfs);
     if (!nacp || nacp->GetSize() < 0x3000) return {};
+    // The first of the game's names (one per language, English first) that is text: a name can be
+    // empty or hold something else (game_name.h), and the next language's is then the one to show.
     std::array<char, 0x200> name{};
     for (std::size_t language = 0; language < 16; ++language) {
         if (nacp->Read(reinterpret_cast<unsigned char*>(name.data()), name.size(),
                        language * 0x300) != name.size()) return {};
         name.back() = '\0';
         if (!name.front()) continue;
-        const std::string plain = Eden::PlainName(name.data());
-        if (Eden::UsableName(plain)) return plain;
+        if (Eden::UsableName(name.data())) return Eden::PlainName(name.data());
         std::fprintf(stderr, "[ProsperoEden] library: name %zu of a game is not text; trying its next one\n", language);
     }
     return {};
 }
 
-// TEMPORARY PE ADAPTER WORKAROUND - not an Eden upstream fix.
-// The pinned FileSys::NACP parser trusts the compressed size and copies a decompressed size that
-// may not be a whole number of entries into a shorter vector. PE needs compressed-NACP names for
-// this feature, so this bounded reader stays local to the metadata bridge only. Remove it when the
-// pinned Eden has a safe NACP reader; the general defect belongs upstream. A broken NACP gives no
-// names (the game keeps its file name) rather than taking the launcher down.
-std::vector<std::string> ReadNacpNames(const FileSys::VirtualDir& romfs) {
-    auto nacp_file = romfs->GetFile("control.nacp");
-    if (!nacp_file) nacp_file = romfs->GetFile("Control.nacp");
-    if (!nacp_file) return {};
-    FileSys::RawNACP raw{};
-    if (nacp_file->ReadObject(&raw) != sizeof(raw)) return {};
-    std::vector<FileSys::LanguageEntry> entries;
-    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) {
-        constexpr std::size_t kMostEntries = 32;
-        const std::size_t compressed_size = raw.language_entries.compressed_data.buffer_size;
-        if (compressed_size == 0 || compressed_size > sizeof(raw.language_entries.compressed_data.buffer)) return {};
-        entries.resize(kMostEntries);
-        z_stream stream{};
-        stream.next_in = reinterpret_cast<Bytef*>(raw.language_entries.compressed_data.buffer);
-        stream.avail_in = static_cast<uInt>(compressed_size);
-        stream.next_out = reinterpret_cast<Bytef*>(entries.data());
-        stream.avail_out = static_cast<uInt>(entries.size() * sizeof(FileSys::LanguageEntry));
-        if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return {};
-        const int inflated = inflate(&stream, Z_FINISH);
-        const uLong produced = stream.total_out;
-        inflateEnd(&stream);
-        // A partial entry is a broken NACP: its names cannot be read safely.
-        if (inflated != Z_STREAM_END || produced == 0 || produced % sizeof(FileSys::LanguageEntry) != 0) return {};
-        entries.resize(static_cast<std::size_t>(produced) / sizeof(FileSys::LanguageEntry));
-    } else {
-        entries.assign(raw.language_entries.language_entries.begin(),
-                       raw.language_entries.language_entries.end());
-    }
-    std::vector<std::string> names;
-    names.reserve(entries.size());
-    for (const FileSys::LanguageEntry& entry : entries) names.push_back(entry.GetApplicationName());
-    return names;
-}
-
-// A game's names from its control data. `identity` is what source matching and save sync have
-// always used; `display` is the name the Library shows: the menu language's, then its variant,
-// then the game's own language, then English, then the first usable one. An update's control
-// data replaces the game's when it is read (a game can gain a language in an update), so the
-// update's name for a language comes first: the selected update file, then one packed into the
-// game file.
-struct GameTitles {
-    std::string identity;
-    std::string display;
-    std::string fallback; // first fallback, kept for the existing C API
-    std::vector<std::string> fallbacks; // in the same priority order
-};
-
-GameTitles ReadTitles(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
-                      const std::vector<std::string>* scanned_update_names, std::string_view menu_language,
-                      int game_language) {
-    GameTitles titles;
-    titles.identity = ReadLegacyTitle(game);
-    const std::vector<std::string> base_names = ReadNacpNames(game);
-    const std::vector<std::string> packed_names = packed_update ? ReadNacpNames(packed_update) : std::vector<std::string>{};
-    const auto usable = [](const std::vector<std::string>& names, int index) -> const std::string* {
-        if (index < 0 || index >= static_cast<int>(names.size())) return nullptr;
-        const std::string& name = names[static_cast<std::size_t>(index)];
-        if (name.empty() || !Eden::UsableName(Eden::PlainName(name))) return nullptr;
-        return &name;
-    };
-    // An update replaces the whole Control RomFS: once one is selected, every language comes
-    // from that update, even when the base file has a name in the menu's language. Do not fill
-    // missing language slots from the base file.
-    // A selected update's Control replaces the base Control even when its NACP has no readable
-    // titles; the same is true of a packed update. Source presence, not a non-empty name list,
-    // decides which Control supplies (or fails to supply) the display names.
-    const std::vector<std::string>* source = &base_names;
-    if (scanned_update_names)
-        source = scanned_update_names;
-    else if (packed_update)
-        source = &packed_names;
-    const auto shown = [&](int index) -> const std::string* { return usable(*source, index); };
-    std::array<int, 7> preferred{};
-    int preferred_count = 0;
-    const auto prefer = [&](int language) {
-        if (language < 0) return;
-        for (int i = 0; i < preferred_count; ++i)
-            if (preferred[static_cast<std::size_t>(i)] == language) return;
-        if (preferred_count < static_cast<int>(preferred.size()))
-            preferred[static_cast<std::size_t>(preferred_count++)] = language;
-    };
-    if (const int menu = NameLanguageForMenuTag(menu_language); menu >= 0) {
-        prefer(menu);
-        prefer(NameLanguageVariant(menu));
-    }
-    prefer(NameLanguageForSettings(game_language));
-    prefer(static_cast<int>(FileSys::Language::AmericanEnglish));
-    prefer(static_cast<int>(FileSys::Language::BritishEnglish));
-    for (int i = 0; i < preferred_count; ++i)
-        if (const std::string* name = shown(preferred[static_cast<std::size_t>(i)])) {
-            titles.display = Eden::PlainName(*name);
-            break;
-        }
-    // Nothing in the preferred languages: the first usable name anywhere (an update's first).
-    if (titles.display.empty()) {
-        for (std::size_t index = 0; index < source->size() && titles.display.empty(); ++index)
-            if (const std::string* name = shown(static_cast<int>(index)))
-                titles.display = Eden::PlainName(*name);
-    }
-    // The identity name belongs to source matching and save sync, not to the display fallback:
-    // an update whose NACP has no usable title leaves display empty, so the caller can use the
-    // file name instead of the base package's old name.
-    // A font that cannot draw the chosen title may draw another candidate. Keep every candidate
-    // in the original priority order so the UI can try complete names before a partial one.
-    const auto add_fallback = [&](int index) {
-        const std::string* name = shown(index);
-        if (!name) return;
-        const std::string plain = Eden::PlainName(*name);
-        if (plain.empty() || !Eden::UsableName(plain) || plain == titles.display ||
-            std::find(titles.fallbacks.cbegin(), titles.fallbacks.cend(), plain) != titles.fallbacks.cend())
-            return;
-        titles.fallbacks.push_back(plain);
-    };
-    for (int i = 0; i < preferred_count; ++i) add_fallback(preferred[static_cast<std::size_t>(i)]);
-    for (std::size_t index = 0; index < source->size(); ++index) add_fallback(static_cast<int>(index));
-    if (!titles.fallbacks.empty()) titles.fallback = titles.fallbacks.front();
-    if (titles.identity.empty() && titles.display.empty())
-        std::fprintf(stderr,
-                     "[ProsperoEden] library: no usable name in a game's control data; its file name is used\n");
-    return titles;
-}
-
 // The supported-language flags of a control RomFS's NACP (bit n is NS ApplicationLanguage n); 0
 // when they cannot be read.
-uint32_t ReadLanguages(const FileSys::VirtualDir& romfs) {
-    auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
+uint32_t ReadLanguages(const FileSys::VirtualDir& romfs, std::vector<std::string>* titles = nullptr) {
+    const auto nacp = ControlNacp(romfs);
     FileSys::RawNACP raw{};
     if (!nacp || nacp->ReadObject(&raw) != sizeof(raw)) return 0;
+    // Both Chinese slots are present in the ordinary table. Compressed titles use the legacy
+    // fallback until the pinned Eden can read that format safely.
+    if (titles && raw.titles_data_format == FileSys::TitleDataFormat::Uncompressed) {
+        const auto& entries = raw.language_entries.language_entries;
+        titles->reserve(entries.size());
+        for (const auto& entry : entries) {
+            auto title = Eden::PlainName(entry.GetApplicationName());
+            if (!Eden::UsableName(title)) title.clear();
+            titles->push_back(std::move(title));
+        }
+    }
     return static_cast<uint32_t>(raw.supported_languages);
 }
 
 // The game's language flags: a packed update's when it has them (a game can gain languages in an
-// update), else the game's own.
-uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update) {
-    if (packed_update)
-        if (const uint32_t languages = ReadLanguages(packed_update)) return languages;
-    return game ? ReadLanguages(game) : 0;
+// update), else the game's own. Display titles are collected from the base Control.
+uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update,
+                       std::vector<std::string>* titles = nullptr) {
+    const uint32_t updated = packed_update ? ReadLanguages(packed_update) : 0;
+    if (updated && !titles) return updated;
+    const uint32_t base = game ? ReadLanguages(game, titles) : 0;
+    return updated ? updated : base;
+}
+
+std::string_view LanguageTag(const Service::Set::LanguageCode& code) {
+    // Eden stores these NUL-terminated tags in a u64 on the PS5 and host.
+    const std::string_view bytes(reinterpret_cast<const char*>(&code), sizeof(code));
+    return bytes.substr(0, bytes.find('\0'));
+}
+
+std::optional<Service::NS::ApplicationLanguage> MenuApplicationLanguage(std::string_view tag) {
+    const auto& codes = Service::Set::available_language_codes;
+    const auto language = tag.substr(0, tag.find('-'));
+    // The launcher uses tags such as ja-JP and fr-FR, which Eden calls ja and fr.
+    const auto default_tag = language == "en" ? std::string_view{"en-US"} : language;
+    for (const auto candidate : {tag, default_tag}) {
+        const auto found = std::find_if(codes.begin(), codes.end(), [&](const auto& code) {
+            return LanguageTag(code) == candidate;
+        });
+        if (found != codes.end()) return Service::NS::ConvertToApplicationLanguage(*found);
+    }
+    return std::nullopt;
 }
 
 // Game file -> its language flags, kept from the Library's metadata pass over the same data.
@@ -582,72 +377,67 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
     return supported ? 1 : 0;
 }
 
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
-                               const char* cover_tga_path,
-                               const char* name_language_tag, int chosen_language, int* used_language,
-                               char* title, size_t title_capacity,
-                               char* display_title, size_t display_capacity,
-                               char* fallback_title, size_t fallback_capacity,
-                               char* fallback_titles, size_t fallback_titles_capacity) {
-    if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
-    title[0] = '\0';
-    if (display_title && display_capacity) display_title[0] = '\0';
-    if (fallback_title && fallback_capacity) fallback_title[0] = '\0';
-    if (fallback_titles && fallback_titles_capacity) fallback_titles[0] = '\0';
-    if (used_language) *used_language = chosen_language;
+Eden::GameMetadata Eden::ReadGameMetadata(const char* rom_path, const char* keys_dir,
+                                          const char* cover_tga_path, bool read_localized_titles) {
+    GameMetadata result;
+    if (!rom_path || !keys_dir || !cover_tga_path) return result;
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
     const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
-    if (!file) return 0;
+    if (!file) return result;
     const auto container = OpenContainer(file);
-    if (!container) return 0;
+    if (!container) return result;
     // Every .ncz the container holds must be block-compressed before the Library takes the game:
     // a solid one cannot be read where a game asks for it, and the file would be listed only to
     // fail to start (Eden's own game list leaves such a container out).
-    if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
+    result.unsupported = !FullyBlockCompressed(container);
+    if (result.unsupported) return result;
+    result.title_id = container.package->GetProgramTitleID();
     FileSys::VirtualDir packed_update;
-    const uint64_t title_id = container.package->GetProgramTitleID();
-    // An independent update replaces a packed one when Eden starts the game, even when every
-    // independent version is disabled; do not let a packed update name the base version then.
-    const auto romfs = OpenControlRomFs(container, &packed_update, !HasScannedUpdate(title_id, rom_path));
-    if (!romfs) return 0;
-    // The languages of the file read now, not a cache from the file that was at this path before:
-    // a replaced ROM can gain a language without changing its name.
-    GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
-    const int used = chosen_language >= 0
-                         ? eden_game_language(rom_path, keys_dir, title_id, chosen_language)
-                         : chosen_language;
-    if (used_language) *used_language = used;
+    const auto romfs = OpenControlRomFs(container, &packed_update);
+    if (!romfs) return result;
+    GameLanguages()[rom_path] =
+        ReadLanguages(romfs, packed_update, read_localized_titles ? &result.localized_titles : nullptr);
 
-    const UpdateTitleSource update = title_id ? ScannedUpdateTitleSource(title_id, rom_path) : UpdateTitleSource{};
-    int result = 0;
-    const GameTitles titles =
-        ReadTitles(romfs, packed_update, update.control ? &update.names : nullptr,
-                   name_language_tag ? name_language_tag : "", used);
-    if (!titles.identity.empty()) {
-        std::snprintf(title, title_capacity, "%s", titles.identity.c_str());
-        result |= EDEN_METADATA_TITLE;
-    }
-    if (display_title && display_capacity && !titles.display.empty())
-        std::snprintf(display_title, display_capacity, "%s", titles.display.c_str());
-    if (fallback_title && fallback_capacity && !titles.fallback.empty())
-        std::snprintf(fallback_title, fallback_capacity, "%s", titles.fallback.c_str());
-    if (fallback_titles && fallback_titles_capacity) {
-        std::string list;
-        for (const std::string& fallback : titles.fallbacks) {
-            if (fallback.empty()) continue;
-            if (!list.empty()) list.push_back('\x1f');
-            list += fallback;
-        }
-        std::snprintf(fallback_titles, fallback_titles_capacity, "%s", list.c_str());
-    }
-    if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
-        result |= EDEN_METADATA_COVER;
+    result.identity_title = ReadTitle(romfs).substr(0, 0x200); // Size kept by the legacy .name cache.
+    if (const auto icon = FindIcon(romfs)) result.cover_written = WriteTga(icon, cover_tga_path);
     return result;
 }
 
-uint32_t ReadSupportedLanguages(const char* rom_path, const char* keys_dir) {
+std::string_view Eden::LocalizedGameTitle(const GameMetadata& metadata, std::string_view menu_language,
+                                          int game_language) {
+    namespace NS = Service::NS;
+    const auto& titles = metadata.localized_titles;
+    if (titles.empty()) return {};
+    const auto title_for = [&](NS::ApplicationLanguage language) -> std::string_view {
+        const auto index = static_cast<std::size_t>(language);
+        return index < titles.size() ? std::string_view{titles[index]} : std::string_view{};
+    };
+
+    if (menu_language.empty()) menu_language = "en-US";
+    const auto menu = MenuApplicationLanguage(menu_language);
+    if (const auto* priority = menu ? NS::GetApplicationLanguagePriorityList(*menu) : nullptr) {
+        const auto family = menu_language.substr(0, 2);
+        for (const auto language : *priority) {
+            const auto code = NS::ConvertToLanguageCode(language);
+            if (code && LanguageTag(*code).substr(0, 2) == family)
+                if (const auto name = title_for(language); !name.empty()) return name;
+        }
+    }
+    const auto& codes = Service::Set::available_language_codes;
+    if (game_language >= 0 && static_cast<std::size_t>(game_language) < codes.size())
+        if (const auto game = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(game_language)]))
+            if (const auto name = title_for(*game); !name.empty()) return name;
+
+    // US and UK English are the first two slots in the ordinary NACP table.
+    for (const auto& title : titles)
+        if (!title.empty()) return title;
+    return {};
+}
+
+uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {
     if (!rom_path || !keys_dir) return 0;
+    if (const auto known = GameLanguages().find(rom_path); known != GameLanguages().end()) return known->second;
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
         FileSys::RealVfsFilesystem vfs;
@@ -656,8 +446,7 @@ uint32_t ReadSupportedLanguages(const char* rom_path, const char* keys_dir) {
         const auto container = OpenContainer(file);
         if (!container || !FullyBlockCompressed(container)) return 0;
         FileSys::VirtualDir packed_update;
-        const uint64_t title_id = container.package->GetProgramTitleID();
-        const auto romfs = OpenControlRomFs(container, &packed_update, !HasScannedUpdate(title_id, rom_path));
+        const auto romfs = OpenControlRomFs(container, &packed_update);
         if (!romfs) return 0;
         return GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
     } catch (const std::exception& error) {
@@ -666,162 +455,16 @@ uint32_t ReadSupportedLanguages(const char* rom_path, const char* keys_dir) {
     }
 }
 
-uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {
-    if (!rom_path || !keys_dir) return 0;
-    if (const auto known = GameLanguages().find(rom_path); known != GameLanguages().end()) return known->second;
-    return ReadSupportedLanguages(rom_path, keys_dir);
-}
-
 namespace {
-// Eden's PatchManager skips an external update when the game's disabled-addons list names its
-// version ("Update@<version>") or all updates ("Update"). Use the same list here so the Library
-// names the update the game will actually boot.
-bool UpdateListDisabled(const std::vector<std::string>& disabled, uint32_t version) {
-    const std::string versioned = "Update@" + std::to_string(version);
-    return std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend() ||
-           std::find(disabled.cbegin(), disabled.cend(), versioned) != disabled.cend();
-}
-
-// Eden's disabled-add-on settings are keyed by the exact program title ID. An update ID is
-// program_id | 0x800, so clear that bit before reading the profile's list.
-uint64_t ProgramTitleID(uint64_t title_id) {
-    return title_id & ~uint64_t{0x800};
-}
-
-// The scan thread's effective disabled-add-on lists. EdenServices fills this before a Library
-// scan; it is deliberately not Settings::values.disabled_addons, which the launch path owns.
-thread_local std::map<uint64_t, std::vector<std::string>> ScanDisabled;
-thread_local bool ScanDisabledActive = false;
-
-// The list Eden is actually given at launch: the saved mods_off list plus the mods that the
-// game's Mods switch disables (main.cpp fills that effective list for the title being started).
-std::vector<std::string> EffectiveDisabledMods(uint64_t title_id) {
-    if (ScanDisabledActive) {
-        if (const auto scan = ScanDisabled.find(title_id); scan != ScanDisabled.end()) return scan->second;
-        // The scan owns its effective table; do not fall back to a launch-time entry from another
-        // title while it runs.
-        return Eden::LoadDisabledMods(title_id);
-    }
-    const auto found = Settings::values.disabled_addons.find(title_id);
-    if (found != Settings::values.disabled_addons.end()) return found->second;
-    return Eden::LoadDisabledMods(title_id);
-}
-
-bool UpdateDisabled(uint64_t title_id, uint32_t version) {
-    // Settings::values is only filled when a game starts. Reading the current profile's saved
-    // add-on list here makes cold starts and profile switches agree with the next launch.
-    return UpdateListDisabled(EffectiveDisabledMods(ProgramTitleID(title_id)), version);
-}
-
-// One update file: the folder it was found in, whether that folder is the global updates folder,
-// its version, and the control data that replaces the game's when the game boots.
-struct ScannedUpdate {
-    std::string folder; // the global updates path, or the game folder's full path
-    bool global = false;
-    std::string version; // its display string ("v1.2.0")
-    uint64_t update_title_id = 0; // exact title ID Eden queries (program_id | 0x800)
-    uint32_t version_number = 0;
-    bool present = false;
-    bool control = false; // this folder supplied the Control NCA for this version
-    bool disabled = false; // skipped by the current profile's add-on settings
-    uint32_t languages = 0;
-    std::vector<std::string> names;
-};
 struct AddOns {
-    std::string update; // the highest version, for callers that do not name a ROM
-    uint32_t best_version = 0;
+    std::string update;
     unsigned dlc = 0;
-    std::vector<ScannedUpdate> updates;
+    uint32_t languages = 0;  // the update's own language flags (its control data replaces the game's)
 };
 // Base title ID -> its update and DLC files, from the last eden_scan_addons.
 std::map<uint64_t, AddOns>& ScannedAddOns() {
     static std::map<uint64_t, AddOns> scanned;
     return scanned;
-}
-
-std::string GameFolderPath(const char* rom_path) {
-    return rom_path ? std::filesystem::path(rom_path).parent_path().lexically_normal().string()
-                    : std::string{};
-}
-
-bool ScannedUpdateInScope(const ScannedUpdate& update, const std::string& folder) {
-    return update.present && (update.global || update.folder == folder);
-}
-
-// The update the game's own ROM loads: the highest version in updates/ or the ROM's own game
-// folder. An update in another game's folder is not loaded by this ROM and must not name it.
-// `live_disabled` reads the current profile's saved add-on list instead of the scan's cache, for
-// the launch path where a profile can change while the previous scan is still finishing.
-const ScannedUpdate* FindScannedUpdateImpl(uint64_t title_id, const char* rom_path, bool live_disabled) {
-    const auto& scanned = ScannedAddOns();
-    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
-    if (found == scanned.end()) return nullptr;
-    const std::string folder = GameFolderPath(rom_path);
-    const uint64_t update_title_id = FileSys::GetUpdateTitleID(title_id);
-    std::vector<std::string> disabled;
-    bool disabled_loaded = false;
-    const auto is_disabled = [&](const ScannedUpdate& update) {
-        if (!live_disabled) return update.disabled;
-        if (!disabled_loaded) {
-            disabled = EffectiveDisabledMods(ProgramTitleID(title_id));
-            disabled_loaded = true;
-        }
-        return UpdateListDisabled(disabled, update.version_number);
-    };
-    const ScannedUpdate* best = nullptr;
-    // The game loads the highest version from updates/ and its own folder; a folder's order
-    // does not choose it, and a same-named folder elsewhere (roms/roms/) is not the ROM's own.
-    // The same version in both keeps the game folder's data, as the provider's later scan of
-    // that folder does.
-    for (const ScannedUpdate& update : found->second.updates) {
-        if (!ScannedUpdateInScope(update, folder) || update.update_title_id != update_title_id ||
-            is_disabled(update))
-            continue;
-        if (best == nullptr || update.version_number > best->version_number ||
-            (update.version_number == best->version_number && !update.global && best->global))
-            best = &update;
-    }
-    if (best == nullptr) return nullptr;
-    // The provider merges a version's content types across its directories; for the same version
-    // a later folder's Control NCA replaces an earlier one, but a folder that only carries the
-    // Program NCA must not hide another folder's Control data.
-    const ScannedUpdate* control = nullptr;
-    for (const ScannedUpdate& update : found->second.updates) {
-        if (update.version_number != best->version_number || update.update_title_id != update_title_id ||
-            !ScannedUpdateInScope(update, folder) || is_disabled(update))
-            continue;
-        if (update.control) control = &update;
-    }
-    return control ? control : best;
-}
-
-const ScannedUpdate* FindScannedUpdate(uint64_t title_id, const char* rom_path) {
-    return FindScannedUpdateImpl(title_id, rom_path, false);
-}
-
-const ScannedUpdate* FindScannedUpdateCurrent(uint64_t title_id, const char* rom_path) {
-    return FindScannedUpdateImpl(title_id, rom_path, true);
-}
-
-bool HasScannedUpdate(uint64_t title_id, const char* rom_path) {
-    const auto& scanned = ScannedAddOns();
-    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
-    if (found == scanned.end()) return false;
-    const std::string folder = GameFolderPath(rom_path);
-    const uint64_t update_title_id = FileSys::GetUpdateTitleID(title_id);
-    for (const ScannedUpdate& update : found->second.updates)
-        if (update.update_title_id == update_title_id && ScannedUpdateInScope(update, folder)) return true;
-    return false;
-}
-
-UpdateTitleSource ScannedUpdateTitleSource(uint64_t title_id, const char* rom_path) {
-    UpdateTitleSource source;
-    if (const ScannedUpdate* update = FindScannedUpdate(title_id, rom_path)) {
-        source.selected = true;
-        source.control = update->control;
-        source.names = update->names;
-    }
-    return source;
 }
 }
 
@@ -851,191 +494,50 @@ int eden_rom_content(const char* rom_path, const char* keys_dir) {
 
 namespace {
 // The folders of roms/ that are game folders (one per game, its update and DLC beside it):
-// every folder in it but hidden ones, with the full directory path that tells two same-named
-// folders apart.
-struct GameFolder {
-    std::string path;
-    bool global = false;
-    FileSys::VirtualDir directory;
-};
-std::vector<GameFolder> GameFolders(FileSys::RealVfsFilesystem& vfs, const char* roms_dir) {
-    std::vector<GameFolder> folders;
+// every folder in it but hidden ones.
+std::vector<FileSys::VirtualDir> GameFolders(FileSys::RealVfsFilesystem& vfs, const char* roms_dir) {
+    std::vector<FileSys::VirtualDir> folders;
     if (!roms_dir) return folders;
     if (const auto roms = vfs.OpenDirectory(roms_dir, FileSys::OpenMode::Read))
-        for (auto& folder : roms->GetSubdirectories()) {
-            if (folder->GetName().empty() || folder->GetName().front() == '.') continue;
-            const std::filesystem::path path =
-                std::filesystem::path{roms_dir} / std::filesystem::path{folder->GetName()};
-            folders.push_back({path.lexically_normal().string(), false, std::move(folder)});
-        }
+        for (auto& folder : roms->GetSubdirectories())
+            if (!folder->GetName().empty() && folder->GetName().front() != '.') folders.push_back(std::move(folder));
     return folders;
 }
 } // namespace
 
-void ScanAddons(const std::vector<GameFolder>& directories, const char* keys_dir, uint64_t only_update_title) {
+void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir) {
     auto& scanned = ScannedAddOns();
-    uint64_t only_base = 0;
-    unsigned only_dlc = 0;
-    if (only_update_title) {
-        only_base = FileSys::GetBaseTitleID(only_update_title);
-        if (const auto old = scanned.find(only_base); old != scanned.end()) only_dlc = old->second.dlc;
-        scanned.erase(only_base);
-    } else {
-        scanned.clear();
-    }
-    if (directories.empty() || !keys_dir) {
-        if (only_base) scanned[only_base].dlc = only_dlc;
-        return;
-    }
+    scanned.clear();
+    if (!updates_dir || !keys_dir) return;
     try {
         Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
-        std::set<uint64_t> dlc;
-        // Parse each game's disabled add-on list once for this scan, not once per update version.
-        std::map<uint64_t, std::vector<std::string>> disabled_by_title;
-        const auto disabled_for = [&](uint64_t title_id) -> const std::vector<std::string>& {
-            const uint64_t program = ProgramTitleID(title_id);
-            auto [it, inserted] = disabled_by_title.try_emplace(program);
-            if (inserted) it->second = EffectiveDisabledMods(program);
-            return it->second;
-        };
-        for (const GameFolder& entry : directories) {
-            const FileSys::VirtualDir& directory = entry.directory;
-            std::vector<FileSys::VirtualDir> one{directory};
-            const FileSys::ExternalContentProvider provider(std::move(one));
-            const auto add_update = [&](uint64_t title_id, ScannedUpdate update) {
-                auto& addons = scanned[FileSys::GetBaseTitleID(title_id)];
-                update.update_title_id = title_id;
-                update.disabled = UpdateListDisabled(disabled_for(title_id), update.version_number);
-                if (!update.disabled &&
-                    (addons.update.empty() || update.version_number > addons.best_version)) {
-                    addons.best_version = update.version_number;
-                    addons.update = update.version;
-                }
-                const bool known = std::any_of(
-                    addons.updates.begin(), addons.updates.end(), [&](const ScannedUpdate& other) {
-                        return other.folder == update.folder && other.version_number == update.version_number &&
-                               other.update_title_id == update.update_title_id;
-                    });
-                if (!known) addons.updates.push_back(std::move(update));
-            };
-            const auto read_control = [&](const FileSys::VirtualFile& file, ScannedUpdate& update) {
-                if (!file) return;
-                update.control = true;
-                FileSys::NCA control(file);
-                if (control.GetStatus() != Loader::ResultStatus::Success) return;
-                if (const auto romfs = control.GetRomFS())
-                    if (const auto files = FileSys::ExtractRomFS(romfs)) {
-                        update.languages = ReadLanguages(files);
-                        update.names = ReadNacpNames(files);
-                    }
-            };
-            std::set<uint64_t> update_titles;
-            for (const auto& listed : provider.ListEntriesFilter(FileSys::TitleType::Update, std::nullopt,
-                                                                  std::nullopt)) {
-                if (only_update_title && listed.title_id != only_update_title) continue;
-                if (!update_titles.insert(listed.title_id).second) continue;
-                const auto versions = provider.ListUpdateVersions(listed.title_id);
-                if (!versions.empty()) {
-                    // One entry per version: the control NCA is read for that version, not for
-                    // whichever version the provider's unversioned GetEntry happens to hold.
-                    for (const auto& version : versions) {
-                        ScannedUpdate update;
-                        update.folder = entry.path;
-                        update.global = entry.global;
-                        update.present = true;
-                        update.version_number = version.version;
-                        update.version = version.version_string.empty()
-                                             ? "v" + std::to_string(version.version)
-                                             : version.version_string;
-                        read_control(provider.GetEntryForVersion(listed.title_id,
-                                                                 FileSys::ContentRecordType::Control,
-                                                                 version.version),
-                                     update);
-                        add_update(listed.title_id, std::move(update));
-                    }
-                } else {
-                    ScannedUpdate update;
-                    update.folder = entry.path;
-                    update.global = entry.global;
-                    update.present = true;
-                    if (const auto version = provider.GetEntryVersion(listed.title_id)) {
-                        update.version_number = *version;
-                        update.version = "v" + std::to_string(*version);
-                    }
-                    read_control(provider.GetEntryRaw(listed.title_id, FileSys::ContentRecordType::Control),
-                                 update);
-                    add_update(listed.title_id, std::move(update));
-                }
+        FileSys::RealVfsFilesystem vfs;
+        std::vector<FileSys::VirtualDir> directories = GameFolders(vfs, roms_dir);
+        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
+            directories.insert(directories.begin(), std::move(updates));
+        if (directories.empty()) return;
+        const FileSys::ExternalContentProvider provider(std::move(directories));
+        for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::Update, std::nullopt, std::nullopt)) {
+            auto& addons = scanned[FileSys::GetBaseTitleID(entry.title_id)];
+            if (!addons.update.empty()) continue;
+            // Newest first; the display version comes from the update's own control data.
+            if (const auto versions = provider.ListUpdateVersions(entry.title_id); !versions.empty()) {
+                addons.update = versions.front().version_string.empty()
+                    ? "v" + std::to_string(versions.front().version) : versions.front().version_string;
+            } else if (const auto version = provider.GetEntryVersion(entry.title_id)) {
+                addons.update = "v" + std::to_string(*version);
             }
-            if (!only_update_title)
-                for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt,
-                                                                     std::nullopt))
-                    if (dlc.insert(entry.title_id).second) ++scanned[FileSys::GetBaseTitleID(entry.title_id)].dlc;
+            if (const auto control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
+                control && control->GetStatus() == Loader::ResultStatus::Success)
+                if (const auto romfs = control->GetRomFS())
+                    if (const auto files = FileSys::ExtractRomFS(romfs)) addons.languages = ReadLanguages(files);
         }
-        if (only_base) scanned[only_base].dlc = only_dlc;
+        std::set<uint64_t> dlc;
+        for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt, std::nullopt))
+            if (dlc.insert(entry.title_id).second) ++scanned[FileSys::GetBaseTitleID(entry.title_id)].dlc;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
         scanned.clear();
-    }
-}
-
-void eden_scan_addons_set_disabled(uint64_t title_id, const char* const* names, size_t count) {
-    if (!title_id) return;
-    std::vector<std::string> list;
-    if (names)
-        for (size_t i = 0; i < count; ++i)
-            if (names[i]) list.emplace_back(names[i]);
-    ScanDisabledActive = true;
-    ScanDisabled[title_id] = std::move(list);
-}
-
-void eden_scan_addons_clear_disabled() {
-    ScanDisabled.clear();
-    ScanDisabledActive = false;
-}
-
-void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir) {
-    if (!updates_dir || !keys_dir) {
-        ScannedAddOns().clear();
-        return;
-    }
-    try {
-        FileSys::RealVfsFilesystem vfs;
-        // Each directory is read on its own: an update names a game only when it is in the global
-        // updates folder or in the game's own folder, as the launch's external content dirs are.
-        std::vector<GameFolder> directories;
-        if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
-            directories.push_back({std::filesystem::path{updates_dir}.lexically_normal().string(), true,
-                                   std::move(updates)});
-        for (GameFolder& folder : GameFolders(vfs, roms_dir))
-            directories.push_back(std::move(folder));
-        ScanAddons(directories, keys_dir, 0);
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "[ProsperoEden] updates: %s\n", error.what());
-        ScannedAddOns().clear();
-    }
-}
-
-void eden_scan_update_for_game(const char* rom_path, const char* updates_dir, const char* game_dir,
-                               const char* keys_dir) {
-    if (!rom_path || !keys_dir) return;
-    try {
-        const uint64_t program = eden_game_title_id(rom_path);
-        if (!program) return;
-        FileSys::RealVfsFilesystem vfs;
-        std::vector<GameFolder> directories;
-        if (updates_dir)
-            if (auto updates = vfs.OpenDirectory(updates_dir, FileSys::OpenMode::Read))
-                directories.push_back({std::filesystem::path{updates_dir}.lexically_normal().string(), true,
-                                       std::move(updates)});
-        if (game_dir)
-            if (auto game = vfs.OpenDirectory(game_dir, FileSys::OpenMode::Read))
-                directories.push_back({std::filesystem::path{game_dir}.lexically_normal().string(), false,
-                                       std::move(game)});
-        ScanAddons(directories, keys_dir, FileSys::GetUpdateTitleID(program));
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "[ProsperoEden] update scan: %s\n", error.what());
-        ScannedAddOns().clear();
     }
 }
 
@@ -1186,18 +688,15 @@ int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char
     }
 }
 
-int GameLanguage(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen, bool live_disabled) {
+int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
     const auto& codes = Service::Set::available_language_codes;
     if (chosen < 0 || chosen >= static_cast<int>(codes.size())) return chosen;
     uint32_t supported = 0;
-    if (const ScannedUpdate* update = title_id
-                                         ? (live_disabled ? FindScannedUpdateCurrent(title_id, rom_path)
-                                                          : FindScannedUpdate(title_id, rom_path))
-                                         : nullptr)
-        supported = update->languages;
-    if (!supported)
-        supported = live_disabled ? ReadSupportedLanguages(rom_path, keys_dir)
-                                   : eden_game_supported_languages(rom_path, keys_dir);
+    const auto& scanned = ScannedAddOns();
+    if (const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
+        title_id && found != scanned.end() && !found->second.update.empty())
+        supported = found->second.languages;
+    if (!supported) supported = eden_game_supported_languages(rom_path, keys_dir);
     namespace NS = Service::NS;
     const auto application = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(chosen)]);
     const auto* priorities = application ? NS::GetApplicationLanguagePriorityList(*application) : nullptr;
@@ -1223,30 +722,15 @@ int GameLanguage(const char* rom_path, const char* keys_dir, uint64_t title_id, 
     return chosen;
 }
 
-int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
-    return GameLanguage(rom_path, keys_dir, title_id, chosen, false);
-}
-
-int eden_game_language_current(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
-    return GameLanguage(rom_path, keys_dir, title_id, chosen, true);
-}
-
-int eden_game_addons(uint64_t title_id, const char* rom_path, char* update_version, size_t capacity,
-                     unsigned* dlc_count) {
+int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count) {
     if (update_version && capacity) update_version[0] = '\0';
     if (dlc_count) *dlc_count = 0;
     const auto& scanned = ScannedAddOns();
     const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
     if (!title_id || found == scanned.end()) return 0;
-    std::string version;
-    if (rom_path) {
-        if (const ScannedUpdate* update = FindScannedUpdate(title_id, rom_path)) version = update->version;
-    } else {
-        version = found->second.update;
-    }
-    if (update_version && capacity) std::snprintf(update_version, capacity, "%s", version.c_str());
+    if (update_version && capacity) std::snprintf(update_version, capacity, "%s", found->second.update.c_str());
     if (dlc_count) *dlc_count = found->second.dlc;
-    return !version.empty() || found->second.dlc != 0;
+    return !found->second.update.empty() || found->second.dlc != 0;
 }
 
 namespace {
