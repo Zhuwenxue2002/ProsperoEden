@@ -2,6 +2,12 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.006
+
+Beta 5 of the L5 rebuild. PS5 hardware validation is pending for this package.
+
+- **Game titles in the menu's language.** The home screen, the library and a game's page show the title a game carries in its own metadata, chosen for the active menu language: a title in that language or a variant of it first, then the language the game runs in, English, the first title the game offers and the file name. A title that only an update package or a compressed NACP carries keeps the name the app showed before. The library rescans when the menu language, the language games use or a game's own language changes. See [Language and accessibility](SETTINGS.md#language-and-accessibility).
+
 ## v1.005.005
 
 Beta 4 of the L5 rebuild. PS5 hardware validation is pending for this package.
