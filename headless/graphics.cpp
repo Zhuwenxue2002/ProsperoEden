@@ -385,6 +385,10 @@ public:
             for (unsigned i = 0; i < dots; ++i) text[7 + i] = '.';
             DrawHud(text, true);
         }
+        // A shortcut notice belongs on this screen too: while a game loads it is the only picture
+        // the session shows, so a load that hangs would otherwise give no sign its exit was heard.
+        const std::string message = CurrentHudMessage();
+        if (!message.empty()) DrawHud(message.c_str(), false);
         Check(eglSwapBuffers(display, surface), "loading swap");
         if (loading_frames++ < 4) std::printf("EDEN_LOADING frame=%u scene=%d\n", loading_frames, !loading_failed);
     }

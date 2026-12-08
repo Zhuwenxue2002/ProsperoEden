@@ -29,7 +29,9 @@ constexpr unsigned kPollsPerScan = 250;
 constexpr unsigned kSelectTapPolls = 25;
 constexpr unsigned kSelectHoldPolls = 60;
 // Touchpad + L1 leaves only after this hold; a short press is a game input combination or a miss.
-constexpr auto kExitHold = std::chrono::seconds(1);
+constexpr u64 kExitHoldUs = 1'000'000;
+// A controller that sends no sample timestamps is counted instead: about a second of samples.
+constexpr unsigned kExitHoldSamples = 250;
 // Eden's virtual gamepad numbers the right Joy-Con's SL and SR after its named buttons
 // (hid_core, emulated_controller.cpp: virtual_button_params).
 constexpr int kRightSL = 20;
@@ -382,7 +384,8 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
     const bool recording = player == 0 && GameplayTest::Recording();
     for (const auto& raw : samples) {
         if (recording) GameplayTest::Record(raw);
-        auto sample = is_usable(raw) ? raw : neutral_data(raw.timestamp_us);
+        const bool usable = is_usable(raw);
+        auto sample = usable ? raw : neutral_data(raw.timestamp_us);
         const auto pressed = sample.buttons;
         // Latch the click side before checking shortcuts, including simultaneous presses.
         const bool touch = (pressed & kButtonTouchPad) != 0;
@@ -391,6 +394,7 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             slot.touch_chord = false;
             slot.touch_polls = 0;
             slot.select_pulse = 0;
+            slot.hud_blocked = false;  // a new press may toggle the overlay again
             slot.touch_right = slot.touch_width > 0 && sample.touch.count == 1 &&
                 sample.touch.points[0].x < slot.touch_width &&
                 sample.touch.points[0].x >= slot.touch_width / 2;
@@ -404,30 +408,46 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         constexpr ButtonMask slow_chord = kButtonTouchPad | kButtonDown;
         constexpr ButtonMask standard_chord = kButtonTouchPad | kButtonLeft;
         const bool menu = !slot.touch_right && (pressed & menu_chord) == menu_chord;
-        // One chord has one meaning: while the exit chord is held, R1 is not also the HUD's.
-        const bool hud = !menu && !slot.touch_right && (pressed & hud_chord) == hud_chord;
+        // The overlay's chord is acted on when it is let go (below), not when it goes down.
+        const bool hud_held = !slot.touch_right && (pressed & hud_chord) == hud_chord;
         // A speed chord is read only when no other shortcut chord matched: with R1 held for the
         // HUD, a D-pad press is not also a Turbo request. One speed chord at a time, too.
-        const bool turbo = !menu && !hud && !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
-        const bool slow = !menu && !hud && !turbo && !slot.touch_right && (pressed & slow_chord) == slow_chord;
-        const bool standard = !menu && !hud && !turbo && !slow && !slot.touch_right &&
+        const bool turbo = !menu && !hud_held && !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
+        const bool slow = !menu && !hud_held && !turbo && !slot.touch_right && (pressed & slow_chord) == slow_chord;
+        const bool standard = !menu && !hud_held && !turbo && !slow && !slot.touch_right &&
                               (pressed & standard_chord) == standard_chord;
         // Exit: the chord must be held for a second, so a game's own L1 + touchpad input does not
-        // end the session by accident. A release before then cancels it.
+        // end the session by accident. A release before then cancels it. The hold is measured on
+        // the samples' own clock: a poll hands over a batch of samples taken earlier, so the time
+        // the batch is processed would overstate it and a press let go at 950 ms could leave.
         const bool menu_edge = menu && (last_buttons & menu_chord) != menu_chord;
         if (menu_edge) {
-            slot.menu_started = std::chrono::steady_clock::now();
+            slot.menu_started_us = raw.timestamp_us;
+            slot.menu_samples = 0;
             slot.menu_tracking = true;
+            // This press leaves the game; it is not also the overlay's.
+            slot.hud_blocked = true;
             exit_hold_started = true;
         }
-        if (menu && slot.menu_tracking &&
-            std::chrono::steady_clock::now() - slot.menu_started >= kExitHold) {
-            return_to_menu = true;
-            slot.menu_tracking = false;
+        if (menu && slot.menu_tracking) {
+            bool held = false;
+            if (raw.timestamp_us != 0 && slot.menu_started_us != 0 &&
+                raw.timestamp_us >= slot.menu_started_us) {
+                held = raw.timestamp_us - slot.menu_started_us >= kExitHoldUs;
+            } else {
+                // A controller that sends no timestamps (the development input) is counted instead.
+                held = ++slot.menu_samples >= kExitHoldSamples;
+            }
+            if (held) {
+                return_to_menu = true;
+                slot.menu_tracking = false;
+            }
         }
         if (!menu) slot.menu_tracking = false;
-        if (hud && (last_buttons & hud_chord) != hud_chord)
-            hud_toggle = true;
+        // One chord has one meaning, and the release is the last word: a three-key press that ends
+        // the game has blocked the overlay by then, instead of also rewriting its setting.
+        if (usable && slot.hud_held && !hud_held && !slot.hud_blocked) hud_toggle = true;
+        slot.hud_held = hud_held;
         if (turbo && (last_buttons & turbo_chord) != turbo_chord)
             speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::turbo));
         if (slow && (last_buttons & slow_chord) != slow_chord)
@@ -438,7 +458,7 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         // also swallow a D-pad press the game is using.
         ButtonMask shortcut_buttons = 0;
         if (menu) shortcut_buttons |= menu_chord;
-        if (hud) shortcut_buttons |= hud_chord;
+        if (hud_held) shortcut_buttons |= hud_chord;
         if (turbo) shortcut_buttons |= turbo_chord;
         if (slow) shortcut_buttons |= slow_chord;
         if (standard) shortcut_buttons |= standard_chord;
@@ -451,11 +471,12 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             if (!slot.touch_chord && !slot.select_held) slot.select_pulse = kSelectTapPolls + 1;
             slot.select_held = false;
         }
-        if (!is_usable(raw)) {
+        if (!usable) {
             // A controller that went away neither tapped nor holds anything.
             slot.select_pulse = 0;
             slot.select_held = false;
             slot.menu_tracking = false;
+            slot.hud_blocked = false;
         }
         last_buttons = pressed;
         // Do not emit a D-pad edge before remapping it: callbacks can observe transient presses.
@@ -541,7 +562,7 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         // Motion: acceleration in G and angular velocity in rad/s, mapped to Eden's axes and units
         // the way its SDL driver maps a DualSense.
         auto& last_motion = slots[player].last_motion_us;
-        if (!is_usable(raw)) {
+        if (!usable) {
             // Away (disconnected, or input taken by the system): stop, rather than keep turning.
             if (last_motion) engine->SetMotionAtRest(player);
             last_motion = 0;

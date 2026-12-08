@@ -2,7 +2,6 @@
 #pragma once
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -125,8 +124,14 @@ private:
         unsigned touch_width = 0; // no coordinates: retain the configured touchpad mapping
         bool touch_right = false; // latched when clicked, until the release pulse ends
         // Touchpad + L1 is held for a moment before it leaves the game; a release cancels it.
-        std::chrono::steady_clock::time_point menu_started;
+        // Measured on the samples' own timestamps, counted when a controller sends none.
+        u64 menu_started_us = 0;
+        unsigned menu_samples = 0;
         bool menu_tracking = false;
+        // Touchpad + R1 toggles the overlay when it is let go: by then the exit chord is known,
+        // and a three-key press that leaves the game must not also rewrite the setting.
+        bool hud_held = false;
+        bool hud_blocked = false;  // the exit chord owns this touchpad press
     };
     void Rescan();
     void OpenSlot(std::size_t player, int user);
