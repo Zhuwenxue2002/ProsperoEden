@@ -57,7 +57,7 @@ Inside this repository, in `.deps/`:
   bounds-checked shader local memory, CPU reads of GPU-cached pages without reactive
   flushing, the PS5 file-read path, one `VideoCore::Host` entry the deferred-write replay
   marks dirty ranges through, and the SSL host-name setters kept on the API the console's
-  OpenSSL 3.5 has. Upstream's mmap() prefaults whole files (the
+  OpenSSL 3.5.2 has. Upstream's mmap() prefaults whole files (the
   launcher's game scan exhausted the console's finite memory), so read-only files use the
   port's 1 MiB block cache and pread() instead.
 - **FFmpeg** at the commit Eden pins, built with only the decoders games use.
