@@ -443,7 +443,12 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
                 slot.menu_tracking = false;
             }
         }
-        if (!menu) slot.menu_tracking = false;
+        if (!menu) {
+            // Let go before the second: the press does not leave the game, so the overlay may
+            // still have it. A completed exit keeps it blocked until the next press.
+            if (slot.menu_tracking) slot.hud_blocked = false;
+            slot.menu_tracking = false;
+        }
         // One chord has one meaning, and the release is the last word: a three-key press that ends
         // the game has blocked the overlay by then, instead of also rewriting its setting.
         if (usable && slot.hud_held && !hud_held && !slot.hud_blocked) hud_toggle = true;
