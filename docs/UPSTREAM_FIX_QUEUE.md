@@ -300,6 +300,17 @@ release, because the port now depends on its mount behaviour:
 - **ps5-opengl**: pin is the head of `main` and the v1.0.2 tag. Nothing to take.
 - **PS5_MihawkGen**: pin is the head of `main`. Nothing to take.
 
+## PE platform compatibility patches
+
+These are not upstream defects and not fixes to take. They keep the pinned Eden source on the
+PS5 base the port actually has, and they go away when that base catches up.
+
+| Patch | Why it exists | PS5 base | Remove when |
+|---|---|---|---|
+| `08-openssl-3-5-host-name.diff` | Eden `8caacfe` includes #4855 (`7a14df1abc`), which replaces `SSL_set1_host` with `SSL_set1_dnsname` / `SSL_set1_ipaddr`. Those are OpenSSL 4.0 APIs; the patch keeps `SSL_set1_host` on OpenSSL below 4.0 and uses the upstream calls from 4.0 on. It is PE's platform adaptation, not an Eden fix. | pacbrew v0.41.1 / OpenSSL 3.5.2 | pacbrew provides OpenSSL 4.0: delete the patch and let the upstream calls compile. |
+
+Recorded 2026-12-08 from issue #15.
+
 ## Carried upstream defects (no fix to take)
 
 Defects the port meets in the pinned Eden that upstream has not fixed, so there is nothing to
@@ -309,6 +320,7 @@ trigger and the effect on the console so a later bump can check whether it is go
 | Eden | Trigger | What happens | Effect on the console |
 |---|---|---|---|
 | `4089cfc`–`8caacfe` | A speed change while a game runs: the port's Touchpad + D-pad Turbo/Slow/standard chord, and Eden's own desktop **Toggle Turbo/Slow Speed** shortcuts and Android speed toggles | `current_speed_mode`, `use_speed_limit`, `speed_limit`, `turbo_speed_limit` and `slow_speed_limit` are plain fields (`Setting::value` in `common/settings_setting.h`). The front end writes them while `Conductor::GetNextTicks`/`GetFramePeriodNs` (the VSync thread), `SpeedLimiter::DoSpeedLimiting` (`perf_stats.cpp`), `CoreTiming::GetClockTicks` (guest threads, when `sync_core_speed` is on) and `VkScheduler::Wait` (the GPU thread) read them, and `vk_swapchain.cpp` reads two of them when it chooses the present mode. No lock or atomic is involved, so the pairs are unsynchronized reads and writes — undefined behaviour, not a stale value by design. | A frame can be paced with a stale or half-applied limit (one frame at the previous or a mixed speed) right after a chord. No crash or data loss seen; the race comes from static review and the console has not shown a symptom yet. Checked again at `8caacfe` (2026-12-05): `settings_setting.h` still has plain fields, so upstream has not fixed it; until it does, the port keeps the accepted pin and does not patch Eden for it. |
+| `8caacfe` | Eden upstream on OpenSSL 4.0, in `src/core/hle/service/ssl/ssl_backend_openssl.cpp` (`SetHostName`) | The code calls `SSL_set1_dnsname`, but the failure log still says `LOG_ERROR(Service_SSL, "SSL_set1_host({}) failed", hostname)`; the named API is the one #4855 removed. | Not visible on the current 3.5.2 build, where `08` selects `SSL_set1_host`; once pacbrew reaches 4.0 and `08` is removed, a PS5 TLS failure log would point at the removed API. Upstream owns the fix; the port only records it. |
 
 Recorded 2026-11-22 from the P2 finding on the v1.005.002 Beta 1 candidate (`7a07c9a`).
 

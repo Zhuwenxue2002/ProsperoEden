@@ -4,7 +4,7 @@
  
      Result SetHostName(const char* hostname) override {
          if (!skip_cert_verification) {
-+#if OPENSSL_VERSION_NUMBER >= 0x30600000L
++#if OPENSSL_VERSION_NUMBER >= 0x40000000L
              if (!SSL_set1_dnsname(ssl, hostname)) {
 +#else
 +            if (!SSL_set1_host(ssl, hostname)) {
@@ -16,7 +16,7 @@
                      skip_cert_verification);
          if (skip_cert_verification) {
              SSL_set_verify(ssl, SSL_VERIFY_NONE, nullptr);
-+#if OPENSSL_VERSION_NUMBER >= 0x30600000L
++#if OPENSSL_VERSION_NUMBER >= 0x40000000L
              SSL_set1_ipaddr(ssl, nullptr);
              SSL_set1_dnsname(ssl, nullptr);
 +#else
