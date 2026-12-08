@@ -147,7 +147,7 @@ constexpr int kPerformanceSwitches = speed_limit_row;
 constexpr int kPerformanceRowsShown = 4;
 constexpr Rect kPerformanceWindow{592.0f, kVideoRowsTop, 736.0f,
                                   kVideoRowPitch * (kPerformanceRowsShown - 1) + kVideoRowHeight};
-// The Controls dialog's rows, under its shortcuts: three of the four show and the list scrolls.
+// The Controls dialog's rows, under its shortcuts: three of the five show and the list scrolls.
 constexpr float kControlsRowsTop = 510.0f;
 constexpr int kControlsRowsShown = 3;
 constexpr Rect kControlsWindow{592.0f, kControlsRowsTop, 736.0f,
@@ -166,6 +166,7 @@ enum ControlRow : int
     kControlStrength,
     kControlMapping,
     kControlMenuKeys,
+    kControlShortcuts, // the fixed in-game shortcuts, a read-only list
     kControlRows,
 };
 // The sizes of Preferences::output, as every language writes them.
@@ -934,6 +935,13 @@ void Launcher::press_dialog(Key key)
                 open_menu_mapping();
             return;
         }
+        if (option_ == kControlShortcuts)
+        {
+            // The in-game shortcuts are fixed: this only shows what they are.
+            if (activate)
+                open_modal(Modal::shortcuts);
+            return;
+        }
         if (option_ == kControlStrength)
         {
             // The strength: a quarter at a time, never off (the switch above is for that).
@@ -1018,6 +1026,96 @@ void Launcher::press_dialog(Key key)
     }
     apply_look();
     cue(sound);
+}
+
+void Launcher::press_shortcuts(Key key)
+{
+    if (key != Key::circle)
+        return;
+    // Back to Settings > Controls, on the In-game shortcuts row.
+    modal_ = modal_shown_ = Modal::controls;
+    option_ = kControlShortcuts;
+    controls_rows_.select(kControlShortcuts);
+    option_cursor_.snap(dialog_row_top(Modal::controls, option_));
+    message_.clear();
+    cue(Cue::back);
+}
+
+void Launcher::draw_shortcuts(Canvas &c, float open)
+{
+    gfx::DrawList &list = c.list;
+    list.push_opacity(open);
+    list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
+                        (1.0f - open) * 26.0f * motion());
+    glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f),
+          1.6f);
+    text_shrink(c, tr("In-game shortcuts"), 592.0f, baseline(218.0f, 62.0f, th().size_display),
+                th().size_display, th().title, 736.0f);
+    text_fit(c, tr("Fixed shortcuts while a game runs."), 592.0f,
+             baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
+
+    // The five shortcuts: the touchpad click, then the button held with it, then what it does.
+    struct Shortcut
+    {
+        Pad with;
+        const char *button;
+        const char *action;
+    };
+    static constexpr Shortcut kShortcuts[] = {
+        {Pad::l1, "L1", TR("Hold 1 s: end the game and return to the library")},
+        {Pad::r1, "R1", TR("Show or hide the FPS overlay")},
+        {Pad::dpad, TR("D-pad Up"), TR("Turbo speed")},
+        {Pad::dpad, TR("D-pad Down"), TR("Slow speed")},
+        {Pad::dpad, TR("D-pad Left"), TR("Back to the session's starting speed")}};
+    constexpr float kRowTop = 326.0f;
+    constexpr float kRowPitch = 58.0f;
+    constexpr float kButton = 34.0f;
+    constexpr float kPlus = 24.0f;
+    for (int i = 0; i < static_cast<int>(std::size(kShortcuts)); ++i)
+    {
+        const float top = kRowTop + kRowPitch * static_cast<float>(i);
+        const Rect cap{592.0f, top, 210.0f, 48.0f};
+        list.bordered_rect(cap, 12.0f, th().row.with_alpha(0.9f), 1.0f, th().row_edge.with_alpha(0.6f));
+        const float cy = cap.y + cap.h * 0.5f;
+        float x = cap.x + (cap.w - pad_width(Pad::touchpad, kButton) - kPlus -
+                           pad_width(kShortcuts[i].with, kButton)) * 0.5f;
+        draw_pad(c, Pad::touchpad, x, cy, kButton);
+        x += pad_width(Pad::touchpad, kButton);
+        list.line(x + kPlus * 0.5f - 5.0f, cy, x + kPlus * 0.5f + 5.0f, cy, 2.0f, th().label);
+        list.line(x + kPlus * 0.5f, cy - 5.0f, x + kPlus * 0.5f, cy + 5.0f, 2.0f, th().label);
+        draw_pad(c, kShortcuts[i].with, x + kPlus, cy, kButton);
+        text_shrink(c, tr(kShortcuts[i].button), 826.0f, baseline(top, 48.0f, 21.0f), 21.0f, th().body,
+                    100.0f);
+        text_shrink(c, tr(kShortcuts[i].action), 936.0f, baseline(top, 48.0f, 21.0f), 21.0f, th().body,
+                    392.0f);
+    }
+
+    // The touchpad on its own is split by the touch position, not by two physical buttons.
+    const float split_top = kRowTop + kRowPitch * 5.0f + 12.0f;
+    text_shrink(c, tr("Touchpad alone (click)"), 592.0f, baseline(split_top, 26.0f, 21.0f), 21.0f,
+                th().copy, 736.0f);
+    const Rect split{592.0f, split_top + 32.0f, 736.0f, 46.0f};
+    list.bordered_rect(split, 12.0f, th().row.with_alpha(0.9f), 1.0f, th().row_edge.with_alpha(0.6f));
+    list.line(960.0f, split.y + 6.0f, 960.0f, split.y + split.h - 6.0f, 1.0f, th().row_edge);
+    text_shrink(c, tr("Left half: Minus"), 612.0f, baseline(split.y, 46.0f, 20.0f), 20.0f, th().body,
+                320.0f);
+    text_shrink(c, tr("Right half: Plus"), 980.0f, baseline(split.y, 46.0f, 20.0f), 20.0f, th().body,
+                320.0f);
+
+    const float notes = split.y + split.h + 26.0f;
+    text_fit(c, tr("Press the touchpad down; touching it alone does nothing."), 592.0f,
+             notes, th().size_small, th().meta, 736.0f);
+    text_fit(c, tr("These shortcuts are fixed; Button mapping and Menu keybinds do not change them."),
+             592.0f, notes + 26.0f, th().size_small, th().meta, 736.0f);
+    text_block(c,
+               tr("If the controller cannot report touch position, the game says \"Touchpad sides "
+                  "cannot be told apart\" and shortcuts work from either half."),
+               592.0f, notes + 52.0f, th().size_small, 24.0f, th().meta, 736.0f, 2, kShrink);
+
+    static constexpr Hint kHints[] = {{Pad::circle, TR("Back")}};
+    draw_menu_hints(c, kHints, 1, 592.0f, 848.0f, th().copy, 736.0f);
+    list.pop_transform();
+    list.pop_opacity();
 }
 
 void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
@@ -1230,7 +1328,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             const char *action;
         };
         static constexpr Shortcut kShortcuts[] = {
-            {Pad::l1, TR("End the game and return to this menu")},
+            {Pad::l1, TR("Hold to end the game and return to this menu")},
             {Pad::r1, TR("Show or hide the FPS overlay")}};
         for (int i = 0; i < 2; ++i)
         {
@@ -1268,6 +1366,14 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
                           static_cast<float>(prefs_.vibration_strength) / 100.0f,
                           option_ == row ? 1.0f : 0.0f);
                 label(row, tr("Vibration strength"), 260.0f + gap);
+            }
+            else if (row == kControlShortcuts)
+            {
+                // A read-only list: the shortcuts are fixed (settings.cpp, press_shortcuts).
+                const float shown = text_shrink(
+                    c, ">", 1292.0f, baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
+                    th().size_small, th().meta, 320.0f, Align::right);
+                label(row, tr("In-game shortcuts"), shown);
             }
             else
             {
@@ -1540,7 +1646,8 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         notice(c, message_, 592.0f, foot + 7.0f, th().size_small,
                message_warning_ ? th().warning : th().accent_pale, 736.0f, message_warning_);
     }
-    else if (modal == Modal::controls && (option_ == kControlMapping || option_ == kControlMenuKeys))
+    else if (modal == Modal::controls &&
+             (option_ == kControlMapping || option_ == kControlMenuKeys || option_ == kControlShortcuts))
     {
         static constexpr Hint kOpen[] = {
             {Pad::updown, TR("Select")}, {Pad::cross, TR("Open")}, {Pad::circle, TR("Back")}};

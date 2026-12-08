@@ -161,6 +161,10 @@ msgid "Back"
 msgstr ""
 
 #: pe/ui/settings.cpp
+msgid "Back to the session's starting speed"
+msgstr ""
+
+#: pe/ui/settings.cpp
 msgid "Backend"
 msgstr ""
 
@@ -449,6 +453,18 @@ msgid "Custom RTC"
 msgstr ""
 
 #: pe/ui/settings.cpp
+msgid "D-pad Down"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "D-pad Left"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "D-pad Up"
+msgstr ""
+
+#: pe/ui/settings.cpp
 msgid "Default"
 msgstr ""
 
@@ -596,10 +612,6 @@ msgstr ""
 msgid "Enable colors"
 msgstr ""
 
-#: pe/ui/settings.cpp
-msgid "End the game and return to this menu"
-msgstr ""
-
 #: settings_store.h
 msgid "English (UK)"
 msgstr ""
@@ -677,6 +689,10 @@ msgstr ""
 
 #: eden_services.cpp
 msgid "Firmware SystemVersion data is missing or unreadable. Install a complete firmware dump."
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Fixed shortcuts while a game runs."
 msgstr ""
 
 #: pe/ui/browse.cpp
@@ -841,6 +857,14 @@ msgstr ""
 msgid "High contrast"
 msgstr ""
 
+#: pe/ui/settings.cpp
+msgid "Hold 1 s: end the game and return to the library"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Hold to end the game and return to this menu"
+msgstr ""
+
 #. The menu's first section, its opening screen (not a house, and not the PS5's own home screen).
 #: pe/ui/browse.cpp, pe/ui/library.cpp, pe/ui/multiplayer.cpp, pe/ui/settings.cpp, pe/ui/shell.cpp
 msgid "Home"
@@ -848,6 +872,10 @@ msgstr ""
 
 #: pe/ui/library.cpp, pe/ui/settings.cpp
 msgid "How games are drawn and scaled to your TV."
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "If the controller cannot report touch position, the game says \"Touchpad sides cannot be told apart\" and shortcuts work from either half."
 msgstr ""
 
 #: pe/ui/settings.cpp
@@ -874,6 +902,10 @@ msgstr ""
 #. Tag on the language or folder that is in use now.
 #: pe/ui/browse.cpp
 msgid "IN USE"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "In-game shortcuts"
 msgstr ""
 
 #: pe/ui/multiplayer.cpp
@@ -998,6 +1030,10 @@ msgstr ""
 
 #: pe/ui/multiplayer.cpp
 msgid "Leaving..."
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Left half: Minus"
 msgstr ""
 
 #: pe/ui/game_options.cpp
@@ -1403,6 +1439,10 @@ msgstr ""
 msgid "Press again to replace this game's save. The current one is backed up."
 msgstr ""
 
+#: pe/ui/settings.cpp
+msgid "Press the touchpad down; touching it alone does nothing."
+msgstr ""
+
 #: pe/ui/multiplayer.cpp
 msgid "Private room"
 msgstr ""
@@ -1563,6 +1603,10 @@ msgstr ""
 
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Resolution"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Right half: Plus"
 msgstr ""
 
 #: pe/ui/game_options.cpp
@@ -1998,6 +2042,10 @@ msgstr ""
 msgid "Theme and launcher settings."
 msgstr ""
 
+#: pe/ui/settings.cpp
+msgid "These shortcuts are fixed; Button mapping and Menu keybinds do not change them."
+msgstr ""
+
 #: pe/ui/save_sync.cpp
 msgid "This console and the server both have save data the other does not know. Which one should stay? The other is kept as a backup."
 msgstr ""
@@ -2047,6 +2095,10 @@ msgstr ""
 #. The DualSense controller's touch pad, pressed as a button. Use the name players know.
 #: pe/ui/game_options.cpp
 msgid "Touchpad"
+msgstr ""
+
+#: pe/ui/settings.cpp
+msgid "Touchpad alone (click)"
 msgstr ""
 
 #. A DualSense button.

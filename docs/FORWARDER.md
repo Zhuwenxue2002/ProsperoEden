@@ -17,8 +17,8 @@ uses it after filesystem access is set up, so `roms/` resolves against the folde
 
 ## Behaviour
 
-- The forwarded game starts once. Quitting it (Touchpad + L1) opens the library, or, with
-  `--exit-after-game`, ends ProsperoEden.
+- The forwarded game starts once. Quitting it (hold Touchpad + L1 for one second) opens the
+  library, or, with `--exit-after-game`, ends ProsperoEden.
 - If the file is missing (or filesystem access was not granted, so the path cannot be read), the
   launcher opens and shows `Forwarded game not found: <path>`.
 - After a crash, ProsperoEden restarts without arguments and shows the crash notice; the

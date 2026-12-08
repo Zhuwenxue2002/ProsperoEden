@@ -7,6 +7,7 @@
 #if __has_include(<ps5_opengl_display_modes.h>)
 #include <ps5_opengl_display_modes.h>  // the output's refresh rate (display_refresh.h)
 #endif
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,9 @@
 #include <vector>
 #include <chrono>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <utility>
 #include <time.h>
 #include "hud.h"
 #include "loading_art.h"
@@ -68,6 +72,17 @@ HudMachine MachineNow() {
     return machine;
 }
 std::atomic<bool> hud_enabled{true};
+// A line shown over the game for a moment (shortcut changes, a touchpad that cannot report its
+// halves). It is kept apart from hud_enabled so the notice is visible with the overlay off.
+std::mutex hud_message_mutex;
+std::string hud_message_text;
+std::chrono::steady_clock::time_point hud_message_until;
+std::string CurrentHudMessage() {
+    std::lock_guard lock(hud_message_mutex);
+    if (hud_message_text.empty() || std::chrono::steady_clock::now() >= hud_message_until)
+        return {};
+    return hud_message_text;
+}
 // The overlay's chip: how large it is drawn, which of the picture's four corners it stands in,
 // whether it is drawn in its inks rather than one, and what the line may say (hud.h). Read by the
 // renderer thread, so they are set with the session's preferences the same way hud_enabled is.
@@ -349,8 +364,11 @@ public:
             speed_percent = stats.emulation_speed * 100.0;
             last_stats = now;
         }
-        // Nothing is measured or written while the overlay is off.
-        if (hud_enabled.load(std::memory_order_relaxed)) {
+        // A shortcut notice is shown even while the overlay itself is off.
+        const std::string message = CurrentHudMessage();
+        if (!message.empty()) {
+            DrawHud(message.c_str(), false);
+        } else if (hud_enabled.load(std::memory_order_relaxed)) {
             const auto text = FormatHudText(clock, speed_percent, "OGL", MachineNow(), RoomPingMilliseconds(),
                                             static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed)));
             DrawHud(text.data(), false);
@@ -585,7 +603,13 @@ private:
     double last_stats{}, speed_percent{100.0};
 };
 }
-void ToggleHud() {
+void ShowHudMessage(std::string text, double seconds) {
+    std::lock_guard lock(hud_message_mutex);
+    hud_message_text = std::move(text);
+    hud_message_until = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(static_cast<long long>(std::max(0.0, seconds) * 1000.0));
+}
+bool ToggleHud() {
     const bool enabled = !hud_enabled.load(std::memory_order_relaxed);
     hud_enabled.store(enabled, std::memory_order_relaxed);
     Performance::gpu_time_wanted.store(
@@ -596,14 +620,16 @@ void ToggleHud() {
     if (auto game = LoadGameSettings(title); title && game.hud >= 0) {
         game.hud = enabled ? 1 : 0;
         if (!SaveGameSettings(title, game)) Report("settings", "Could not save the game's HUD setting");
-        return;
+        return enabled;
     }
     auto preferences = LoadPreferences();
     preferences.hud = enabled;
     if (!SavePreferences(preferences)) Report("settings", "Could not save HUD preference");
+    return enabled;
 }
 HudSnapshot GetVulkanHud() {
-    return vulkan_loading || hud_enabled.load(std::memory_order_relaxed) ? vulkan_hud : HudSnapshot{};
+    return vulkan_loading || hud_enabled.load(std::memory_order_relaxed) || !CurrentHudMessage().empty() ?
+        vulkan_hud : HudSnapshot{};
 }
 // idle: the GPU thread has no game commands waiting (hud.h, LoadingPace).
 bool LoadingTick(VideoCore::RendererBase& renderer, bool idle) {
@@ -748,15 +774,22 @@ void GraphicsWindow::OnFrameDisplayed() {
             vulkan_hud_speed = system->GetAndResetPerfStats().emulation_speed * 100.0;
             vulkan_hud_stats_time = now;
         }
-        vulkan_hud =
-            MakeHudSnapshot(vulkan_hud_clock, vulkan_hud_output_clock, vulkan_hud_speed,
-                            // Nothing is measured while the overlay is off.
-                            hud_enabled.load(std::memory_order_relaxed) ? MachineNow() : HudMachine{},
-                            Eden::Display::output_millihertz.load(std::memory_order_relaxed) / 1000.0,
-                            RoomPingMilliseconds(), hud_size.load(std::memory_order_relaxed),
-                            hud_corner.load(std::memory_order_relaxed),
-                            hud_colors.load(std::memory_order_relaxed),
-                            static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed)));
+        const std::string message = CurrentHudMessage();
+        if (!message.empty()) {
+            vulkan_hud = MakeTextSnapshot(message, hud_size.load(std::memory_order_relaxed),
+                                          hud_corner.load(std::memory_order_relaxed),
+                                          hud_colors.load(std::memory_order_relaxed));
+        } else {
+            vulkan_hud =
+                MakeHudSnapshot(vulkan_hud_clock, vulkan_hud_output_clock, vulkan_hud_speed,
+                                // Nothing is measured while the overlay is off.
+                                hud_enabled.load(std::memory_order_relaxed) ? MachineNow() : HudMachine{},
+                                Eden::Display::output_millihertz.load(std::memory_order_relaxed) / 1000.0,
+                                RoomPingMilliseconds(), hud_size.load(std::memory_order_relaxed),
+                                hud_corner.load(std::memory_order_relaxed),
+                                hud_colors.load(std::memory_order_relaxed),
+                                static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed)));
+        }
 #endif
         ++frame_total;
         // What a recorded controller session counts frames by (gameplay_test.h): the input

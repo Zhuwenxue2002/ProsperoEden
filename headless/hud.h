@@ -371,12 +371,10 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
     std::memcpy(text.data(), line, used);
     return text;
 }
-inline HudSnapshot MakeHudSnapshot(const HudClock& clock, const HudClock& output, double speed,
-                                   const HudMachine& machine, double refresh = 0, int ping_ms = -1,
-                                   int size = 0, int corner = 0, bool colors = false,
-                                   uint32_t fields = kHudFieldAll) {
-    const auto text = FormatHudText(clock, output, speed, "VLK", machine, refresh, ping_ms, fields);
-    const std::string_view line{text.data()};
+// A snapshot of an arbitrary line, laid out like the overlay's chip. The in-game shortcut and
+// speed notices use it so they can be shown even while the overlay itself is off.
+inline HudSnapshot MakeTextSnapshot(std::string_view line, int size = 0, int corner = 0,
+                                    bool colors = false) {
     // The chip's scale, from the size the launcher named: 1x, 1.5x or 2x. Every one of the
     // box's numbers is taken that many times over (vulkan_hud_draw.inc and DrawHud scale alike).
     const float scale = HudSizeScale(HudSizeField(size));
@@ -393,6 +391,13 @@ inline HudSnapshot MakeHudSnapshot(const HudClock& clock, const HudClock& output
     hud.y = bottom ? kHudPictureHeight - box_h - kHudBoxY : kHudBoxY;
     hud.loading = kHudOverlayFlag | HudSizeField(size) | (colors ? kHudColorsFlag : 0u);
     return hud;
+}
+inline HudSnapshot MakeHudSnapshot(const HudClock& clock, const HudClock& output, double speed,
+                                   const HudMachine& machine, double refresh = 0, int ping_ms = -1,
+                                   int size = 0, int corner = 0, bool colors = false,
+                                   uint32_t fields = kHudFieldAll) {
+    const auto text = FormatHudText(clock, output, speed, "VLK", machine, refresh, ping_ms, fields);
+    return MakeTextSnapshot(std::string_view{text.data()}, size, corner, colors);
 }
 // The OpenGL renderer has no frame generation: what it presents is the guest's own rate, so both
 // numbers come from one clock. Callers that cannot have an output clock use this.

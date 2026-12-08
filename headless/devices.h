@@ -2,6 +2,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -76,7 +77,12 @@ public:
     bool Open();
     bool Poll();
     bool TakeReturnToMenu() { return return_to_menu.exchange(false); }
+    // The Touchpad + L1 chord started: the HUD can say that it must be held to leave.
+    bool TakeExitHoldStarted() { return exit_hold_started.exchange(false); }
     bool TakeHudToggle() { return hud_toggle.exchange(false); }
+    // This controller cannot report the touch position, so the two touchpad halves cannot be told
+    // apart: shortcuts work from either half and the touchpad click is the configured game button.
+    bool TouchpadSplitUnknown() const { return touch_split_unknown.load(); }
     // The speed mode a shortcut asks for (Touchpad with a D-pad direction while a game runs):
     // turbo, slow, or the standard mode the session started in.
     enum class SpeedShortcut : unsigned { none, standard, slow, turbo };
@@ -118,6 +124,9 @@ private:
         unsigned select_pulse = 0; // polls left of a tap's press
         unsigned touch_width = 0; // no coordinates: retain the configured touchpad mapping
         bool touch_right = false; // latched when clicked, until the release pulse ends
+        // Touchpad + L1 is held for a moment before it leaves the game; a release cancels it.
+        std::chrono::steady_clock::time_point menu_started;
+        bool menu_tracking = false;
     };
     void Rescan();
     void OpenSlot(std::size_t player, int user);
@@ -130,7 +139,9 @@ private:
     std::array<std::atomic<Grip>, kMaxPlayers> grips{};
     bool owns_user_service = false;
     std::atomic<bool> return_to_menu = false;
+    std::atomic<bool> exit_hold_started = false;
     std::atomic<bool> hud_toggle = false;
+    std::atomic<bool> touch_split_unknown = false;
     std::atomic<unsigned> speed_shortcut = 0; // Pad::SpeedShortcut, once per chord
     std::atomic<unsigned> connected_players = 0;
     std::atomic<unsigned> connection_changes = 0;

@@ -241,6 +241,8 @@ void Launcher::press(Key key)
         return press_mapping(key);
     if (modal_ == Modal::menu_mapping)
         return press_menu_mapping(key);
+    if (modal_ == Modal::shortcuts)
+        return press_shortcuts(key);
     if (modal_ == Modal::hud)
         return press_hud(key);
     if (modal_ == Modal::profiles)
@@ -803,6 +805,8 @@ void Launcher::draw(gfx::DrawList &list)
             draw_mapping(c, opened);
         else if (modal_shown_ == Modal::menu_mapping)
             draw_menu_mapping(c, opened);
+        else if (modal_shown_ == Modal::shortcuts)
+            draw_shortcuts(c, opened);
         else if (modal_shown_ == Modal::hud)
             draw_hud(c, opened);
         else if (modal_shown_ == Modal::profiles)

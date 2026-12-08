@@ -138,6 +138,19 @@ bool SparseTablesAvailable() noexcept; // src/memory_pages.cpp
 void SetGuestMemoryService(bool on, bool scan, bool dedup) noexcept; // src/guest_memory_service.inc
 void SetGuestMemoryFine(bool on) noexcept;
 }
+// The overlay's short messages (speed modes, exit, touchpad sides). Builds without the OpenGL
+// frontend have no overlay to draw them on, so the calls become no-ops instead of changing the
+// rest of the session's code.
+#ifdef EDEN_PS5_OPENGL
+static void HudMessage(std::string text, double seconds)
+{
+    Eden::ShowHudMessage(text, seconds);
+}
+#else
+static void HudMessage(std::string, double)
+{
+}
+#endif
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
 static bool dev_stop_hang = false; // dev-settings stop_hang=on
 static bool dev_load_hang = false; // dev-settings load_hang=on
@@ -1580,14 +1593,16 @@ int main(int argc, char** argv) {
 #ifdef PS5_NATIVE
                 // While a game loads nothing else reads the controller, so Touchpad + L1 did nothing
                 // until the game ran: a load that hung could only be left by closing ProsperoEden.
-                // Now it is heard here too. The stop limit starts at the press (stop_limit.h): a
-                // load that finishes within it ends as a normal stop, one that does not ends with
-                // the app starting again at the launcher.
+                // Now it is heard here too. The stop limit starts when the hold completes
+                // (stop_limit.h): a load that finishes within it ends as a normal stop, one that
+                // does not ends with the app starting again at the launcher.
                 std::atomic<bool> left_while_loading{false};
                 std::jthread load_watch;
                 if (pad && game) load_watch = std::jthread([&](std::stop_token stop) {
                     while (!stop.stop_requested()) {
                         pad->Poll();
+                        if (pad->TakeExitHoldStarted())
+                            HudMessage("Hold Touchpad + L1 to exit", 1.0);
                         (void)pad->TakeHudToggle();
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
                         // The runner's stand-in for the press: its input commands are read only
@@ -1805,6 +1820,13 @@ int main(int argc, char** argv) {
                 // A speed chord pressed while the game loaded is not carried into play: the
                 // loader's own controller reader may have seen one (pad.cpp).
                 if (pad) (void)pad->TakeSpeedShortcut();
+                // A controller without a touch position cannot tell the two touchpad halves
+                // apart. Say so when play starts; the fallback then works from either half.
+                if (pad && pad->TouchpadSplitUnknown()) {
+                    Eden::Report("input", "Touchpad resolution unavailable; shortcuts work from either half");
+                    HudMessage("Touchpad sides cannot be told apart; shortcuts work from either half",
+                                         6.0);
+                }
                 const auto session_start = std::chrono::steady_clock::now();
                 [[maybe_unused]] double session_seconds = 0;  // guest-fault relaunch (PS5 only)
                 std::jthread input_worker;
@@ -1910,8 +1932,13 @@ int main(int argc, char** argv) {
                                 LOG_INFO(Input, "EDEN_PLAYER player={} connected={}", index + 1, present);
                             }
                         }
+                        if (pad->TakeExitHoldStarted())
+                            HudMessage("Hold Touchpad + L1 to exit", 1.0);
 #ifdef EDEN_PS5_OPENGL
-                        if (pad->TakeHudToggle()) Eden::ToggleHud();
+                        if (pad->TakeHudToggle()) {
+                            const bool hud_on = Eden::ToggleHud();
+                            HudMessage(hud_on ? "FPS overlay on" : "FPS overlay off", 1.5);
+                        }
 #else
                         (void)pad->TakeHudToggle();
 #endif
@@ -1925,12 +1952,20 @@ int main(int argc, char** argv) {
                             Eden::Report("launch", ("Speed mode: turbo " +
                                                     std::to_string(Settings::values.turbo_speed_limit.GetValue()) +
                                                     "%").c_str());
+                            HudMessage(
+                                "Turbo " +
+                                    std::to_string(Settings::values.turbo_speed_limit.GetValue()) + "%",
+                                1.5);
                             break;
                         case Eden::Pad::SpeedShortcut::slow:
                             Settings::SetSpeedMode(Settings::SpeedMode::Slow);
                             Eden::Report("launch", ("Speed mode: slow " +
                                                     std::to_string(Settings::values.slow_speed_limit.GetValue()) +
                                                     "%").c_str());
+                            HudMessage(
+                                "Slow " +
+                                    std::to_string(Settings::values.slow_speed_limit.GetValue()) + "%",
+                                1.5);
                             break;
                         case Eden::Pad::SpeedShortcut::standard:
                             Settings::values.speed_limit.SetValue(
@@ -1940,6 +1975,11 @@ int main(int argc, char** argv) {
                             Eden::Report("launch", session_speed_limited ?
                                 ("Speed mode: standard " + std::to_string(session_speed_percent) + "%").c_str() :
                                 "Speed mode: standard, unlimited");
+                            HudMessage(
+                                session_speed_limited ?
+                                    "Standard " + std::to_string(session_speed_percent) + "%" :
+                                    std::string{"Standard (unlimited)"},
+                                1.5);
                             break;
                         case Eden::Pad::SpeedShortcut::none:
                             break;
