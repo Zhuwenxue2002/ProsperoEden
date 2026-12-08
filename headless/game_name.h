@@ -38,10 +38,13 @@ inline bool UsableName(std::string_view name) {
     for (std::size_t index = 0; index < name.size();) {
         char32_t c = 0;
         if (!NextNameCharacter(name, index, c)) return false;
-        // Control characters, the replacement character and private-use ones have no shape of
-        // their own; a question mark is what a name that could not be written turns into.
+        // Control characters, the byte-order mark and variation selectors, the replacement
+        // character and private-use ones have no shape of their own; a question mark is what a
+        // name that could not be written turns into.
         const bool blank = c <= 0x20 || (c >= 0x7f && c <= 0xa0) || c == U'?' || c == 0xfffd || c == 0x3000 ||
-                           (c >= 0x2000 && c <= 0x200f) || (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000;
+                           (c >= 0x2000 && c <= 0x200f) || (c >= 0xe000 && c <= 0xf8ff) ||
+                           (c >= 0xe0100 && c <= 0xe01ef) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff ||
+                           c >= 0xf0000;
         shaped |= !blank;
     }
     return shaped;
