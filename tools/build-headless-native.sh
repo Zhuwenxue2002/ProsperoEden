@@ -100,6 +100,7 @@ python3 -B "$root/tools/check-system-keyboard.py"
 python3 -B "$root/tools/check-launcher-theme.py"
 python3 -B "$root/tools/check-menu-language.py"
 python3 -B "$root/tools/check-game-name.py"
+python3 -B "$root/tools/check-game-title.py"
 if [[ "$probe" == OFF ]]; then
     python3 -B "$root/tools/check-exclusive-monitor.py"
 else

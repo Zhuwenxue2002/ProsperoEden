@@ -1,4 +1,4 @@
-#include "game_name.h"
+#include "game_title.h"
 #include "metadata_bridge.h"
 #include "assets_dir.h"
 #include "diagnostics.h"
@@ -141,40 +141,41 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
                                                     FileSys::ContentRecordType::Control));
 }
 
-std::string ReadTitle(const FileSys::VirtualDir& romfs) {
-    auto nacp = romfs->GetFile("control.nacp");
-    if (!nacp) nacp = romfs->GetFile("Control.nacp");
-    if (!nacp || nacp->GetSize() < 0x3000) return {};
-    // The first of the game's names (one per language, English first) that is text: a name can be
-    // empty or hold something else (game_name.h), and the next language's is then the one to show.
-    std::array<char, 0x200> name{};
-    for (std::size_t language = 0; language < 16; ++language) {
-        if (nacp->Read(reinterpret_cast<unsigned char*>(name.data()), name.size(),
-                       language * 0x300) != name.size()) return {};
-        name.back() = '\0';
-        if (!name.front()) continue;
-        if (Eden::UsableName(name.data())) return Eden::PlainName(name.data());
-        std::fprintf(stderr, "[ProsperoEden] library: name %zu of a game is not text; trying its next one\n", language);
-    }
-    return {};
-}
+// A control RomFS's NACP: its names (one per language) and its supported-language flags (bit n is
+// NS ApplicationLanguage n). Eden's own NACP parser reads both the uncompressed form (16 names)
+// and the compressed one (18 or more), which the Library's hand-read offsets did not.
+struct Control {
+    std::vector<std::string> names;
+    uint32_t languages = 0;
+};
 
-// The supported-language flags of a control RomFS's NACP (bit n is NS ApplicationLanguage n); 0
-// when they cannot be read.
-uint32_t ReadLanguages(const FileSys::VirtualDir& romfs) {
+Control ReadControl(const FileSys::VirtualDir& romfs) {
+    if (!romfs) return {};
     auto nacp = romfs->GetFile("control.nacp");
     if (!nacp) nacp = romfs->GetFile("Control.nacp");
-    FileSys::RawNACP raw{};
-    if (!nacp || nacp->ReadObject(&raw) != sizeof(raw)) return 0;
-    return static_cast<uint32_t>(raw.supported_languages);
+    if (!nacp || nacp->GetSize() < sizeof(FileSys::RawNACP)) return {};
+    FileSys::NACP parsed(nacp);
+    Control control;
+    control.names = parsed.GetApplicationNames();
+    control.languages = parsed.GetSupportedLanguages();
+    return control;
 }
 
 // The game's language flags: a packed update's when it has them (a game can gain languages in an
 // update), else the game's own.
 uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update) {
     if (packed_update)
-        if (const uint32_t languages = ReadLanguages(packed_update)) return languages;
-    return game ? ReadLanguages(game) : 0;
+        if (const uint32_t languages = ReadControl(packed_update).languages) return languages;
+    return game ? ReadControl(game).languages : 0;
+}
+
+// An index of Eden's Settings::Language (what eden_game_language returns) as an NACP language, the
+// index of a name in Control::names; -1 when it names no language.
+int NacpLanguage(int language) {
+    const auto& codes = Service::Set::available_language_codes;
+    if (language < 0 || language >= static_cast<int>(codes.size())) return -1;
+    const auto application = Service::NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(language)]);
+    return application ? static_cast<int>(*application) : -1;
 }
 
 // Game file -> its language flags, kept from the Library's metadata pass over the same data.
@@ -284,6 +285,18 @@ std::map<std::string, SupportEntry>& SupportCache() {
     static std::map<std::string, SupportEntry> cache;
     return cache;
 }
+
+struct AddOns {
+    std::string update;
+    unsigned dlc = 0;
+    uint32_t languages = 0;           // the update's own language flags (its control data replaces the game's)
+    std::vector<std::string> titles;  // the update's own names, empty when it has no control data
+};
+// Base title ID -> its update and DLC files, from the last eden_scan_addons.
+std::map<uint64_t, AddOns>& ScannedAddOns() {
+    static std::map<uint64_t, AddOns> scanned;
+    return scanned;
+}
 } // namespace
 
 int eden_container_supported(const char* rom_path, const char* keys_dir) {
@@ -339,10 +352,10 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
     return supported ? 1 : 0;
 }
 
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
+int eden_extract_game_metadata(const char* rom_path, const char* keys_dir, int language,
                                const char* cover_tga_path, char* title,
                                size_t title_capacity) {
-    if (!rom_path || !keys_dir || !cover_tga_path || !title || title_capacity == 0) return 0;
+    if (!rom_path || !keys_dir || !title || title_capacity == 0) return 0;
     title[0] = '\0';
     Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
     FileSys::RealVfsFilesystem vfs;
@@ -357,16 +370,34 @@ int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
     FileSys::VirtualDir packed_update;
     const auto romfs = OpenControlRomFs(container, &packed_update);
     if (!romfs) return 0;
-    GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
+    const Control base = ReadControl(romfs);
+    const Control packed = packed_update ? ReadControl(packed_update) : Control{};
+    GameLanguages()[rom_path] = packed.languages ? packed.languages : base.languages;
+
+    // An update's control data replaces the game's when Eden runs it, so its name for the game's
+    // language is preferred; the game's own name for that language is the fallback (game_title.h).
+    // The update files in updates/ are those eden_scan_addons found; a packed update is in the
+    // game's own container.
+    const uint64_t base_title_id = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
+    const std::vector<std::string>* update_names = nullptr;
+    if (const auto found = ScannedAddOns().find(base_title_id);
+        found != ScannedAddOns().end() && !found->second.titles.empty())
+        update_names = &found->second.titles;
+    else if (!packed.names.empty())
+        update_names = &packed.names;
+    const std::vector<std::string> no_names;
+    const auto extracted_title =
+        Eden::PickTitle(update_names ? *update_names : no_names, base.names, NacpLanguage(language));
 
     int result = 0;
-    const auto extracted_title = ReadTitle(romfs);
     if (!extracted_title.empty()) {
         std::snprintf(title, title_capacity, "%s", extracted_title.c_str());
         result |= EDEN_METADATA_TITLE;
     }
-    if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
-        result |= EDEN_METADATA_COVER;
+    if (cover_tga_path) {
+        if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
+            result |= EDEN_METADATA_COVER;
+    }
     return result;
 }
 
@@ -388,19 +419,6 @@ uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_di
         std::fprintf(stderr, "[ProsperoEden] languages: %s\n", error.what());
         return 0;
     }
-}
-
-namespace {
-struct AddOns {
-    std::string update;
-    unsigned dlc = 0;
-    uint32_t languages = 0;  // the update's own language flags (its control data replaces the game's)
-};
-// Base title ID -> its update and DLC files, from the last eden_scan_addons.
-std::map<uint64_t, AddOns>& ScannedAddOns() {
-    static std::map<uint64_t, AddOns> scanned;
-    return scanned;
-}
 }
 
 int eden_rom_content(const char* rom_path, const char* keys_dir) {
@@ -465,7 +483,11 @@ void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char*
             if (const auto control = provider.GetEntry(entry.title_id, FileSys::ContentRecordType::Control);
                 control && control->GetStatus() == Loader::ResultStatus::Success)
                 if (const auto romfs = control->GetRomFS())
-                    if (const auto files = FileSys::ExtractRomFS(romfs)) addons.languages = ReadLanguages(files);
+                    if (const auto files = FileSys::ExtractRomFS(romfs)) {
+                        const Control info = ReadControl(files);
+                        addons.languages = info.languages;
+                        addons.titles = info.names;
+                    }
         }
         std::set<uint64_t> dlc;
         for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC, std::nullopt, std::nullopt))
