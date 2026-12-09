@@ -20,6 +20,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
@@ -37,6 +38,7 @@
 
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
+#include "common/string_util.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
@@ -142,10 +144,12 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
 }
 
 // A control RomFS's NACP: its names (one per language) and its supported-language flags (bit n is
-// NS ApplicationLanguage n). Eden's NACP parser reads the uncompressed form safely. Its compressed
-// path trusts the compressed size and decompressed length, so a damaged file can read and write
-// past its buffers (control_metadata.cpp); the Library scan must not call it for a compressed
-// NACP. Those names are left to the first-usable fallback; the language flags are still read.
+// NS ApplicationLanguage n). The names are copied from the fixed 0x200 fields with a bounded
+// length. Eden's LanguageEntry::GetApplicationName passes application_name.data() to a
+// std::string_view parameter, whose const char* constructor runs strlen first: a damaged field
+// without a NUL is read past its end. This file builds the view with the field's length instead.
+// The compressed path is skipped for the same reason (its size fields and decompressed length are
+// trusted); those names use the first-usable fallback, and the language flags are still read.
 struct Control {
     std::vector<std::string> names;
     uint32_t languages = 0;
@@ -173,8 +177,12 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
     if (nacp->ReadObject(&raw) != sizeof(raw)) return {};
     control.languages = static_cast<uint32_t>(raw.supported_languages);
     if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) return control;
-    FileSys::NACP parsed(nacp);
-    control.names = parsed.GetApplicationNames();
+    control.names.reserve(16);
+    for (const auto& entry : raw.language_entries.language_entries) {
+        const auto& name = entry.application_name;
+        control.names.emplace_back(Common::StringFromFixedZeroTerminatedBuffer(
+            std::string_view{name.data(), name.size()}, name.size()));
+    }
     return control;
 }
 
