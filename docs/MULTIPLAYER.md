@@ -41,8 +41,8 @@ or connection details. To remove a saved password, clear the field and attempt a
 
 While connected, Cross chooses **Leave room**. Square chooses **Go offline**, including
 after a failed join. Circle returns to the previous launcher screen without leaving a
-connected room. During a game, use the existing Touchpad + L1 shortcut to return to the
-launcher before changing rooms. If the room connection fails during play, the implementation
+connected room. During a game, hold Touchpad + L1 for one second to return to the launcher
+before changing rooms. If the room connection fails during play, the implementation
 requests the normal return-to-menu path. This recovery passed on `.30` from a game's
 wireless lobby; recovery during an active race remains unqualified.
 

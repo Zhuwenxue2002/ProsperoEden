@@ -4,12 +4,17 @@
 #include <atomic>
 #include <future>
 #include <functional>
+#include <string>
 #include "common/frontend/emu_window.h"
 
 namespace VideoCore { class RendererBase; }
 namespace Core { class System; }
 namespace Eden {
-void ToggleHud();
+// Changes the overlay's saved on/off preference; returns the new state.
+bool ToggleHud();
+// A short line over the game, laid out like the performance overlay. It shows even while the
+// overlay is off, then goes away by itself.
+void ShowHudMessage(std::string text, double seconds = 2.0);
 class GraphicsWindow final : public Core::Frontend::EmuWindow {
 public:
     explicit GraphicsWindow(bool use_vulkan = false);

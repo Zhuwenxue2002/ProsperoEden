@@ -91,6 +91,7 @@ class Launcher
         game_options, // one category of a game's own settings, opened from its settings
         mapping,      // the button mapping: Settings > Controls', or a game's own
         menu_mapping, // the menu's own buttons: Settings > Controls > Menu keybinds
+        shortcuts,    // the fixed in-game shortcuts: Settings > Controls > In-game shortcuts
         hud,          // the overlay's options: Settings > Video > Overlay options
         profiles,     // who is playing: Settings > Profiles
         update,       // a newer release of the app: install it or not (update.cpp)
@@ -280,6 +281,10 @@ class Launcher
     void draw_dialog(Canvas &c, Modal modal, float open);
     int dialog_rows(Modal modal) const;
     float dialog_row_top(Modal modal, int row) const;
+    // The fixed in-game shortcuts, opened from Settings > Controls > In-game shortcuts
+    // (settings.cpp). Read-only: the shortcuts cannot be remapped.
+    void press_shortcuts(Key key);
+    void draw_shortcuts(Canvas &c, float open);
     // The overlay's options, opened from Settings > Video > Overlay options (settings.cpp).
     void open_hud();
     void press_hud(Key key);
