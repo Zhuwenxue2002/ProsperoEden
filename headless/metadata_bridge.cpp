@@ -142,8 +142,10 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
 }
 
 // A control RomFS's NACP: its names (one per language) and its supported-language flags (bit n is
-// NS ApplicationLanguage n). Eden's own NACP parser reads both the uncompressed form (16 names)
-// and the compressed one (18 or more), which the Library's hand-read offsets did not.
+// NS ApplicationLanguage n). The names are read here rather than through Eden's NACP parser: that
+// parser trusts a compressed NACP's size fields and decompressed length, so a damaged file can
+// read and write past its buffers (control_metadata.cpp) while the Library is only scanning. A
+// compressed NACP's names are left to the first-usable fallback; its language flags are still read.
 struct Control {
     std::vector<std::string> names;
     uint32_t languages = 0;
@@ -153,11 +155,29 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
     if (!romfs) return {};
     auto nacp = romfs->GetFile("control.nacp");
     if (!nacp) nacp = romfs->GetFile("Control.nacp");
-    if (!nacp || nacp->GetSize() < sizeof(FileSys::RawNACP)) return {};
-    FileSys::NACP parsed(nacp);
+    if (!nacp || nacp->GetSize() < 0x3000) return {};
     Control control;
-    control.names = parsed.GetApplicationNames();
-    control.languages = parsed.GetSupportedLanguages();
+    if (nacp->GetSize() < sizeof(FileSys::RawNACP)) {
+        // A dump that holds only the name table: read its sixteen names where they are.
+        for (std::size_t language = 0; language < 16; ++language) {
+            std::array<char, 0x200> name{};
+            if (nacp->Read(reinterpret_cast<unsigned char*>(name.data()), name.size(), language * 0x300) !=
+                name.size())
+                return {};
+            name.back() = '\0';
+            control.names.emplace_back(name.data());
+        }
+        return control;
+    }
+    FileSys::RawNACP raw{};
+    if (nacp->ReadObject(&raw) != sizeof(raw)) return {};
+    control.languages = static_cast<uint32_t>(raw.supported_languages);
+    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) return control;
+    control.names.reserve(16);
+    for (const auto& entry : raw.language_entries.language_entries) {
+        const auto& name = entry.application_name;
+        control.names.emplace_back(name.data(), strnlen(name.data(), name.size()));
+    }
     return control;
 }
 
