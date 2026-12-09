@@ -26,7 +26,12 @@ uint64_t eden_game_title_id(const char* rom_path);
 // use this, so a file left out is counted nowhere.
 int eden_container_supported(const char* rom_path, const char* keys_dir);
 
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir,
+// `language` is the game's language as eden_game_language returns it (an index of Eden's
+// Settings::Language), or -1 for the first usable name. An update's control data replaces the
+// game's at run time, so its name for that language comes first; the game's own name for the
+// same language is the fallback. `cover_tga_path` may be null to read the name without writing a
+// cover.
+int eden_extract_game_metadata(const char* rom_path, const char* keys_dir, int language,
                                const char* cover_tga_path, char* title,
                                size_t title_capacity);
 

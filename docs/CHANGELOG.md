@@ -2,6 +2,10 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## Unreleased
+
+- **Game names in the language the game uses.** The Library shows a game's name in the language it will use (Settings > Language or the game's own), preferring the update's name for that language and falling back to the game's own; a game without that name keeps the first name it had.
+
 ## v1.005.005
 
 Beta 4 of the L5 rebuild. PS5 hardware validation is pending for this package.
