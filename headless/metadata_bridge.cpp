@@ -142,10 +142,10 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
 }
 
 // A control RomFS's NACP: its names (one per language) and its supported-language flags (bit n is
-// NS ApplicationLanguage n). The names are read here rather than through Eden's NACP parser: that
-// parser trusts a compressed NACP's size fields and decompressed length, so a damaged file can
-// read and write past its buffers (control_metadata.cpp) while the Library is only scanning. A
-// compressed NACP's names are left to the first-usable fallback; its language flags are still read.
+// NS ApplicationLanguage n). Eden's NACP parser reads the uncompressed form safely. Its compressed
+// path trusts the compressed size and decompressed length, so a damaged file can read and write
+// past its buffers (control_metadata.cpp); the Library scan must not call it for a compressed
+// NACP. Those names are left to the first-usable fallback; the language flags are still read.
 struct Control {
     std::vector<std::string> names;
     uint32_t languages = 0;
@@ -173,11 +173,8 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
     if (nacp->ReadObject(&raw) != sizeof(raw)) return {};
     control.languages = static_cast<uint32_t>(raw.supported_languages);
     if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) return control;
-    control.names.reserve(16);
-    for (const auto& entry : raw.language_entries.language_entries) {
-        const auto& name = entry.application_name;
-        control.names.emplace_back(name.data(), strnlen(name.data(), name.size()));
-    }
+    FileSys::NACP parsed(nacp);
+    control.names = parsed.GetApplicationNames();
     return control;
 }
 
