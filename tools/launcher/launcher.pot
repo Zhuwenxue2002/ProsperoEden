@@ -155,8 +155,20 @@ msgstr ""
 msgid "Automatic"
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Automatic checks"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Automatic checks for the selected launcher: {0}"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Available: {0}"
+msgstr ""
+
 #. Button hint: go back one screen.
-#: pe/ui/browse.cpp, pe/ui/game_options.cpp, pe/ui/library.cpp, pe/ui/multiplayer.cpp, pe/ui/pairing.cpp, pe/ui/profiles.cpp, pe/ui/remote.cpp, pe/ui/save_sync.cpp, pe/ui/settings.cpp, pe/ui/update.cpp
+#: pe/ui/browse.cpp, pe/ui/game_options.cpp, pe/ui/library.cpp, pe/ui/multiplayer.cpp, pe/ui/pairing.cpp, pe/ui/profiles.cpp, pe/ui/remote.cpp, pe/ui/runtime_launcher.cpp, pe/ui/save_sync.cpp, pe/ui/settings.cpp, pe/ui/update.cpp
 msgid "Back"
 msgstr ""
 
@@ -199,17 +211,25 @@ msgstr ""
 msgid "Browse the public directory and choose a room."
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Built-in launcher"
+msgstr ""
+
 #. Which controller button presses each of the game's buttons.
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
 msgid "Button mapping"
 msgstr ""
 
-#: pe/ui/pairing.cpp, pe/ui/update.cpp
+#: pe/ui/pairing.cpp, pe/ui/runtime_launcher.cpp, pe/ui/update.cpp
 msgid "Cancel"
 msgstr ""
 
 #: pe/ui/library.cpp, pe/ui/remote.cpp
 msgid "Cancel download"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Cancelled"
 msgstr ""
 
 #: pe/ui/update.cpp
@@ -248,8 +268,20 @@ msgstr ""
 msgid "Cheats folder"
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Check"
+msgstr ""
+
 #: pe/ui/pairing.cpp
 msgid "Check that the code there is this one, and approve."
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Checking downloaded files"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Checking for updates"
 msgstr ""
 
 #: pe/ui/remote.cpp
@@ -283,6 +315,10 @@ msgstr ""
 
 #: pe/ui/settings.cpp
 msgid "Choose a theme or change the launcher layout."
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Choose launcher"
 msgstr ""
 
 #: pe/ui/settings.cpp
@@ -326,6 +362,10 @@ msgstr ""
 #. A choice of 'ASTC textures': the textures are kept compressed (less memory). Keep it short.
 #: settings_store.h
 msgid "Compressed"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Confirm"
 msgstr ""
 
 #: pe/ui/multiplayer.cpp
@@ -555,7 +595,11 @@ msgstr ""
 msgid "Download the game to change its settings."
 msgstr ""
 
-#: pe/ui/update.cpp
+#: pe/ui/runtime_launcher.cpp
+msgid "Downloaded {0} / {1} KiB"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp, pe/ui/update.cpp
 msgid "Downloading"
 msgstr ""
 
@@ -912,6 +956,18 @@ msgstr ""
 msgid "Incompatible"
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Install this compatible update? Your launcher state is retained."
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Installed: {0}"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Installing"
+msgstr ""
+
 #: pe/ui/save_sync.cpp
 msgid "It goes to the server."
 msgstr ""
@@ -1010,6 +1066,10 @@ msgstr ""
 
 #: pe/ui/settings.cpp
 msgid "Launcher"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Launcher updates"
 msgstr ""
 
 #: pe/ui/multiplayer.cpp
@@ -1204,6 +1264,10 @@ msgstr ""
 msgid "No mods for this game yet. Copy each mod's folder to {0}."
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "No newer compatible release is available."
+msgstr ""
+
 #: pe/ui/multiplayer.cpp
 msgid "No public rooms are available."
 msgstr ""
@@ -1222,6 +1286,10 @@ msgstr ""
 
 #: pe/ui/pairing.cpp
 msgid "No server to pair with: add a RomM server to sources.json, or set save-sync.json up over FTP."
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "No update feed"
 msgstr ""
 
 #: pe/ui/pairing.cpp
@@ -1299,7 +1367,7 @@ msgid "Open library"
 msgstr ""
 
 #. The DualSense button labelled OPTIONS: keep the label if the language's players do.
-#: pe/ui/game_options.cpp
+#: pe/ui/game_options.cpp, pe/ui/runtime_launcher.cpp
 msgid "Options"
 msgstr ""
 
@@ -1443,6 +1511,10 @@ msgstr ""
 msgid "Press the touchpad down; touching it alone does nothing."
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Previous version restored"
+msgstr ""
+
 #: pe/ui/multiplayer.cpp
 msgid "Private room"
 msgstr ""
@@ -1555,8 +1627,12 @@ msgstr ""
 msgid "Reading..."
 msgstr ""
 
-#: pe/ui/settings.cpp
+#: pe/ui/runtime_launcher.cpp, pe/ui/settings.cpp
 msgid "Ready"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Ready to install"
 msgstr ""
 
 #: pe/ui/home.cpp
@@ -1605,6 +1681,10 @@ msgstr ""
 msgid "Resolution"
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Restore the previous pack? Press confirm to continue."
+msgstr ""
+
 #: pe/ui/settings.cpp
 msgid "Right half: Plus"
 msgstr ""
@@ -1620,6 +1700,10 @@ msgstr ""
 #. A game setting. RNG is a random number generator and the seed is the number it starts from. A game with a seed is loaded at the same place in memory at every start, which some mods need. Keep it short; RNG and seed may stay in English where players say them so.
 #: pe/ui/game_options.cpp
 msgid "RNG seed"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Rollback"
 msgstr ""
 
 #: eden_services.cpp, pe/ui/launcher.cpp
@@ -1760,7 +1844,7 @@ msgid "Sections"
 msgstr ""
 
 #. Button hint: choose the highlighted item (not the Select button).
-#: pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/multiplayer.cpp, pe/ui/pairing.cpp, pe/ui/remote.cpp, pe/ui/save_sync.cpp, pe/ui/settings.cpp, pe/ui/update.cpp
+#: pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/multiplayer.cpp, pe/ui/pairing.cpp, pe/ui/remote.cpp, pe/ui/runtime_launcher.cpp, pe/ui/save_sync.cpp, pe/ui/settings.cpp, pe/ui/update.cpp
 msgid "Select"
 msgstr ""
 
@@ -2071,6 +2155,10 @@ msgstr ""
 msgid "This game's settings cannot be saved (no title ID)."
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "This launcher does not provide an update feed."
+msgstr ""
+
 #: pe/ui/multiplayer.cpp
 msgid "This room uses a different protocol version."
 msgstr ""
@@ -2163,9 +2251,21 @@ msgstr ""
 msgid "UP"
 msgstr ""
 
+#: pe/ui/runtime_launcher.cpp
+msgid "Up to date"
+msgstr ""
+
 #. Notification title: a newer release of this app is listed (not a game update).
-#: pe/ui/launcher.cpp, pe/ui/update.cpp
+#: pe/ui/launcher.cpp, pe/ui/runtime_launcher.cpp, pe/ui/update.cpp
 msgid "Update available"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Update failed"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Update installed"
 msgstr ""
 
 #. Settings switch: whether the app says at its start that a newer release of this app is listed (not game updates).
@@ -2185,6 +2285,10 @@ msgstr ""
 #. A game update; {0} is its version, for example 1.2.0.
 #: eden_services.cpp
 msgid "Update {0}"
+msgstr ""
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Updates"
 msgstr ""
 
 #: pe/ui/browse.cpp

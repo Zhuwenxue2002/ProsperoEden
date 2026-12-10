@@ -1602,7 +1602,7 @@ int main(int argc, char** argv) {
                     while (!stop.stop_requested()) {
                         pad->Poll();
                         if (pad->TakeExitHoldStarted())
-                            HudMessage("Hold Touchpad + L1 to exit", 1.0);
+                            HudMessage("HOLD TOUCHPAD AND L1 TO EXIT", 1.0);
                         (void)pad->TakeHudToggle();
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
                         // The runner's stand-in for the press: its input commands are read only
@@ -1824,8 +1824,8 @@ int main(int argc, char** argv) {
                 // apart. Say so when play starts; the fallback then works from either half.
                 if (pad && pad->TouchpadSplitUnknown()) {
                     Eden::Report("input", "Touchpad resolution unavailable; shortcuts work from either half");
-                    HudMessage("Touchpad sides cannot be told apart; shortcuts work from either half",
-                                         6.0);
+                    HudMessage(
+                        "TOUCHPAD SIDES CANNOT BE TOLD APART - SHORTCUTS WORK FROM EITHER HALF", 6.0);
                 }
                 const auto session_start = std::chrono::steady_clock::now();
                 [[maybe_unused]] double session_seconds = 0;  // guest-fault relaunch (PS5 only)
@@ -1933,11 +1933,11 @@ int main(int argc, char** argv) {
                             }
                         }
                         if (pad->TakeExitHoldStarted())
-                            HudMessage("Hold Touchpad + L1 to exit", 1.0);
+                            HudMessage("HOLD TOUCHPAD AND L1 TO EXIT", 1.0);
 #ifdef EDEN_PS5_OPENGL
                         if (pad->TakeHudToggle()) {
                             const bool hud_on = Eden::ToggleHud();
-                            HudMessage(hud_on ? "FPS overlay on" : "FPS overlay off", 1.5);
+                            HudMessage(hud_on ? "FPS ON" : "FPS OFF", 1.5);
                         }
 #else
                         (void)pad->TakeHudToggle();
@@ -1953,7 +1953,7 @@ int main(int argc, char** argv) {
                                                     std::to_string(Settings::values.turbo_speed_limit.GetValue()) +
                                                     "%").c_str());
                             HudMessage(
-                                "Turbo " +
+                                "TURBO " +
                                     std::to_string(Settings::values.turbo_speed_limit.GetValue()) + "%",
                                 1.5);
                             break;
@@ -1963,7 +1963,7 @@ int main(int argc, char** argv) {
                                                     std::to_string(Settings::values.slow_speed_limit.GetValue()) +
                                                     "%").c_str());
                             HudMessage(
-                                "Slow " +
+                                "SLOW " +
                                     std::to_string(Settings::values.slow_speed_limit.GetValue()) + "%",
                                 1.5);
                             break;
@@ -1977,8 +1977,8 @@ int main(int argc, char** argv) {
                                 "Speed mode: standard, unlimited");
                             HudMessage(
                                 session_speed_limited ?
-                                    "Standard " + std::to_string(session_speed_percent) + "%" :
-                                    std::string{"Standard (unlimited)"},
+                                    "STANDARD " + std::to_string(session_speed_percent) + "%" :
+                                    std::string{"STANDARD UNLIMITED"},
                                 1.5);
                             break;
                         case Eden::Pad::SpeedShortcut::none:
