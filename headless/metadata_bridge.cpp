@@ -1,4 +1,5 @@
 #include "game_title.h"
+#include "nacp_names.h"
 #include "metadata_bridge.h"
 #include "assets_dir.h"
 #include "diagnostics.h"
@@ -144,12 +145,13 @@ FileSys::VirtualDir OpenControlRomFs(const Container& container,
 }
 
 // A control RomFS's NACP: its names (one per language) and its supported-language flags (bit n is
-// NS ApplicationLanguage n). The names are copied from the fixed 0x200 fields with a bounded
-// length. Eden's LanguageEntry::GetApplicationName passes application_name.data() to a
-// std::string_view parameter, whose const char* constructor runs strlen first: a damaged field
-// without a NUL is read past its end. This file builds the view with the field's length instead.
-// The compressed path is skipped for the same reason (its size fields and decompressed length are
-// trusted); those names use the first-usable fallback, and the language flags are still read.
+// NS ApplicationLanguage n). An uncompressed NACP's names are copied from the fixed 0x200 fields
+// with a bounded length: Eden's LanguageEntry::GetApplicationName passes application_name.data()
+// to a std::string_view parameter, whose const char* constructor runs strlen first, so a damaged
+// field without a NUL is read past its end. A compressed NACP's raw DEFLATE table is decoded by
+// ReadCompressedNacpNames (nacp_names.h), which bounds both its input and its output; a stream
+// that is incomplete or leaves a partial record gives no names and the first-usable fallback.
+// The language flags are read before either path, so a parse failure keeps them.
 struct Control {
     std::vector<std::string> names;
     uint32_t languages = 0;
@@ -176,7 +178,13 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
     FileSys::RawNACP raw{};
     if (nacp->ReadObject(&raw) != sizeof(raw)) return {};
     control.languages = static_cast<uint32_t>(raw.supported_languages);
-    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) return control;
+    if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) {
+        const auto& compressed = raw.language_entries.compressed_data;
+        const std::size_t size = compressed.buffer_size;
+        if (size <= sizeof(compressed.buffer))
+            (void)Eden::ReadCompressedNacpNames(compressed.buffer, size, control.names);
+        return control;
+    }
     control.names.reserve(16);
     for (const auto& entry : raw.language_entries.language_entries) {
         const auto& name = entry.application_name;
