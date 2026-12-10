@@ -138,9 +138,10 @@ bool SparseTablesAvailable() noexcept; // src/memory_pages.cpp
 void SetGuestMemoryService(bool on, bool scan, bool dedup) noexcept; // src/guest_memory_service.inc
 void SetGuestMemoryFine(bool on) noexcept;
 }
-// The overlay's short messages (speed modes, exit, touchpad sides). Builds without the OpenGL
-// frontend have no overlay to draw them on, so the calls become no-ops instead of changing the
-// rest of the session's code.
+// The overlay's short messages (speed modes, exit, touchpad sides). Its font has capitals, digits
+// and .%/:- only, so these messages stay in capitals. Builds without the OpenGL frontend have no
+// overlay to draw them on, so the calls become no-ops instead of changing the rest of the
+// session's code.
 #ifdef EDEN_PS5_OPENGL
 static void HudMessage(std::string text, double seconds)
 {
