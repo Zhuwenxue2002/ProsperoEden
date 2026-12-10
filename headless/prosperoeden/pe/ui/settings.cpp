@@ -1069,12 +1069,24 @@ void Launcher::draw_shortcuts(Canvas &c, float open)
         {Pad::dpad, TR("D-pad Left"), TR("Back to the session's starting speed")}};
     constexpr float kRowTop = 326.0f;
     constexpr float kRowPitch = 58.0f;
+    constexpr float kRowHeight = 48.0f;
     constexpr float kButton = 34.0f;
     constexpr float kPlus = 24.0f;
+    // The button's name gets the room the longest of them needs (a translation may be wider than
+    // the English), and what it does gets the rest: a long one wraps to two lines rather than
+    // being cut short.
+    constexpr float kLabelLeft = 826.0f;
+    const float label_column =
+        value_column(c, {"L1", "R1", tr("D-pad Up"), tr("D-pad Down"), tr("D-pad Left")}, kLabelLeft,
+                     0.0f, 21.0f);
+    const float label_width = label_column - kLabelLeft - 12.0f;
+    const float action_width = 1328.0f - label_column;
+    const float action_size = text_size(21.0f);
+    const float action_line = action_size + 1.0f;
     for (int i = 0; i < static_cast<int>(std::size(kShortcuts)); ++i)
     {
         const float top = kRowTop + kRowPitch * static_cast<float>(i);
-        const Rect cap{592.0f, top, 210.0f, 48.0f};
+        const Rect cap{592.0f, top, 210.0f, kRowHeight};
         list.bordered_rect(cap, 12.0f, th().row.with_alpha(0.9f), 1.0f, th().row_edge.with_alpha(0.6f));
         const float cy = cap.y + cap.h * 0.5f;
         float x = cap.x + (cap.w - pad_width(Pad::touchpad, kButton) - kPlus -
@@ -1084,10 +1096,16 @@ void Launcher::draw_shortcuts(Canvas &c, float open)
         list.line(x + kPlus * 0.5f - 5.0f, cy, x + kPlus * 0.5f + 5.0f, cy, 2.0f, th().label);
         list.line(x + kPlus * 0.5f, cy - 5.0f, x + kPlus * 0.5f, cy + 5.0f, 2.0f, th().label);
         draw_pad(c, kShortcuts[i].with, x + kPlus, cy, kButton);
-        text_shrink(c, tr(kShortcuts[i].button), 826.0f, baseline(top, 48.0f, 21.0f), 21.0f, th().body,
-                    100.0f);
-        text_shrink(c, tr(kShortcuts[i].action), 936.0f, baseline(top, 48.0f, 21.0f), 21.0f, th().body,
-                    392.0f);
+        text_shrink(c, tr(kShortcuts[i].button), kLabelLeft, baseline(top, kRowHeight, 21.0f), 21.0f,
+                    th().body, label_width);
+        const std::string action = tr(kShortcuts[i].action);
+        if (c.fonts.font->measure(action, action_size) <= action_width / kShrink)
+            text_shrink(c, action, label_column, baseline(top, kRowHeight, 21.0f), 21.0f, th().body,
+                        action_width);
+        else
+            text_block(c, action, label_column,
+                       top + kRowHeight * 0.5f + action_size * 0.35f - action_line * 0.5f, 21.0f,
+                       action_line, th().body, action_width, 2, kShrink);
     }
 
     // The touchpad on its own is split by the touch position, not by two physical buttons.
@@ -1105,12 +1123,17 @@ void Launcher::draw_shortcuts(Canvas &c, float open)
     const float notes = split.y + split.h + 26.0f;
     text_fit(c, tr("Press the touchpad down; touching it alone does nothing."), 592.0f,
              notes, th().size_small, th().meta, 736.0f);
-    text_fit(c, tr("These shortcuts are fixed; Button mapping and Menu keybinds do not change them."),
-             592.0f, notes + 26.0f, th().size_small, th().meta, 736.0f);
+    const std::string fixed_note =
+        tr("These shortcuts are fixed; Button mapping and Menu keybinds do not change them.");
+    const auto fixed_lines = c.fonts.font->wrap(fixed_note, text_size(th().size_small), 736.0f);
+    const int fixed_count = std::min<int>(2, static_cast<int>(fixed_lines.size()));
+    text_block(c, fixed_note, 592.0f, notes + 26.0f, th().size_small, 24.0f, th().meta, 736.0f, 2,
+               kShrink);
     text_block(c,
                tr("If the controller cannot report touch position, the game says \"Touchpad sides "
                   "cannot be told apart\" and shortcuts work from either half."),
-               592.0f, notes + 52.0f, th().size_small, 24.0f, th().meta, 736.0f, 2, kShrink);
+               592.0f, notes + 26.0f + 24.0f * static_cast<float>(fixed_count), th().size_small,
+               24.0f, th().meta, 736.0f, 2, kShrink);
 
     static constexpr Hint kHints[] = {{Pad::circle, TR("Back")}};
     draw_menu_hints(c, kHints, 1, 592.0f, 848.0f, th().copy, 736.0f);

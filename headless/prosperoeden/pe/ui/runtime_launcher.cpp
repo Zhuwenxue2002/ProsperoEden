@@ -610,21 +610,21 @@ struct RuntimeLauncher::Impl {
     }
     void draw_updates(gfx::DrawList& list) {
         list.reset_state(); const auto& t=th(); list.rounded_rect({0,0,1920,1080},0,t.base);
-        list.text(*fonts.font,fonts.texture,"Launcher updates",184,144,{48,t.title});
+        list.text(*fonts.font,fonts.texture,tr("Launcher updates"),184,144,{48,t.title});
         auto text=[&](const std::string& value,float y,float size=28) {
             list.text(*fonts.font,fonts.texture,fonts.font->fit(value,size,1460),220,y,{size,t.text});
         };
         text(updates_name,225,32);
         const auto phase=updates_status.value("phase","idle");
-        static const std::map<std::string,std::string> labels{{"idle","Ready"},{"unconfigured","No update feed"},{"checking","Checking for updates"},
-            {"current","Up to date"},{"available","Update available"},{"downloading","Downloading"},{"validating","Checking downloaded files"},
-            {"ready","Ready to install"},{"installing","Installing"},{"installed","Update installed"},{"failed","Update failed"},{"cancelled","Cancelled"}};
+        static const std::map<std::string,const char*> labels{{"idle",TR("Ready")},{"unconfigured",TR("No update feed")},{"checking",TR("Checking for updates")},
+            {"current",TR("Up to date")},{"available",TR("Update available")},{"downloading",TR("Downloading")},{"validating",TR("Checking downloaded files")},
+            {"ready",TR("Ready to install")},{"installing",TR("Installing")},{"installed",TR("Update installed")},{"failed",TR("Update failed")},{"cancelled",TR("Cancelled")}};
         const auto label=labels.find(phase);
-        text(phase=="installed" && updates_status.value("rollback",false)?"Previous version restored":(label==labels.end()?"Ready":label->second),290);
-        if(updates_status.contains("installed_version")) text("Installed: "+updates_status.at("installed_version").get<std::string>(),345);
+        text(phase=="installed" && updates_status.value("rollback",false)?tr("Previous version restored"):(label==labels.end()?tr("Ready"):tr(label->second)),290);
+        if(updates_status.contains("installed_version")) text(fill(tr("Installed: {0}"),{updates_status.at("installed_version").get<std::string>()}),345);
         if(updates_status.contains("release") && updates_status["release"].is_object()) {
             const auto& release=updates_status["release"];
-            text("Available: "+release.value("version", ""),400);
+            text(fill(tr("Available: {0}"),{release.value("version", "")}),400);
             // Fit a short preview of the publisher's release notes.
             std::string notes=release.value("notes",""); float y=460;
             while(!notes.empty() && y<710) {
@@ -639,15 +639,15 @@ struct RuntimeLauncher::Impl {
                 notes.erase(0,end+(notes[end]=='\n'?1:0));
             }
         }
-        if(updates_status.contains("total")) text("Downloaded "+std::to_string(updates_status.value("done",0ULL)/1024)+" / "+std::to_string(updates_status.value("total",0ULL)/1024)+" KiB",760);
-        if(rollback_confirmation) text("Restore the previous pack? Press confirm to continue.",815);
-        else if(phase=="available") text("Install this compatible update? Your launcher state is retained.",815);
-        else if(phase=="unconfigured") text("This launcher does not provide an update feed.",815);
-        else if(phase=="current") text("No newer compatible release is available.",815);
+        if(updates_status.contains("total")) text(fill(tr("Downloaded {0} / {1} KiB"),{std::to_string(updates_status.value("done",0ULL)/1024),std::to_string(updates_status.value("total",0ULL)/1024)}),760);
+        if(rollback_confirmation) text(tr("Restore the previous pack? Press confirm to continue."),815);
+        else if(phase=="available") text(tr("Install this compatible update? Your launcher state is retained."),815);
+        else if(phase=="unconfigured") text(tr("This launcher does not provide an update feed."),815);
+        else if(phase=="current") text(tr("No newer compatible release is available."),815);
         text(updates_status.value("error",last_error),870,24);
-        text(std::string("Automatic checks for the selected launcher: ")+(pack_updates->automatic()?"On":"Off"),920,24);
+        text(fill(tr("Automatic checks for the selected launcher: {0}"),{tr(pack_updates->automatic()?"On":"Off")}),920,24);
         constexpr const char* faces[]{"Cross","Circle","Square","Triangle"}; const auto binding=cached_preferences.menu_bind;
-        text(std::string(faces[binding[0]])+": confirm    "+faces[binding[1]]+": back / cancel    "+faces[binding[2]]+": rollback    "+faces[binding[3]]+": check    Options: automatic checks",1000,22);
+        text(std::string{tr(faces[binding[0]])}+": "+tr("Confirm")+"    "+tr(faces[binding[1]])+": "+tr("Back")+" / "+tr("Cancel")+"    "+tr(faces[binding[2]])+": "+tr("Rollback")+"    "+tr(faces[binding[3]])+": "+tr("Check")+"    "+tr("Options")+": "+tr("Automatic checks"),1000,22);
     }
     void update(float dt) {
         time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
@@ -683,14 +683,14 @@ struct RuntimeLauncher::Impl {
         if(picker) {
             list.reset_state();
             const auto& t=th(); list.rounded_rect({0,0,1920,1080},0,t.base.with_alpha(0.96f));
-            list.text(*fonts.font,fonts.texture,"Choose launcher",184,144,{48,t.title});
+            list.text(*fonts.font,fonts.texture,tr("Choose launcher"),184,144,{48,t.title});
             const int total=static_cast<int>(installed.size())+1;
             for(int i=0;i<total;++i) { const Rect r{260,220+float(i-picker_row/7*7)*90,1400,80}; if(r.y<220 || r.y>850) continue;
                 list.bordered_rect(r,12,i==picker_row?t.row_focus:t.row,i==picker_row?2:0,t.accent);
-                list.text(*fonts.font,fonts.texture,i==0?"Built-in launcher":installed[i-1].value("name",""),300,r.y+52,{28,t.text}); }
+                list.text(*fonts.font,fonts.texture,i==0?tr("Built-in launcher"):installed[i-1].value("name",""),300,r.y+52,{28,t.text}); }
             constexpr const char* faces[]{"Cross", "Circle", "Square", "Triangle"};
             const auto binding=services.preferences().menu_bind;
-            const auto hints=std::string(faces[binding[0]])+": select     "+faces[binding[1]]+": back     "+faces[binding[3]]+": updates";
+            const auto hints=std::string{tr(faces[binding[0]])}+": "+tr("Select")+"     "+tr(faces[binding[1]])+": "+tr("Back")+"     "+tr(faces[binding[3]])+": "+tr("Updates");
             list.text(*fonts.font,fonts.texture,hints,260,1000,{24,t.meta});
             const auto& error = last_error.empty() ? discovery_error : last_error;
             if(!error.empty()) list.text(*fonts.font,fonts.texture,fonts.font->fit(error,24,1400),260,935,{24,t.warning});

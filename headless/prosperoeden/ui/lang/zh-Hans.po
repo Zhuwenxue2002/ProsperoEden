@@ -589,8 +589,8 @@ msgid "Enable colors"
 msgstr "启用颜色"
 
 #: pe/ui/settings.cpp
-msgid "End the game and return to this menu"
-msgstr "结束游戏并返回此菜单"
+msgid "Hold to end the game and return to this menu"
+msgstr "长按以结束游戏并返回此菜单"
 
 #: settings_store.h
 msgid "English (UK)"
@@ -1371,7 +1371,7 @@ msgstr "后期处理"
 #. Eden is the emulator's name (unchanged).
 #: pe/ui/browse.cpp
 msgid "Powered by Eden"
-msgstr "Powered by Eden"
+msgstr "基于 Eden"
 
 #. Update dialog headline while the download starts.
 #: pe/ui/remote.cpp, pe/ui/update.cpp
@@ -2396,3 +2396,159 @@ msgstr "加速档"
 #: pe/ui/game_options.cpp
 msgid "Saved. Turn Custom RTC on to use it."
 msgstr "已保存。开启自定义 RTC 后生效。"
+
+#: pe/ui/settings.cpp
+msgid "In-game shortcuts"
+msgstr "游戏内快捷键"
+
+#: pe/ui/settings.cpp
+msgid "Fixed shortcuts while a game runs."
+msgstr "游戏运行期间固定使用这些快捷键。"
+
+#: pe/ui/settings.cpp
+msgid "Hold 1 s: end the game and return to the library"
+msgstr "长按 1 秒：结束游戏并返回游戏库"
+
+#: pe/ui/settings.cpp
+msgid "D-pad Up"
+msgstr "方向键上"
+
+#: pe/ui/settings.cpp
+msgid "D-pad Down"
+msgstr "方向键下"
+
+#: pe/ui/settings.cpp
+msgid "D-pad Left"
+msgstr "方向键左"
+
+#: pe/ui/settings.cpp
+msgid "Back to the session's starting speed"
+msgstr "返回本次会话的起始速度"
+
+#: pe/ui/settings.cpp
+msgid "Touchpad alone (click)"
+msgstr "单独按下触摸板（点击）"
+
+#: pe/ui/settings.cpp
+msgid "Left half: Minus"
+msgstr "左半区：减号"
+
+#: pe/ui/settings.cpp
+msgid "Right half: Plus"
+msgstr "右半区：加号"
+
+#: pe/ui/settings.cpp
+msgid "Press the touchpad down; touching it alone does nothing."
+msgstr "按下触摸板；仅触摸不会执行任何操作。"
+
+#: pe/ui/settings.cpp
+msgid "These shortcuts are fixed; Button mapping and Menu keybinds do not change them."
+msgstr "这些快捷键固定不变，按键映射和菜单按键不会改变它们。"
+
+#: pe/ui/settings.cpp
+msgid "If the controller cannot report touch position, the game says \"Touchpad sides cannot be told apart\" and shortcuts work from either half."
+msgstr "如果控制器无法报告触摸位置，游戏会提示“无法分辨触摸板左右半区”，此时快捷键在左右半区都可用。"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Choose launcher"
+msgstr "选择启动器"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Built-in launcher"
+msgstr "内置启动器"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Updates"
+msgstr "更新"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Launcher updates"
+msgstr "启动器更新"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "No update feed"
+msgstr "无更新源"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Checking for updates"
+msgstr "正在检查更新"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Up to date"
+msgstr "已是最新版本"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Checking downloaded files"
+msgstr "正在检查下载的文件"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Ready to install"
+msgstr "可以安装"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Installing"
+msgstr "正在安装"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Update installed"
+msgstr "更新已安装"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Update failed"
+msgstr "更新失败"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Cancelled"
+msgstr "已取消"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Previous version restored"
+msgstr "已恢复上一版本"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Installed: {0}"
+msgstr "已安装：{0}"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Available: {0}"
+msgstr "可用版本：{0}"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Downloaded {0} / {1} KiB"
+msgstr "已下载 {0} / {1} KiB"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Restore the previous pack? Press confirm to continue."
+msgstr "恢复上一个启动器包？按确认继续。"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Install this compatible update? Your launcher state is retained."
+msgstr "安装此兼容更新？启动器状态会保留。"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "This launcher does not provide an update feed."
+msgstr "此启动器不提供更新源。"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "No newer compatible release is available."
+msgstr "没有可用的新版兼容版本。"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Automatic checks for the selected launcher: {0}"
+msgstr "所选启动器的自动检查：{0}"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Confirm"
+msgstr "确认"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Rollback"
+msgstr "回滚"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Check"
+msgstr "检查"
+
+#: pe/ui/runtime_launcher.cpp
+msgid "Automatic checks"
+msgstr "自动检查"
