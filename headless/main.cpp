@@ -1647,9 +1647,13 @@ int main(int argc, char** argv) {
                 }
 #ifdef PS5_NATIVE
                 if (game) {
-                    const auto filename = std::filesystem::path(guest).filename().string();
-                    const bool saved_last = Eden::SaveLastGame(filename);
-                    const bool saved_recent = Eden::SaveRecentGame(filename);
+                    const std::string roms = Eden::AssetsPath("roms/");
+                    const std::string_view guest_path{guest};
+                    const std::string rom_path = guest_path.starts_with(roms)
+                        ? std::string{guest_path.substr(roms.size())}
+                        : std::filesystem::path(guest).filename().string();
+                    const bool saved_last = Eden::SaveLastGame(rom_path);
+                    const bool saved_recent = Eden::SaveRecentGame(rom_path);
                     if (!saved_last || !saved_recent)
                         Eden::Report("history", "Could not save recent game");
                 }
