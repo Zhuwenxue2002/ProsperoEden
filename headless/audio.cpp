@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// A module unit of audio_core's global module fragment (like Eden's own audio sources): the
+// included Eden headers import common.*, and clang refuses those imports from a global module
+// unit with conflicting stdlib headers (libc++ ranges/zip_view.h).
+module;
+
 #include "devices.h"
 #include "preferences.h"
 #include <algorithm>
@@ -8,6 +13,8 @@
 #include "common/logging.h"
 #include "native_audio.hpp"
 #include "audio_out_init.h"
+
+module audio_core;
 
 namespace Eden {
 using namespace AudioCore::Sink;
