@@ -2,7 +2,6 @@
 
 module;
 
-#include "fastmem.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -28,6 +27,7 @@ module common.memory;
 import common.types;
 import common;
 import :host_memory;
+#include "fastmem.h"
 
 #ifdef PS5_NATIVE
 extern "C" {
