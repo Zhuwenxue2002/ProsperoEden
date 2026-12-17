@@ -2977,6 +2977,10 @@ if(PS5_NATIVE)
     # and clang then prefers src/ for #include "name"; directory-level include_directories(BEFORE)
     # stays a plain -I ahead of them.
     include_directories(BEFORE "${PORT_BUILD_DIR}/include" "${FFmpeg_INCLUDE_DIR}")
+    # Also keep the generated header directory first on the target itself, as the non-SYSTEM
+    # form CMake emits for target include dirs: BEFORE on an existing public directory keeps it
+    # at the head of the -I list and out of -isystem for every consumer.
+    target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
