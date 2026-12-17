@@ -2971,16 +2971,18 @@ if(PS5_NATIVE)
     list(REMOVE_ITEM common_sources net/net.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/net.cpp")
     set_property(TARGET common PROPERTY SOURCES "${common_sources}")
+    # Prefer this build's matching decoder headers over the C dependency
+    # bundle's older FFmpeg headers exposed through OpenSSL's include root.
+    target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
     # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
-    # and the matching FFmpeg decoder headers must win over the source tree and the C
-    # dependency bundle. Target-level BEFORE PRIVATE paths are emitted as -isystem by CMake,
-    # and clang then prefers src/ for #include "name"; directory-level include_directories(BEFORE)
-    # stays a plain -I ahead of them.
-    include_directories(BEFORE "${PORT_BUILD_DIR}/include" "${FFmpeg_INCLUDE_DIR}")
-    # Also keep the generated header directory first on the target itself, as the non-SYSTEM
-    # form CMake emits for target include dirs: BEFORE on an existing public directory keeps it
-    # at the head of the -I list and out of -isystem for every consumer.
-    target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
+    # and the matching FFmpeg headers must win over the source tree and C dependencies. CMake
+    # places these BEFORE paths at the head of the target's system include group; add the
+    # generated directory through COMPILE_OPTIONS as a plain -I before sysroot flags instead,
+    # so a source-tree header cannot shadow an override for #include "name".
+    target_compile_options(video_core PRIVATE
+        "-I${PORT_BUILD_DIR}/include"
+        "-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/present"
+        "-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
