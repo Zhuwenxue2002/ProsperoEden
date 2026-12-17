@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A module unit of audio_core's named module (headless/audio_module.ixx): Eden's imported
-// headers (common.*) cannot be used from the global module fragment together with libc++ ranges
-// (zip_view.h), which nlohmann/json includes here.
-module;
-
+// Global unit: the AudioStream/AudioSink classes are declared in audio_devices.h (global module),
+// so they are defined here too; the header's Eden imports (common.*) are supported by the
+// prebuilt modules of audio_core.
 #include "audio_devices.h"
 #include "audio_out_init.h"
 #include <algorithm>
@@ -12,8 +10,6 @@ module;
 #include <vector>
 #include "common/logging.h"
 #include "native_audio.hpp"
-
-module audio_core;
 
 namespace Eden {
 using namespace AudioCore::Sink;
