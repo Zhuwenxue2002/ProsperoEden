@@ -319,10 +319,14 @@ this layer is L5-like library work, larger.
 - **FFmpeg moves with Eden.** `cpmfile.json` changes the FFmpeg pin `c7b5f1537d` → `946fcce07b`
   (#4935), so `tools/deps.json`, `tools/prepare-build.sh` and
   `tools/build-headless-ffmpeg.sh` change too. The Qt version change is desktop-only.
-- **Still to adapt.** Several CMake text anchors around `kernel.cpp`, `gpu_thread.h`,
-  `gpu.cpp`, `common/net/net.cpp` and `network/network.h` no longer match; upstream's
-  #4822 also makes the old JIT patch-lookup workaround unnecessary.
-- Status: pin and first glue edits only; not built or tested on a console yet.
+- **Anchors and module interfaces.** The five broken text anchors were updated against the new
+  text: `kernel.cpp`'s server-manager shutdown block, `gpu_thread.h`'s `CommandQueue`,
+  `gpu.cpp`'s `NotifyShutdown`, the old `common/net/net.cpp` include, and the
+  `network/network.h` include anchors. Upstream #4822 makes the old JIT patch-lookup workaround
+  unnecessary and it is removed. `eden_module_override()` replaces the CXX_MODULES file-set
+  entries for `common.frontend:emu_window`, `common.memory:sparse_large_vector`,
+  `common.memory:page_table` and `common.container:slot_vector` with derived `.ixx` copies.
+- Status: pin and glue edits only; not built or tested on a console yet.
 
 ## The pin sweep, so nothing is missed
 

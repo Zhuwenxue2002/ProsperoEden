@@ -300,7 +300,7 @@ configure_file("${MULTIPLAYER_OUTPUT}/socket_network.cpp.in" "${MULTIPLAYER_OUTP
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/network_interface.cpp" interface_source)
 multiplayer_replace(interface_source "#include <algorithm>"
-    "#include <algorithm>\n#include <cstring>\n#include \"network/network.h\"")
+    "#include <algorithm>\n#include <cstring>")
 multiplayer_replace(interface_source "std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {"
     [=[std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
     // Room addresses belong to the virtual /16, independent of host adapter discovery.
@@ -457,8 +457,8 @@ multiplayer_replace(bsd_source [=[    if (auto room_member = Network::GetRoomMem
     } else {
         LOG_ERROR(Service, "Network isn't initialized");
     }]=] "    ++live_instances; // Proxy sockets own their receive subscriptions.")
-multiplayer_replace(bsd_source "#include \"network/network.h\""
-    "#include \"network/network.h\"\n#include \"multiplayer_session.h\"")
+multiplayer_replace(bsd_source "import network;"
+    "import network;\n#include \"multiplayer_session.h\"")
 multiplayer_remove_between(bsd_source "std::pair<s32, Errno> BSD_USA::SocketImpl("
     "Errno BSD_USA::BindImpl(")
 multiplayer_remove_between(bsd_source "Errno BSD_USA::CloseImpl("

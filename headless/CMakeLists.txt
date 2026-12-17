@@ -1975,7 +1975,7 @@ string(REPLACE "    ASSERT(R_SUCCEEDED(thread->Run(*this)));\n}"
 string(REPLACE "    std::mutex server_lock;" "    std::vector<KThread*> service_threads;\n    bool services_closing = false;\n    std::mutex server_lock;" kernel_source "${kernel_source}")
 string(REPLACE "    void Initialize(KernelCore& kernel) {"
     "    void Initialize(KernelCore& kernel) {\n        services_closing = false;" kernel_source "${kernel_source}")
-string(REPLACE "        std::scoped_lock lk{server_lock};\n        server_managers.clear();"
+string(REPLACE "        {\n            std::scoped_lock lk{server_lock};\n            server_managers.clear();\n        }"
     "        decltype(server_managers) closing_managers;\n        {\n            std::scoped_lock lk{server_lock};\n            services_closing = true;\n            closing_managers.swap(server_managers);\n        }\n        for (auto& manager : closing_managers) manager->RequestStop();\n        closing_managers.clear();\n        for (auto* thread : service_threads) {\n            s32 index;\n            KSynchronizationObject* objects[] = {thread};\n            ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());\n            thread->Close(system.Kernel());\n        }\n        service_threads.clear();" kernel_source "${kernel_source}")
 if(EDEN_DEV_PROFILE)
     # Development: time the service shutdown phases and every slow manager destruction, named by
@@ -2600,8 +2600,8 @@ if(EDEN_PS5_OPENGL)
     # 256 entries (upstream: 4096). With 8, a heavy scene (a 3D platformer, ~37 submissions a
     # frame) filled the queue mid-frame: the guest's render thread waited 0.6-0.8 s of every 5 s
     # while the GPU worker sat idle 44% of the time, and the game dropped to 40-45 FPS.
-    string(REPLACE "using CommandQueue = Common::SPSCQueue<CommandDataContainer>;"
-        "using CommandQueue = Common::SPSCQueue<CommandDataContainer, 256>;"
+    string(REPLACE "using CommandQueue = Common::BoundedSPSCQueue<CommandDataContainer>;"
+        "using CommandQueue = Common::BoundedSPSCQueue<CommandDataContainer, 256>;"
         gpu_thread_header "${gpu_thread_header}")
     string(REPLACE "    ~ThreadManager();" "    ~ThreadManager();\n    void Stop() { thread.request_stop(); if (thread.joinable()) thread.join(); }" gpu_thread_header "${gpu_thread_header}")
     if(PS5_NATIVE)
@@ -2689,13 +2689,13 @@ if(EDEN_PS5_OPENGL)
     # through GPU::TickWork. NotifyShutdown also protects service-owned state.
     # Eden joins its worker first; here the waiters are woken first, so that a guest thread waiting
     # on the worker cannot keep it from ending.
-    set(old_gpu_shutdown "    void NotifyShutdown() {\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
+    set(old_gpu_shutdown "    void NotifyShutdown() {\n        shutting_down = true;\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
     string(FIND "${gpu_source}" "${old_gpu_shutdown}" gpu_shutdown_offset)
     if(gpu_shutdown_offset LESS 0)
         message(FATAL_ERROR "Pinned GPU shutdown changed")
     endif()
     string(REPLACE "${old_gpu_shutdown}"
-        "    void NotifyShutdown() {\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
+        "    void NotifyShutdown() {\n        shutting_down = true;\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
     # In-flight guest waits must also unwind before Stop can join the worker. VideoCore::Host
     # carries no shutdown flag of its own; it offers IsPoweredOn, which upstream's own
     # DmaPusher::DispatchCalls loop uses for the same purpose, and Core::System clears it in
@@ -2955,7 +2955,7 @@ ${paths_source}")
     # The console SDK's libc++ cannot format the hydrocarbon module's enum types through
     # std::format (the host libc++ can): log the numeric values instead.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/net/net.cpp" net_source)
-    string(REPLACE "#include \"net.h\"" "#include \"common/net/net.h\"" net_source "${net_source}")
+    # common.net is a named module now; the old net.h include no longer exists.
     string(REPLACE "res.error()" "static_cast<int>(res.error())" net_source "${net_source}")
     string(REPLACE "res->status_code, url" "static_cast<int>(res->status_code), url" net_source "${net_source}")
     write_derived("${PORT_BUILD_DIR}/net.cpp" "${net_source}")
