@@ -16,7 +16,7 @@ execute_process(COMMAND python3 "${PORT_ROOT}/tools/prepare-vulkan-port.py"
 # common.frontend is a named module; the old shadow include path below only serves the old
 # header includes that no longer exist.
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/frontend")
-eden_module_override(common common_modules "emu_window\\.ixx$" "${PORT_BUILD_DIR}/modules/common/frontend/emu_window.ixx")
+eden_module_override(common common_modules "(^|/)emu_window\\.ixx$" "${PORT_BUILD_DIR}/modules/common/frontend/emu_window.ixx")
 target_include_directories(common BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/prepare-vulkan-port.py"

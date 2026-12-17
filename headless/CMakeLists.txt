@@ -45,7 +45,7 @@ set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/container/slot_vector.ix
 set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/modules/common/container/slot_vector.ixx")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/container")
 include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
-eden_module_override(common common_modules "slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
+eden_module_override(common common_modules "(^|/)slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
 # A distinct public include path also invalidates Ninja's cached dependencies:
 # adding a shadow header under an existing include path alone would not.
 target_include_directories(common BEFORE PUBLIC "${PORT_BUILD_DIR}/recovery")
@@ -194,7 +194,7 @@ eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
-eden_module_override(common common_modules "sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
+eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
 include("${EDEN_PORT_DIR}/jit-page-table.cmake")
 
 # A pixel shader's colour that is not a number (NaN) is written as zero. The guest's shaders

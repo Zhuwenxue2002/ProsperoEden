@@ -86,7 +86,7 @@ eden_page_table_replace([=[    std::size_t GetAddressSpaceBits() const {
 ]=])
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/page_table.ixx" "${page_table_header}")
-eden_module_override(common common_modules "page_table\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/page_table.ixx")
+eden_module_override(common common_modules "(^|/)page_table\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/page_table.ixx")
 
 file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/page_table.cpp" page_table_unit)
 set(resize_old "    entries.ResizeAndClear(num_page_table_entries);\n")
