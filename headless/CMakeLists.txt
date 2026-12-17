@@ -11,6 +11,18 @@ if(PS5_NATIVE AND TARGET hydrocarbon)
     target_compile_definitions(hydrocarbon PRIVATE IPPROTO_TCP=6)
 endif()
 set(PORT_BUILD_DIR "${CMAKE_BINARY_DIR}/headless")
+# Eden's C++20 Named Modules put interface units in a CXX_MODULES file set, not in an include
+# path. Replace one interface unit there by a derived copy (same base name) instead of shadowing
+# a header.
+function(eden_module_override target file_set pattern replacement)
+    get_target_property(module_sources "${target}" "CXX_MODULE_SET_${file_set}")
+    if(NOT module_sources)
+        message(FATAL_ERROR "No CXX_MODULES file set ${file_set} on ${target}")
+    endif()
+    list(FILTER module_sources EXCLUDE REGEX "${pattern}")
+    list(APPEND module_sources "${replacement}")
+    set_property(TARGET "${target}" PROPERTY "CXX_MODULE_SET_${file_set}" "${module_sources}")
+endfunction()
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).
 include("${CMAKE_CURRENT_LIST_DIR}/dynarmic/shared-jit.cmake")
 # Register-allocator bookkeeping visits only the host locations in use (compile time).
@@ -24,8 +36,10 @@ file(MAKE_DIRECTORY "${PORT_BUILD_DIR}")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/recovery/common")
 file(REMOVE "${PORT_BUILD_DIR}/include/common/slot_vector.h")
 set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/container/slot_vector.ixx")
-set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/recovery/common/slot_vector.h")
+set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/modules/common/container/slot_vector.ixx")
+file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/container")
 include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
+eden_module_override(common common_modules "slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
 # A distinct public include path also invalidates Ninja's cached dependencies:
 # adding a shadow header under an existing include path alone would not.
 target_include_directories(common BEFORE PUBLIC "${PORT_BUILD_DIR}/recovery")
@@ -172,7 +186,9 @@ eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {
     "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n" 1)
 eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
-write_derived("${PORT_BUILD_DIR}/sparse/common/sparse_large_vector.h" "${sparse_header}")
+file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
+write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
+eden_module_override(common common_modules "sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
 include("${EDEN_PORT_DIR}/jit-page-table.cmake")
 
 # A pixel shader's colour that is not a number (NaN) is written as zero. The guest's shaders

@@ -16,7 +16,7 @@ def adapt(relative, destination, replacements):
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
-adapt('src/common/frontend/emu_window.ixx', 'include/common/frontend/emu_window.h',
+adapt('src/common/frontend/emu_window.ixx', 'modules/common/frontend/emu_window.ixx',
       [('    Xcb,', '    Xcb,\n    PS5,')])
 adapt('src/video_core/renderer_vulkan/vk_rasterizer.cpp', 'vulkan_rasterizer.cpp', [
     # Compute synchronization (dev_vulkan.h compute_barriers): indirect
