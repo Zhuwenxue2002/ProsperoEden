@@ -2975,14 +2975,16 @@ if(PS5_NATIVE)
     # bundle's older FFmpeg headers exposed through OpenSSL's include root.
     target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
     # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
-    # and matching FFmpeg headers must win over the source tree and C dependency bundles.
-    # All target include directories end up after the source/-I list (CMake system include
-    # group) in this cross build. Use --include to inject the generated headers first, as
-    # clang processes -include before any -I search, for every video_core translation unit.
-    target_compile_options(video_core PRIVATE
-        "-include${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/present/window_adapt_pass.h"
-        "-include${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/vk_blit_screen.h"
-        "-include${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/renderer_vulkan.h")
+    # must win over the source tree; every target-level include dir is placed after the
+    # source -I list by CMake here, and -include of headers with #pragma once conflicts with
+    # later source includes. Put the generated directory at the very front as a compile option
+    # only for the generated adapter TUs that need the override declarations.
+    set_source_files_properties(
+        "${PORT_BUILD_DIR}/vulkan_blit_screen.cpp"
+        "${PORT_BUILD_DIR}/vulkan_window_adapt_pass.cpp"
+        "${PORT_BUILD_DIR}/vulkan_renderer.cpp"
+        TARGET_DIRECTORY video_core PROPERTIES COMPILE_OPTIONS
+        "-I${PORT_BUILD_DIR}/include;-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/present;-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
