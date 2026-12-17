@@ -22,13 +22,18 @@ def adapt(relative, destination, replacements):
                        'video_core/renderer_vulkan/renderer_vulkan.h'):
             text = text.replace(f'#include "{header}"',
                                 f'#include "{output}/include/{header}"')
-        # Source headers included from the adapters (filters.h, renderer_vulkan.h) include the
-        # shadowed headers relatively; lead these adapters with the generated copies so their
-        # #pragma once is seen before the source paths are searched.
+        # Make sure the generated declarations are seen before any un-rewritten source header
+        # that includes them relatively.
         text = (f'#include "{output}/include/video_core/renderer_vulkan/vk_blit_screen.h"\n'
                 f'#include "{output}/include/video_core/renderer_vulkan/renderer_vulkan.h"\n'
                 f'#include "{output}/include/video_core/renderer_vulkan/present/window_adapt_pass.h"\n'
                 + text)
+    if destination.startswith('include/video_core/renderer_vulkan/'):
+        for header in ('vk_blit_screen.h', 'window_adapt_pass.h', 'renderer_vulkan.h'):
+            text = text.replace(f'#include "video_core/renderer_vulkan/{header}"',
+                                f'#include "{output}/include/video_core/renderer_vulkan/{header}"')
+            text = text.replace(f'#include "video_core/renderer_vulkan/present/{header}"',
+                                f'#include "{output}/include/video_core/renderer_vulkan/present/{header}"')
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
