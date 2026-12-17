@@ -19,7 +19,8 @@ def adapt(relative, destination, replacements):
     if destination in ('vulkan_blit_screen.cpp', 'vulkan_window_adapt_pass.cpp', 'vulkan_renderer.cpp'):
         for header in ('video_core/renderer_vulkan/vk_blit_screen.h',
                        'video_core/renderer_vulkan/present/window_adapt_pass.h',
-                       'video_core/renderer_vulkan/renderer_vulkan.h'):
+                       'video_core/renderer_vulkan/renderer_vulkan.h',
+                       'video_core/renderer_vulkan/present/filters.h'):
             text = text.replace(f'#include "{header}"',
                                 f'#include "{output}/include/{header}"')
         # Make sure the generated declarations are seen before any un-rewritten source header
@@ -930,6 +931,8 @@ adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.h',
      '    vk::DescriptorSetLayout hud_set_layout;\n    vk::DescriptorPool hud_pool;\n'
      '    vk::DescriptorSets hud_sets;'),
 ])
+adapt('src/video_core/renderer_vulkan/present/filters.h',
+      'include/video_core/renderer_vulkan/present/filters.h', [])
 adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.cpp', 'vulkan_window_adapt_pass.cpp', [
     ('import common.frontend;\n',
      'import common.frontend;\n#include "hud.h"\n#include "loading_art.h"\n'
