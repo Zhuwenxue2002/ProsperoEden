@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// A module unit of audio_core's named module (headless/audio_module.ixx): Eden's imported
+// headers (common.*) cannot be used from the global module fragment together with libc++ ranges
+// (zip_view.h), which nlohmann/json includes here.
+module;
+
 #include "audio_devices.h"
 #include "preferences.h"
 #include <algorithm>
@@ -8,6 +13,8 @@
 #include "common/logging.h"
 #include "native_audio.hpp"
 #include "audio_out_init.h"
+
+module audio_core;
 
 namespace Eden {
 using namespace AudioCore::Sink;
