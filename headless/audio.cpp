@@ -5,20 +5,21 @@
 module;
 
 #include "audio_devices.h"
-#include "preferences.h"
+#include "audio_out_init.h"
 #include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <vector>
 #include "common/logging.h"
 #include "native_audio.hpp"
-#include "audio_out_init.h"
 
 module audio_core;
 
 namespace Eden {
 using namespace AudioCore::Sink;
 using namespace ps5::native_audio;
+
+int SessionAudioVolume() noexcept;
 
 namespace {
 // Microphone input is not captured on the PS5. Upstream's NullSinkStreamImpl returns an empty
@@ -47,7 +48,7 @@ AudioStream::AudioStream(AudioCore::Host& system, u32 channels, const std::strin
     handle = sceAudioOutOpen(0xff, 0, 0, kAudioOutGrain, kAudioOutRate, kAudioOutStereoS16);
     if (handle < 0) throw std::runtime_error("sceAudioOutOpen failed");
     std::array<int, 8> volumes;
-    volumes.fill(AudioVolume(PreferencesFor(session_title.load())));
+    volumes.fill(SessionAudioVolume());
     if (sceAudioOutSetVolume(handle, 3, volumes.data()) < 0) {
         sceAudioOutClose(handle);
         handle = -1;
