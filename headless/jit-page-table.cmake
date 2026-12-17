@@ -104,7 +104,7 @@ string(REPLACE "${resize_old}" [=[    if (DirectTables()) {
         entries.mirror_index = 0;
     }
 ]=] page_table_unit "${page_table_unit}")
-string(REPLACE "export namespace Common {\n" [=[export namespace Common {
+string(REPLACE "namespace Common {\n" [=[namespace Common {
 
 bool PageTable::DirectTables() noexcept {
     int mode = direct_tables.load(std::memory_order_acquire);
@@ -120,7 +120,8 @@ bool PageTable::DirectTables() noexcept {
     return mode == 1;
 }
 ]=] page_table_unit "${page_table_unit}")
-write_derived("${PORT_BUILD_DIR}/page_table.cpp" "#include <cstdio>\n#include <mutex>\n#include \"common/assert.h\"\n${page_table_unit}")
+string(REPLACE "module;\n" "module;\n\n#include <cstdio>\n#include <mutex>\n#include \"common/assert.h\"\n" page_table_unit "${page_table_unit}")
+write_derived("${PORT_BUILD_DIR}/page_table.cpp" "${page_table_unit}")
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources memory/page_table.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/page_table.cpp")

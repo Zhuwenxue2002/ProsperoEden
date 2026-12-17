@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import common.memory;
+
+module;
+
 #include "fastmem.h"
 #include <algorithm>
 #include <atomic>
@@ -20,6 +22,12 @@ import common.memory;
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+module common.memory;
+
+import common.types;
+import common;
+import :host_memory;
 
 #ifdef PS5_NATIVE
 extern "C" {
