@@ -26,7 +26,7 @@ function(eden_module_override target file_set pattern replacement)
     if(NOT module_dirs)
         set(module_dirs "")
     endif()
-    list(APPEND module_dirs "${PORT_BUILD_DIR}/modules")
+    list(APPEND module_dirs "${PORT_BUILD_DIR}/modules" "${PORT_BUILD_DIR}/multiplayer")
     set_property(TARGET "${target}" PROPERTY "CXX_MODULE_DIRS_${file_set}" "${module_dirs}")
 endfunction()
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).

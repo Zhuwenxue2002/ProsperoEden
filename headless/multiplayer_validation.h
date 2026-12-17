@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <span>
+import common.types;
 import network;
 
 namespace Eden::Multiplayer {
