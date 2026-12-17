@@ -2360,7 +2360,7 @@ target_link_libraries(eden-pad PUBLIC common)
 target_compile_options(eden-pad PRIVATE -fno-rtti $<$<BOOL:${PS5_NATIVE}>:-femulated-tls>)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp")
 # A named module for the PS5 audio adapter: see headless/audio.cpp.
-target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES FILES "${EDEN_PORT_DIR}/audio_module.ixx")
+target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
 target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}")
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_details.cpp" sink_source)
 string(REPLACE "    return GetOutputSinkDetails(sink_id).factory(device_id);"
