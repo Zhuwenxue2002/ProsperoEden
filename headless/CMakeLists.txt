@@ -2972,6 +2972,9 @@ if(PS5_NATIVE)
     # Prefer this build's matching decoder headers over the C dependency
     # bundle's older FFmpeg headers exposed through OpenSSL's include root.
     target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
+    # Generated video_core headers (vulkan.h etc) must win over the source tree for
+    # clang-scan-deps too: the last BEFORE call wins.
+    target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
