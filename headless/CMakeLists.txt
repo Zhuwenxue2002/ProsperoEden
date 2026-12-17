@@ -2974,6 +2974,9 @@ if(PS5_NATIVE)
     # Prefer this build's matching decoder headers over the C dependency
     # bundle's older FFmpeg headers exposed through OpenSSL's include root.
     target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
+    # Generated override headers must win for quoted includes inside the port's own headers
+    # and sources; -iquote is searched before all -I directories (and before -isystem).
+    target_compile_options(video_core PRIVATE "-iquote${PORT_BUILD_DIR}/include")
     # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
     # are included by absolute path from the generated adapters (prepare-vulkan-port.py);
     # source headers still include the source tree's own declarations.
