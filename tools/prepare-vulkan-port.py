@@ -5,6 +5,7 @@ import subprocess
 import sys
 source, output = map(Path, sys.argv[1:])
 port = Path(__file__).resolve().parents[1] / 'headless'
+_override_headers = set()
 def adapt(relative, destination, replacements):
     text = (source / relative).read_text()
     for old, new in replacements:
@@ -13,6 +14,8 @@ def adapt(relative, destination, replacements):
         text = text.replace(old, new)
     path = output / destination
     path.parent.mkdir(parents=True, exist_ok=True)
+    if destination.startswith('include/'):
+        _override_headers.add(destination[len('include/'):])
     # Generated adapter copies include the overridden headers by absolute path: source include
     # directories precede the generated ones, so a relative include of a shadowed header would
     # bring the source declaration instead of the override the adapter is written against.
@@ -1890,3 +1893,21 @@ for stage in ('vert', 'frag'):
 path = output / 'vulkan_hud_shaders.h'
 if not path.exists() or path.read_text() != shader_header:
     path.write_text(shader_header)
+
+
+# Generated sources and headers that include an overridden header by its relative name must
+# use the generated copy: the source include directory precedes the generated one in the
+# compiler flags. Lead includes with the absolute generated path.
+for header in _override_headers:
+    base = Path(header).name
+    for cpp in output.glob('*.cpp'):
+        text = cpp.read_text()
+        for name in (header,):
+            if f'#include "{name}"' in text:
+                text = text.replace(f'#include "{name}"', f'#include "{output}/include/{name}"')
+        cpp.write_text(text)
+    for hdr in (output / 'include' / header).parent.glob('*.h'):
+        text = hdr.read_text()
+        if f'#include "{header}"' in text:
+            text = text.replace(f'#include "{header}"', f'#include "{output}/include/{header}"')
+            hdr.write_text(text)
