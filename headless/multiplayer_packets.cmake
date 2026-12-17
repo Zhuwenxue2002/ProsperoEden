@@ -21,7 +21,7 @@ function(multiplayer_remove_between variable begin_marker end_marker)
     set(${variable} "${prefix}${suffix}" PARENT_SCOPE)
 endfunction()
 
-file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.h" packet_header)
+file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.ixx" packet_header)
 multiplayer_replace(packet_header "#include <array>" "#include <array>\n#include <string>")
 multiplayer_replace(packet_header [=[    out_data.resize(size);
 
@@ -62,7 +62,7 @@ configure_file("${MULTIPLAYER_OUTPUT}/network/packet.h.in"
 file(WRITE "${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${packet_source}")
 configure_file("${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${MULTIPLAYER_OUTPUT}/packet.cpp" COPYONLY)
 
-file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.h" member_header)
+file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.ixx" member_header)
 multiplayer_replace(member_header "    State GetState() const;"
     "    State GetState() const;\n    int GetPingMilliseconds() const;")
 multiplayer_replace(member_header "#include <functional>" "#include <functional>\n#include <stop_token>")

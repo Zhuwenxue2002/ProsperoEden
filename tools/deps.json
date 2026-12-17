@@ -5,21 +5,21 @@
       "name": "eden",
       "about": "Eden emulator source at the pinned commit (GitHub mirror archive)",
       "kind": "archive",
-      "url": "https://github.com/eden-emulator/mirror/archive/8caacfe80d70fb09f155f8d547b421666f564520.tar.gz",
-      "sha256": "d27fd73cbce12210b4286d09eba46dc8abef5911f7cea4b8a6246b25bcbdfce0",
-      "save": ".deps/eden-8caacfe.tar.gz",
+      "url": "https://github.com/eden-emulator/mirror/archive/3726c5790d2225f0ea06f6b4cf36261968f108e6.tar.gz",
+      "sha256": "d172414b5d401939694a6b5c79107d6496461c7284e87c239f2a8948e7413d4c",
+      "save": ".deps/eden-3726c579.tar.gz",
       "extract": ".deps",
-      "creates": ".deps/mirror-8caacfe80d70fb09f155f8d547b421666f564520/CMakeLists.txt"
+      "creates": ".deps/mirror-3726c5790d2225f0ea06f6b4cf36261968f108e6/CMakeLists.txt"
     },
     {
       "name": "ffmpeg",
       "about": "FFmpeg source as pinned by Eden's cpmfile.json, built for the PS5 decoders",
       "kind": "archive",
-      "url": "https://github.com/FFmpeg/FFmpeg/archive/c7b5f1537d9c52efa50fd10d106ca015ddde1818.tar.gz",
-      "sha512": "ed177621176b3961bdcaa339187d3a7688c1c8b060b79c4bb0257cbc67ad7021ae5d5adca5303b45625abbbe3d9aafdd87ce777b8690ac295290d744c875489a",
-      "extract": ".deps/ffmpeg-c7b5f1537d",
+      "url": "https://github.com/FFmpeg/FFmpeg/archive/946fcce07b6dcd0331c8cc609192aeff5e1924f8.tar.gz",
+      "sha512": "48c07902a673a19ef5aa30096a3e48ce2f2a6e461cf5d206e370419af79fdf6397cb785a87eaed13c109e2ff7abbd1100f90cd82c7d3086f2a7517ed6bdef1da",
+      "extract": ".deps/ffmpeg-946fcce07b",
       "strip": 1,
-      "creates": ".deps/ffmpeg-c7b5f1537d/configure"
+      "creates": ".deps/ffmpeg-946fcce07b/configure"
     },
     {
       "name": "nlohmann-json",

@@ -9,7 +9,7 @@
 #include <mutex>
 #include <vector>
 #include <optional>
-#include "common/cpu_features.h"
+import common;
 
 namespace Eden::Performance {
 void RegisterWorker(const char* name);

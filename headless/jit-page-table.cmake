@@ -14,7 +14,7 @@
 # Eden's tables are sparse here; dense tables would hold the mirror's 1 GiB in memory.
 # dev-settings jit_table=off keeps the packed table for A/B runs.
 
-file(READ "${PROJECT_SOURCE_DIR}/src/common/page_table.h" page_table_header)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/page_table.ixx" page_table_header)
 function(eden_page_table_replace old new)
     string(FIND "${page_table_header}" "${old}" at)
     if(at LESS 0)
@@ -86,7 +86,7 @@ eden_page_table_replace([=[    std::size_t GetAddressSpaceBits() const {
 ]=])
 write_derived("${PORT_BUILD_DIR}/sparse/common/page_table.h" "${page_table_header}")
 
-file(READ "${PROJECT_SOURCE_DIR}/src/common/page_table.cpp" page_table_unit)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/page_table.cpp" page_table_unit)
 set(resize_old "    entries.ResizeAndClear(num_page_table_entries);\n")
 string(FIND "${page_table_unit}" "${resize_old}" resize_at)
 if(resize_at LESS 0)
@@ -102,7 +102,7 @@ string(REPLACE "${resize_old}" [=[    if (DirectTables()) {
         entries.mirror_index = 0;
     }
 ]=] page_table_unit "${page_table_unit}")
-string(REPLACE "namespace Common {\n" [=[namespace Common {
+string(REPLACE "export namespace Common {\n" [=[export namespace Common {
 
 bool PageTable::DirectTables() noexcept {
     int mode = direct_tables.load(std::memory_order_acquire);
@@ -120,6 +120,6 @@ bool PageTable::DirectTables() noexcept {
 ]=] page_table_unit "${page_table_unit}")
 write_derived("${PORT_BUILD_DIR}/page_table.cpp" "#include <cstdio>\n#include <mutex>\n#include \"common/assert.h\"\n${page_table_unit}")
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources page_table.cpp)
+list(REMOVE_ITEM common_sources memory/page_table.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/page_table.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")

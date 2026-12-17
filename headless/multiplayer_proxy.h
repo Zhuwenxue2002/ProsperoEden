@@ -3,7 +3,7 @@
 #include <span>
 #include <vector>
 #include <zstd.h>
-#include "common/common_types.h"
+import common.types;
 
 namespace Eden::Multiplayer {
 inline constexpr std::size_t MaxProxyPayloadBytes = 1024 * 1024;

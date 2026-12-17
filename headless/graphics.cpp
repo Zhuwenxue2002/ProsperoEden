@@ -21,7 +21,7 @@
 #include <time.h>
 #include "hud.h"
 #include "loading_art.h"
-#include "network/network.h"
+import network;
 #include "loading_scene_glsl.h"
 #include "loading_text_glsl.h"
 #include "preferences.h"
@@ -30,7 +30,7 @@
 #include "graphics.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
-#include "common/frontend/graphics_context.h"
+import common.frontend;
 #include "core/perf_stats.h"
 #include "video_core/renderer_base.h"
 

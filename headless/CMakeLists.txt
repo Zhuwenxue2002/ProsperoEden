@@ -23,7 +23,7 @@ endif()
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/recovery/common")
 file(REMOVE "${PORT_BUILD_DIR}/include/common/slot_vector.h")
-set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/slot_vector.h")
+set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/container/slot_vector.ixx")
 set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/recovery/common/slot_vector.h")
 include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
 # A distinct public include path also invalidates Ninja's cached dependencies:
@@ -128,7 +128,7 @@ if(PS5_NATIVE AND TARGET reshadefx)
 endif()
 # Use the already-qualified no-arena allocation contract in the full core.
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources host_memory.cpp sparse_large_vector.cpp)
+list(REMOVE_ITEM common_sources memory/host_memory.cpp memory/sparse_large_vector.cpp)
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp")
 
@@ -136,7 +136,7 @@ target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/s
 # their vector reserves its range with AllocateSparsePages and announces a first write to
 # CommitSparsePage (src/memory_pages.cpp) where upstream maps anonymous memory and calls
 # mprotect. A dense 39-bit page table alone was 1 GiB of the 12 GiB the CPU shares with the GPU.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/sparse_large_vector.h" sparse_header)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/sparse_large_vector.ixx" sparse_header)
 function(eden_sparse_replace old new count)
     string(REPLACE "${old}" "" without "${sparse_header}")
     string(LENGTH "${sparse_header}" before)
@@ -203,7 +203,7 @@ target_sources(shader_recompiler PRIVATE "${PORT_BUILD_DIR}/emit_spirv_context_g
 # log, then SIGSEGV on nvservices). It is reserved like the other large tables instead, sparse
 # (AllocateSparsePages, src/memory_pages.cpp), and each first-level chunk is committed when the
 # table reserves it for a mapping (AllocateLevel), which is the only way a mapping is written.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/multi_level_page_table.inc" mlpt_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/multi_level_page_table.cpp" mlpt_source)
 foreach(mlpt_site
         "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
         "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
@@ -221,26 +221,25 @@ string(REPLACE "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
 string(REPLACE "#else\n    void* base = ptr;\n#endif\n"
     "#else\n    void* base = ptr;\n    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.\n    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);\n    const auto chunk_end = chunk_begin + first_level_chunk_size;\n    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)\n        CommitSparsePage(page);\n    CommitSparsePage(chunk_end - 1);\n#endif\n"
     mlpt_source "${mlpt_source}")
-string(REPLACE "namespace Common {\n"
-    "namespace Common {\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\n"
+string(REPLACE "export namespace Common {\n"
+    "export namespace Common {\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\n"
     mlpt_source "${mlpt_source}")
-string(PREPEND mlpt_source "#include <cstdint>\n")
-file(READ "${PROJECT_SOURCE_DIR}/src/common/multi_level_page_table.cpp" mlpt_unit)
-string(REPLACE "#include \"common/multi_level_page_table.inc\"\n" "${mlpt_source}\n" mlpt_unit "${mlpt_unit}")
+string(REPLACE "module;\n" "module;\n\n#include <cstdint>\n" mlpt_source "${mlpt_source}")
+set(mlpt_unit "${mlpt_source}")
 string(FIND "${mlpt_unit}" "AllocateSparsePages(alloc_size)" mlpt_done)
 if(mlpt_done LESS 0)
     message(FATAL_ERROR "Pinned multi_level_page_table.cpp changed; it no longer includes the .inc as expected.")
 endif()
 write_derived("${PORT_BUILD_DIR}/multi_level_page_table.cpp" "${mlpt_unit}")
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources multi_level_page_table.cpp)
+list(REMOVE_ITEM common_sources memory/multi_level_page_table.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/multi_level_page_table.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 
 # An abandoned fiber stack is not unwound. Empty the by-value weak reference
 # before switching; jump_fcontext returns the live destination supplied by the
 # resumer, under that fiber's guard, just as the initial entry trampoline does.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/fiber.cpp" fiber_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/thread/fiber.cpp" fiber_source)
 string(REPLACE "    to.impl->previous_fiber = weak_from.lock();"
     "    to.impl->previous_fiber = weak_from.lock();\n    ASSERT(to.impl->previous_fiber);\n    weak_from.reset();" fiber_source "${fiber_source}")
 string(REPLACE "    // \"from\" might no longer be valid if the thread was killed\n    if (auto from = weak_from.lock()) {"
@@ -277,7 +276,7 @@ list(REMOVE_ITEM common_sources logging.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/logging.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources fiber.cpp)
+list(REMOVE_ITEM common_sources thread/fiber.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/fiber.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 
@@ -430,16 +429,9 @@ if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     eden_fast_paths_sources()
 endif()
 
-# Patch lookup must not create a large empty record for every compiled block.
-# Keep the upstream implementation and change only its absent-target path.
+# Upstream #4822 now does the sparse patch lookup itself (find, not operator[]): the old
+# workaround that changed its absent-target path is gone.
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/emit_x64.cpp" emitter)
-set(patch_lookup "    const PatchInformation& patch_info = patch_information[target_desc];")
-string(FIND "${emitter}" "${patch_lookup}" patch_lookup_offset)
-if(patch_lookup_offset LESS 0)
-    message(FATAL_ERROR "Pinned JIT patch lookup changed")
-endif()
-string(REPLACE "${patch_lookup}"
-    "    const auto patch = patch_information.find(target_desc);\n    if (patch == patch_information.end()) return;\n    const PatchInformation& patch_info = patch->second;" emitter "${emitter}")
 if(PS5_NATIVE)
     # PS5 has no perf-map writer. Its no-op still evaluates the formatted name.
     string(REPLACE "    PerfMapRegister(entrypoint, code.getCurr(), LocationDescriptorToFriendlyName(descriptor));"
@@ -2916,11 +2908,11 @@ if(PS5_NATIVE)
 ${paths_source}")
     write_derived("${PORT_BUILD_DIR}/path_util.cpp" "${paths_source}")
     get_target_property(common_sources common SOURCES)
-    file(READ "${PROJECT_SOURCE_DIR}/src/common/thread.cpp" thread_source)
+    file(READ "${PROJECT_SOURCE_DIR}/src/common/thread/thread.cpp" thread_source)
     string(REPLACE "void SetCurrentThreadName(const char* name) {"
         "void SetCurrentThreadName(const char* name) {\n    ::Eden::Performance::RegisterWorker(name);" thread_source "${thread_source}")
     write_derived("${PORT_BUILD_DIR}/thread.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${thread_source}")
-    list(REMOVE_ITEM common_sources thread.cpp)
+    list(REMOVE_ITEM common_sources thread/thread.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/thread.cpp")
     # PS5 advertises invariant TSC but no CPUID leaf0x15. The original fallback
     # was inside that leaf's branch, leaving frequency zero on this hardware.

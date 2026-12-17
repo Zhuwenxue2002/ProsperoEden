@@ -3,8 +3,8 @@
 #include "crash_report.h"
 #include "stall_watchdog.h"
 #include "../src/fastmem.h"
-#include "common/cpu_features.h"
-#include "common/sparse_large_vector.h"
+import common;
+import common.memory;
 #include <algorithm>
 #include <string>
 #include <set>

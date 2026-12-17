@@ -2,11 +2,11 @@
 
 ## 上游基座状态
 
-> 核对日期：2026-12-05 · 当前分支：`beta`（L5）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
+> 核对日期：2026-12-17 · 当前分支：`develop`（L6）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
 
 | 基座 | 当前版本/提交 | 状态 | 说明 |
 |---|---|---|---|
-| Eden | `8caacfe`（2026-12-05） | 最新 | L5 目标核心，随 Beta 5 待真机验收 |
+| Eden | `3726c579`（2026-12-15） | 最新 | L6 目标核心，待真机验收 |
 | PS5_Mesa | `75238ae4`（2026-11-17） | 最新 | RADV 驱动 |
 | PS5_Vulkan | `7f492b4c`（2026-11-10） | 最新 | RADV 构建配方 |
 | PS5_PayloadSDK | `b83202be`（2026-09-28） | 保持旧版 | 被 PS5_Vulkan 配方按名称钉住 |
@@ -17,7 +17,7 @@
 | ps5-homebrew-ui | `aed286b8` | 固定 | 仅取主题、字体和音频文件 |
 | HarfBuzz | 15.2.0 | 最新 | 启动器非拉丁文字整形 |
 | pacbrew | v0.41.1 | 最新 | OpenSSL、zlib、libcurl、libpsl |
-| FFmpeg | `c7b5f153` | 跟随 Eden | Eden 的 `cpmfile.json` |
+| FFmpeg | `946fcce07b` | 跟随 Eden | Eden 的 `cpmfile.json` |
 | nlohmann/json | 3.12.0 | 最新 | 端口前端 JSON |
 | compiler-rt | LLVM 18.1.8 | 固定工具链 | emutls 运行时 |
 

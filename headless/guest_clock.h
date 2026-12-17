@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "common/cpu_features.h"
+import common;
 
 namespace Eden::GuestClock {
 inline constexpr std::uint32_t kOne = 1u << 16;                  // rates are 16.16

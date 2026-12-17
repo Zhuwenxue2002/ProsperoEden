@@ -7,7 +7,7 @@
 // were doing can be read offline.
 #include <string>
 #include <format>
-#include "common/common_types.h"
+import common.types;
 #include "common/logging.h"
 #include "core/arm/debug.h"
 

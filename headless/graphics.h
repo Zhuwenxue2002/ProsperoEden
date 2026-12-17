@@ -5,7 +5,7 @@
 #include <future>
 #include <functional>
 #include <string>
-#include "common/frontend/emu_window.h"
+import common.frontend;
 
 namespace VideoCore { class RendererBase; }
 namespace Core { class System; }

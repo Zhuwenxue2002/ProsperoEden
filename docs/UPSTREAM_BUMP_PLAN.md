@@ -298,6 +298,32 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
 Green means everything Layer 4 required, plus the same smoke set on the console. Builds and host
 checks run on GitHub Actions only; the local checkout is not a build environment.
 
+## Layer 6 — Eden's Named Modules port (2026-12-17, in progress)
+
+Layer 5 leaves Eden at `8caacfe`. Eden's master is now `3726c579` (2026-12-06 ~ 12-15, 35
+commits, 1806 files). Two of them are the C++20 Named Modules ports (#4883 common, #4955
+network): 77+8 headers are renamed to `.ixx` (many also moved), and source includes become
+imports. The change touches the paths and exact text the port's glue reads — the 8 Eden
+patches, 24 `headless/*.inc`, 10 `headless/*.cmake` and `tools/prepare-vulkan-port.py` — so
+this layer is L5-like library work, larger.
+
+| Input | Now | Newest | Note |
+|---|---|---|---|
+| Eden (the emulator core) | `8caacfe` 2026-12-05 | `3726c579` 2026-12-15 | 35 commits; two Named Modules ports, 1806 files |
+
+- **What the port follows.** `tools/eden-patches/01-fast-file-reads.diff` is rewritten
+  (`file.h` → `file.ixx`, include blocks changed); `tools/prepare-vulkan-port.py` follows
+  `emu_window.h` → `emu_window.ixx` and the `common/frontend` import; `headless/CMakeLists.txt`
+  and its cmake helpers read the moved `common/memory`, `common/thread` and `network/*.ixx`
+  files and their new text; `headless`'s own common/network includes become imports.
+- **FFmpeg moves with Eden.** `cpmfile.json` changes the FFmpeg pin `c7b5f1537d` → `946fcce07b`
+  (#4935), so `tools/deps.json`, `tools/prepare-build.sh` and
+  `tools/build-headless-ffmpeg.sh` change too. The Qt version change is desktop-only.
+- **Still to adapt.** Several CMake text anchors around `kernel.cpp`, `gpu_thread.h`,
+  `gpu.cpp`, `common/net/net.cpp` and `network/network.h` no longer match; upstream's
+  #4822 also makes the old JIT patch-lookup workaround unnecessary.
+- Status: pin and first glue edits only; not built or tested on a console yet.
+
 ## The pin sweep, so nothing is missed
 
 A git input's pin lives in five places in this repository, and `make deps-status` only knows about

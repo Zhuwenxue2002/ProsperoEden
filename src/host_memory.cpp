@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "common/host_memory.h"
+import common.memory;
 #include "fastmem.h"
 #include <algorithm>
 #include <atomic>

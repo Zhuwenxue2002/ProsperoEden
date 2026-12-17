@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "common/sparse_large_vector.h"
+import common.memory;
 
 namespace Common {
 void* ReserveMemoryRange(std::size_t size) noexcept;

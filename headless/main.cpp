@@ -71,14 +71,13 @@ extern "C" std::int32_t sceKernelAvailableFlexibleMemorySize(std::size_t*);
 #include <malloc.h>
 #include "mock_devices.h"
 #endif
-#include "common/fs/path_util.h"
+import common.fs;
 #include "common/logging.h"
 #include "common/scope_exit.h"
-#include "common/settings.h"
+import common.settings;
 #include "core/core.h"
 #include "core/cpu_manager.h"
-#include "common/frontend/emu_window.h"
-#include "common/frontend/graphics_context.h"
+import common.frontend;
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/frontend/applets.h"
 #include "core/file_sys/registered_cache.h"
@@ -98,7 +97,7 @@ extern "C" std::int32_t sceKernelAvailableFlexibleMemorySize(std::size_t*);
 #pragma GCC diagnostic pop
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
-#include "common/page_table.h"
+import common.memory;
 #include "core/hle/kernel/k_process.h"  // every build: the game's code address (jit_list.h)
 #ifdef PS5_NATIVE
 #include "core/hle/kernel/k_thread.h"

@@ -9,7 +9,7 @@
 #include <bit>
 #include <cstdio>
 #include <optional>
-#include "common/settings.h"
+import common.settings;
 #include "core/frontend/applets/controller.h"
 #include "devices.h"
 #include "diagnostics.h"
