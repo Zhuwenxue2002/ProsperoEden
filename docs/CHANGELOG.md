@@ -2,9 +2,13 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
-## Unreleased
+## v1.005.006
 
-- **Game names in the language the game uses.** The Library shows a game's name in the language it will use (Settings > Language or the game's own), preferring the update's name for that language (including a compressed NACP title table) and falling back to the game's own; a game without that name keeps the first name it had.
+Beta 5 of the L5 rebuild. PS5 hardware validation is pending for this package.
+
+- **Game names in the language the game uses.** The Library shows a game's name in the language it will use (Settings > Language or the game's own), preferring the update's name for that language (including a compressed NACP title table) and falling back to the game's own. A game without that name keeps its existing display name.
+- **In-game shortcuts.** Settings lists the in-game shortcuts. Exiting a game uses a hold gesture, with on-screen feedback for the exit hold and changes made through the shortcuts.
+- **OpenSSL build compatibility.** Fixed the OpenSSL 4.0 version check in the port's compatibility patch.
 
 ## v1.005.005
 
