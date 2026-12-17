@@ -2979,10 +2979,10 @@ if(PS5_NATIVE)
     # places these BEFORE paths at the head of the target's system include group; add the
     # generated directory through COMPILE_OPTIONS as a plain -I before sysroot flags instead,
     # so a source-tree header cannot shadow an override for #include "name".
-    target_compile_options(video_core PRIVATE
-        "-I${PORT_BUILD_DIR}/include"
-        "-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/present"
-        "-I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan")
+    # COMPILE_FLAGS (unlike COMPILE_OPTIONS) is placed ahead of all -I groups and cached in the
+    # generated build files, so the overrides win for every video_core translation unit.
+    set_property(TARGET video_core APPEND_STRING PROPERTY COMPILE_FLAGS
+        " -I${PORT_BUILD_DIR}/include -I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan/present -I${PORT_BUILD_DIR}/include/video_core/renderer_vulkan")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
