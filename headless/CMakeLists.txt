@@ -2971,13 +2971,12 @@ if(PS5_NATIVE)
     list(REMOVE_ITEM common_sources net/net.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/net.cpp")
     set_property(TARGET common PROPERTY SOURCES "${common_sources}")
-    # Prefer this build's matching decoder headers over the C dependency
-    # bundle's older FFmpeg headers exposed through OpenSSL's include root.
-    target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
     # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
-    # must win over the source tree for the compile too, not only for clang-scan-deps: the
-    # preprocessor ignores -isystem for explicitly included names, so this has to stay first.
-    target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
+    # and the matching FFmpeg decoder headers must win over the source tree and the C
+    # dependency bundle. Target-level BEFORE PRIVATE paths are emitted as -isystem by CMake,
+    # and clang then prefers src/ for #include "name"; directory-level include_directories(BEFORE)
+    # stays a plain -I ahead of them.
+    include_directories(BEFORE "${PORT_BUILD_DIR}/include" "${FFmpeg_INCLUDE_DIR}")
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
