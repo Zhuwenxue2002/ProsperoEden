@@ -16,12 +16,19 @@ def adapt(relative, destination, replacements):
     # Generated adapter copies include the overridden headers by absolute path: source include
     # directories precede the generated ones, so a relative include of a shadowed header would
     # bring the source declaration instead of the override the adapter is written against.
-    if (destination.endswith('.cpp') and path.parent == output):
+    if path == output:
         for header in ('video_core/renderer_vulkan/vk_blit_screen.h',
                        'video_core/renderer_vulkan/present/window_adapt_pass.h',
                        'video_core/renderer_vulkan/renderer_vulkan.h'):
             text = text.replace(f'#include "{header}"',
                                 f'#include "{output}/include/{header}"')
+        # Source headers (filters.h, renderer_vulkan.h) include the shadowed headers
+        # relatively. Lead every generated adapter with the generated copies so their
+        # #pragma once is seen before the source paths are searched.
+        text = (f'#include "{output}/include/video_core/renderer_vulkan/vk_blit_screen.h"\n'
+                f'#include "{output}/include/video_core/renderer_vulkan/renderer_vulkan.h"\n'
+                f'#include "{output}/include/video_core/renderer_vulkan/present/window_adapt_pass.h"\n'
+                + text)
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
