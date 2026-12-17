@@ -1739,7 +1739,7 @@ for name, index, expected in (
 # Lossless.dll would say so.
 adapt('src/video_core/renderer_vulkan/present/lsfg_shaders.cpp', 'vulkan_lsfg_shaders.cpp', [
     ('#include "video_core/vulkan_common/vulkan_device.h"',
-     '#include <string>\n#include "common/settings.h"\n#include "video_core/vulkan_common/vulkan_device.h"\n#include "diagnostics.h"'),
+     '#include <string>\nimport common.settings;\n#include "video_core/vulkan_common/vulkan_device.h"\n#include "diagnostics.h"'),
     ("""    if (!device.IsVulkanMemoryModelSupported() || !device.HasNullDescriptor() ||
         !device.IsFloat16Supported()) {
         return;
