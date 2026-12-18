@@ -2358,6 +2358,7 @@ add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_hap
 target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(eden-pad PUBLIC common)
 target_compile_options(eden-pad PRIVATE -fno-rtti $<$<BOOL:${PS5_NATIVE}>:-femulated-tls>)
+set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp" "${EDEN_PORT_DIR}/audio_volume.cpp")
 # A named module for the PS5 audio adapter: see headless/audio.cpp.
 target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
@@ -3004,6 +3005,9 @@ if(PS5_NATIVE)
     write_derived("${PORT_BUILD_DIR}/bis_factory.cpp" "${bis_source}")
     list(REMOVE_ITEM core_sources file_sys/bis_factory.cpp)
     list(APPEND core_sources "${PORT_BUILD_DIR}/bis_factory.cpp")
+    if(NOT "${EDEN_PORT_DIR}/game_folder_vfs.cpp" IN_LIST core_sources)
+        list(APPEND core_sources "${EDEN_PORT_DIR}/game_folder_vfs.cpp")
+    endif()
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/filesystem.cpp" fs_service)
     string(REPLACE "nand_directory, std::move(load_directory), std::move(dump_directory));"
         "nand_directory, std::move(load_directory), std::move(dump_directory), vfs.OpenDirectory(Eden::AssetsPath(\"firmware\"), FileSys::OpenMode::Read));" fs_service "${fs_service}")
