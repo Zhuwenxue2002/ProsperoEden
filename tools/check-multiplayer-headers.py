@@ -11,7 +11,7 @@ def ninja(*args):
                           capture_output=True, text=True, check=True).stdout
 
 active = {line.split(': ', 1)[0] for line in ninja('targets', 'all').splitlines()}
-headers = ('network/packet.h', 'network/room_member.h',
+headers = ('network/packet.ixx', 'network/room_member.ixx',
            'core/internal_network/sockets.h', 'core/internal_network/socket_proxy.h',
            'core/hle/service/sockets/bsd.h')
 seen = dict.fromkeys(headers, 0)
