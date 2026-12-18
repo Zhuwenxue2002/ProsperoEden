@@ -890,5 +890,7 @@ void FreeSparsePages(void* base, std::size_t size) noexcept { Common::FreeSparse
 void CommitSparsePage(std::uintptr_t page) noexcept { Common::CommitSparsePage(page); }
 void DecommitVectorPage(std::uintptr_t page) noexcept { Common::DecommitVectorPage(page); }
 bool SparseTablesAvailable() noexcept { return Common::SparseTablesAvailable(); }
+#ifdef PS5_NATIVE
 std::int64_t DirectMemoryStart(const void* pointer) noexcept { return Common::DirectMemoryStart(pointer); }
+#endif
 } // namespace CommonMemoryGlobal
