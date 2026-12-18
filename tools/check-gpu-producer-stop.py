@@ -26,7 +26,7 @@ using CommandData=int;
 struct Item { int command{}; u64 fence{}; bool block{}; };
 struct ThreadManager {
  struct { std::mutex write_lock; u64 last_fence{}; std::atomic<u64> signaled_fence{};
-          Common::SPSCQueue<Item,2> queue; std::condition_variable_any cv; } state;
+          Common::BoundedSPSCQueue<Item,2> queue; std::condition_variable_any cv; } state;
  std::stop_source stop_source;
  u64 PushCommand(CommandData&&,bool,bool);
  // The worker file defines these after PushCommand; here there is no worker to end.
@@ -70,6 +70,11 @@ int main() {
 '''
 with tempfile.TemporaryDirectory() as tmp:
  p=Path(tmp)/'check.cpp';p.write_text(code);exe=Path(tmp)/'check'
- subprocess.run(['c++','-std=c++20','-pthread','-fsanitize=address,undefined','-I'+str(cache/'source/src'),str(p),'-o',str(exe)],check=True)
+ queue=(cache/'source/src/common/thread/bounded_threadsafe_queue.ixx').read_text()
+ queue=queue.replace('module;\n','').replace('export module common.thread:bounded_queue;','')
+ queue=queue.replace('export namespace Common','namespace Common')
+ (Path(tmp)/'common').mkdir()
+ (Path(tmp)/'common/bounded_threadsafe_queue.h').write_text(queue)
+ subprocess.run(['c++','-std=c++20','-pthread','-fsanitize=address,undefined','-I'+str(tmp),'-I'+str(cache/'source/src'),str(p),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=10)
 print('GPU producer cancellation: PASS full queue, ordered contents, stopped enqueue and fence wait')
