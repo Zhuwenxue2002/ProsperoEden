@@ -2357,7 +2357,7 @@ add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_hap
     "${PROJECT_SOURCE_DIR}/src/input_common/drivers/virtual_gamepad.cpp")
 target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(eden-pad PUBLIC common)
-target_compile_options(eden-pad PRIVATE -fno-rtti $<$<BOOL:${PS5_NATIVE}>:-femulated-tls>)
+target_compile_options(eden-pad PRIVATE -fno-rtti $<$<BOOL:${PS5_NATIVE}>:-femulated-tls> -mcx16)
 set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp" "${EDEN_PORT_DIR}/audio_volume.cpp")
 # A named module for the PS5 audio adapter: see headless/audio.cpp.
