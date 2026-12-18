@@ -183,13 +183,6 @@ eden_sparse_replace("inline const u64 HostPageMask = ~(HostPageSize - 1);"
 # Eden tests the result; CommitSparsePage has none (it ends the app when memory runs out).
 eden_sparse_replace("mprotect(reinterpret_cast<void*>(page), HostPageSize, PROT_READ | PROT_WRITE)"
     "(CommitSparsePage(page), 0)" 1)
-# The PS5 memory backend (src/memory_pages.cpp) is a common.memory module unit now. Its entry
-# points used outside the module (headless, core, dynarmic, and the derived kernel sources) are
-# exported here; those translation units import common.memory instead of declaring the names
-# themselves.
-eden_sparse_replace("#include <cstring>\n" "#include <cstring>\n#include <cstdint>\n" 1)
-eden_sparse_replace("void FreeMemoryPages(void* base, std::size_t size) noexcept;"
-    "void FreeMemoryPages(void* base, std::size_t size) noexcept;\nvoid FreeMemoryPages(void* base) noexcept;\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\nbool SparseTablesAvailable() noexcept;\nvoid CommitGuestMemory(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid CommitGuestMemoryOnHandOut(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid FillGuestMemory(std::uint8_t* at, int fill, std::size_t bytes) noexcept;\nvoid GuestMemoryFreed(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid SetGuestMemoryService(bool on, bool scan, bool dedup) noexcept;\nvoid SetGuestMemoryFine(bool on) noexcept;\nvoid* MapExecutableAlias(void* pointer, std::size_t size) noexcept;\nvoid SparseUsage(std::size_t* reserved, std::size_t* committed) noexcept;\nvoid* ReserveMemoryRange(std::size_t size) noexcept;\nbool CommitMemoryRange(void* address, std::size_t size) noexcept;\nvoid* ReserveCodeRange(std::size_t size, void** executable) noexcept;\nbool CommitCodeRange(const void* executable, std::size_t bytes) noexcept;\nbool FreeCodeRange(void* executable) noexcept;" 1)
 # A vector can carry a mirror mirror_index entries further on (the JIT's direct page table,
 # headless/jit-page-table.cmake): committing a page of the first part commits its mirror first,
 # so a write of an entry may always write its mirror.
@@ -197,22 +190,18 @@ eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {
     "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n" 1)
 eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
-# The Fastmem API host_memory.cpp defines is exported from the same module: its outside
-# callers (main, performance) import common.memory instead of including src/fastmem.h for it.
-string(APPEND sparse_header "\nexport namespace Eden::Fastmem {\n"
-    "struct Stats {\n"
-    "    std::uint64_t window, mapped_pages, aliased_chunks, direct_reads, direct_writes;\n"
-    "    std::uint64_t map_calls, unmap_calls, protect_calls;\n"
-    "    std::uint64_t kernel_calls, kernel_ns, failures, large_blocks;\n"
-    "};\n"
-    "void Request(bool enabled) noexcept;\n"
-    "bool Requested() noexcept;\n"
-    "void RequestLarge(bool enabled) noexcept;\n"
-    "Stats WindowStats() noexcept;\n"
-    "}\n")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
 eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
+# common.memory's PE partition: the memory backend's exported API (headless/eden_memory.ixx).
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/memory_module.ixx" memory_module_source)
+string(REPLACE "export import :host_memory;" "export import :host_memory;\nexport import :eden_memory;" memory_module_source "${memory_module_source}")
+if(NOT memory_module_source MATCHES "export import :eden_memory;")
+    message(FATAL_ERROR "Pinned common.memory module interface changed")
+endif()
+write_derived("${PORT_BUILD_DIR}/modules/common/memory/memory_module.ixx" "${memory_module_source}")
+eden_module_override(common common_modules "(^|/)memory_module\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/memory_module.ixx")
+target_sources(common PUBLIC FILE_SET common_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/eden_memory.ixx")
 include("${EDEN_PORT_DIR}/jit-page-table.cmake")
 
 # A pixel shader's colour that is not a number (NaN) is written as zero. The guest's shaders
