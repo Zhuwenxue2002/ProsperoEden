@@ -298,7 +298,7 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
 Green means everything Layer 4 required, plus the same smoke set on the console. Builds and host
 checks run on GitHub Actions only; the local checkout is not a build environment.
 
-## Layer 6 — Eden's Named Modules port (2026-12-17, in progress)
+## Layer 6 — Eden's Named Modules port (2026-12-18, Release build green)
 
 Layer 5 leaves Eden at `8caacfe`. Eden's master is now `3726c579` (2026-12-06 ~ 12-15, 35
 commits, 1806 files). Two of them are the C++20 Named Modules ports (#4883 common, #4955
@@ -326,7 +326,7 @@ this layer is L5-like library work, larger.
   unnecessary and it is removed. `eden_module_override()` replaces the CXX_MODULES file-set
   entries for `common.frontend:emu_window`, `common.memory:sparse_large_vector`,
   `common.memory:page_table` and `common.container:slot_vector` with derived `.ixx` copies.
-- Status: pin and glue edits only; not built or tested on a console yet.
+- Status: Release build green on `4b24efa` (run 50283951031); PS5 console validation pending.
 
 ## The pin sweep, so nothing is missed
 
