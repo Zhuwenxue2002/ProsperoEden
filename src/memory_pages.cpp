@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+module;
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -56,6 +58,8 @@ std::int32_t sceKernelEnableDmemAliasing();
 int sceKernelDebugOutText(int, const char*);
 }
 #endif
+
+module common.memory;
 
 namespace Common {
 namespace {
