@@ -8,6 +8,7 @@ scratch = Path((root / '.local/headless-cache').read_text().strip())
 code = (scratch / 'native-local/headless/block_of_code.cpp').read_text()
 assert ', EdenJitAllocator())' in code
 source = r'''
+#include <cstddef>
 // The allocator's header calls Common memory entry points exported by common.memory;
 // the host check compiles them from memory_pages.cpp instead of importing the module.
 namespace Common {
