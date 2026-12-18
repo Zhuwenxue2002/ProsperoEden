@@ -150,7 +150,7 @@ endif()
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources memory/host_memory.cpp memory/sparse_large_vector.cpp)
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
-target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp" "${PORT_ROOT}/src/memory_module_bridge.cpp")
+target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp")
 
 # Eden's large tables (the guest page table, the GPU's address tables) stay sparse on the PS5:
 # their vector reserves its range with AllocateSparsePages and announces a first write to
@@ -184,7 +184,7 @@ eden_sparse_replace("inline const u64 HostPageMask = ~(HostPageSize - 1);"
 eden_sparse_replace("mprotect(reinterpret_cast<void*>(page), HostPageSize, PROT_READ | PROT_WRITE)"
     "(CommitSparsePage(page), 0)" 1)
 eden_sparse_replace("void FreeMemoryPages(void* base, std::size_t size) noexcept;"
-    "void FreeMemoryPages(void* base, std::size_t size) noexcept;\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\nbool SparseTablesAvailable() noexcept;" 1)
+    "void FreeMemoryPages(void* base, std::size_t size) noexcept;\nvoid FreeMemoryPages(void* base) noexcept;\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\nbool SparseTablesAvailable() noexcept;\nvoid* AllocateGuestMemory(std::size_t size) noexcept;\nvoid* AllocateGuestMemoryWhereUsed(std::size_t size) noexcept;\nvoid FreeGuestMemory(void* base, std::size_t size) noexcept;\nvoid ClearGuestMemory(std::uint8_t* at, std::uint64_t offset, std::size_t bytes, int fill) noexcept;\nvoid CommitGuestMemory(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid CommitGuestMemoryOnHandOut(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid FillGuestMemory(std::uint8_t* at, int fill, std::size_t bytes) noexcept;\nvoid GuestMemoryFreed(std::uint64_t offset, std::size_t bytes) noexcept;\nvoid SetGuestMemoryService(bool on, bool scan, bool dedup) noexcept;\nvoid SetGuestMemoryFine(bool on) noexcept;\nvoid* MapExecutableAlias(void* pointer, std::size_t size) noexcept;\nvoid SparseUsage(std::size_t* reserved, std::size_t* committed) noexcept;\nvoid* ReserveMemoryRange(std::size_t size) noexcept;\nbool CommitMemoryRange(void* address, std::size_t size) noexcept;\nvoid* ReserveCodeRange(std::size_t size, void** executable) noexcept;\nbool CommitCodeRange(const void* executable, std::size_t bytes) noexcept;\nbool FreeCodeRange(void* executable) noexcept;" 1)
 # A vector can carry a mirror mirror_index entries further on (the JIT's direct page table,
 # headless/jit-page-table.cmake): committing a page of the first part commits its mirror first,
 # so a write of an entry may always write its mirror.
@@ -328,7 +328,7 @@ target_include_directories(dynarmic BEFORE PUBLIC "${PORT_BUILD_DIR}/include")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${code_relative}.cpp" code_source)
 include("${EDEN_PORT_DIR}/jit-alias.cmake")
     string(REPLACE "#include \"dynarmic/backend/x64/block_of_code.h\""
-        "#include \"dynarmic/backend/x64/block_of_code.h\"\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
+        "#include \"dynarmic/backend/x64/block_of_code.h\"\n#define EDEN_JIT_ALLOCATOR_IMPORTED_COMMON_MEMORY 1\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
     string(REPLACE "        , nullptr)\n    , constant_pool"
         "        , EdenJitAllocator())\n    , constant_pool" code_source "${code_source}")
 if(PS5_NATIVE)
@@ -1932,9 +1932,9 @@ endif()
 string(REPLACE "${guest_backing_site}"
     "        DeriveInitialMemoryLayout();\n        for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {\n            const u64 dram = Core::DramMemoryMap::Base;\n            if (region.IsDerivedFrom(KMemoryRegionType_DramUserPool) || region.GetLastAddress() < dram) continue;\n            const u64 start = std::max<u64>(region.GetAddress(), dram);\n            ::Common::CommitGuestMemory(start - dram, region.GetLastAddress() - start + 1);\n        }\n        Init::InitializeSlabHeaps(system, *memory_layout);"
     kernel_source "${kernel_source}")
-string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nnamespace Common { void CommitGuestMemory(std::uint64_t offset, std::size_t bytes) noexcept; }\n")
+string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_memory_manager.cpp" pool_source)
-string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nnamespace Common { void CommitGuestMemoryOnHandOut(std::uint64_t offset, std::size_t bytes) noexcept; void FillGuestMemory(std::uint8_t* at, int fill, std::size_t bytes) noexcept; }\n")
+string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nimport common.memory;\n")
 # Its two places: a run of pages in one piece, and the blocks of a page group.
 set(continuous_site "    // If we failed to allocate, quit now.\n    if (allocated_block == 0) {\n        return 0;\n    }\n")
 set(group_site "                KPhysicalAddress allocated_block = cur_manager->AllocateBlock(index, random);\n                if (allocated_block == 0) {\n                    break;\n                }\n")
@@ -1970,7 +1970,7 @@ endif()
 string(REPLACE "${page_heap_free_site}"
     "${page_heap_free_site}    ::Common::GuestMemoryFreed(GetInteger(addr) - Core::DramMemoryMap::Base, num_pages * PageSize);\n"
     page_heap_source "${page_heap_source}")
-string(PREPEND page_heap_source "#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nnamespace Common { void GuestMemoryFreed(std::uint64_t offset, std::size_t bytes) noexcept; }\n")
+string(PREPEND page_heap_source "#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 write_derived("${PORT_BUILD_DIR}/k_page_heap.cpp" "${page_heap_source}")
 get_target_property(pool_core_sources core SOURCES)
 list(REMOVE_ITEM pool_core_sources hle/kernel/k_memory_manager.cpp hle/kernel/k_page_heap.cpp)

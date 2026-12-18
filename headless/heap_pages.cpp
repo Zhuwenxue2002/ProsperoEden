@@ -2,11 +2,6 @@
 import common.memory;
 #include <cstddef>
 
-namespace Common {
-void* ReserveMemoryRange(std::size_t size) noexcept;
-bool CommitMemoryRange(void* address, std::size_t size) noexcept;
-} // namespace Common
-
 // Reuse the qualified, owned direct-memory backend for the C mspace heap.
 extern "C" void* eden_heap_pages(std::size_t size) {
     return Common::AllocateMemoryPages(size);

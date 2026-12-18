@@ -11,6 +11,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <xbyak/xbyak.h>
+#ifdef EDEN_JIT_ALLOCATOR_IMPORTED_COMMON_MEMORY
+// block_of_code.cpp imports the common.memory module; its exported declarations are in scope.
+import common.memory;
+#else
 namespace Common {
 void* AllocateMemoryPages(std::size_t) noexcept;
 void FreeMemoryPages(void*) noexcept;
@@ -20,6 +24,7 @@ void* ReserveCodeRange(std::size_t, void** executable) noexcept;
 bool CommitCodeRange(const void* executable, std::size_t bytes) noexcept;
 bool FreeCodeRange(void* executable) noexcept;
 }
+#endif
 // Separate RW/NX and RX views avoid changing page permissions per compiled block.
 // Unsupported native JIT allocation falls back to the qualified owned W^X path.
 inline Xbyak::Allocator* EdenJitAllocator() {

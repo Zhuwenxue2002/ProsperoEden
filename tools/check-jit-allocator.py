@@ -174,11 +174,16 @@ int main() {
 with tempfile.TemporaryDirectory() as temp:
     cpp=Path(temp)/'check.cpp'; exe=Path(temp)/'check'
     cpp.write_text(source)
+    # memory_pages.cpp is a common.memory module unit now; the host check compiles it as a
+    # plain translation unit, so strip the module declarations from a temp copy.
+    pages = (root/'src/memory_pages.cpp').read_text()
+    pages = pages.replace('module;\n', '', 1).replace('module common.memory;\n', '', 1)
+    (Path(temp)/'memory_pages.cpp').write_text(pages)
     for native_mock in (False, True):
         subprocess.run(['clang++-18','-std=c++20','-O2','-I'+str(root/'headless'),
             '-I'+str(scratch/'native-local/headless/include'),
             '-I'+str(scratch/'source/.cache/cpm/xbyak/v7.40.1'),str(cpp),
             *(['-DEDEN_JIT_ALIAS_NATIVE=1','-DPS5_NATIVE=1','-Wl,--wrap=mprotect'] if native_mock else []),
-            str(root/'src/memory_pages.cpp'),'-o',str(exe)],check=True)
+            str(Path(temp)/'memory_pages.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True, cwd=temp)
 print('Production JIT aliases: 512/64/64/16 MiB, overflow, RX write/RW execute faults, live rewrite, a cache that takes its memory as it fills, both-view release and native API partial-failure cleanup PASS (host backend/mocked native APIs)')

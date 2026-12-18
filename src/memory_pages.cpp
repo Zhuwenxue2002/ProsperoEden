@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+module;
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,6 +25,8 @@
 #include <vector>
 
 #include "fastmem.h"
+
+module common.memory;
 
 #ifdef PS5_NATIVE
 // Keep CPU heaps/tables and JIT views out of RADV's high-word-2 GPU window.
@@ -874,23 +878,3 @@ void CodeRangeUsage(std::size_t* reserved, std::size_t* committed) noexcept {
     *committed = code_committed.load(std::memory_order_relaxed);
 }
 } // namespace Common
-
-// Aliases for the common.memory module wrappers (memory_module_bridge.cpp): module common.memory's
-// code refers to these by module linkage; the module copies forward to these global definitions.
-namespace CommonMemoryGlobal {
-void* AllocateMemoryPages(std::size_t size) noexcept { return Common::AllocateMemoryPages(size); }
-void FreeMemoryPages(void* base, std::size_t size) noexcept { Common::FreeMemoryPages(base, size); }
-void* AllocateGuestMemory(std::size_t size) noexcept { return Common::AllocateGuestMemory(size); }
-void* AllocateGuestMemoryWhereUsed(std::size_t size) noexcept { return Common::AllocateGuestMemoryWhereUsed(size); }
-void FreeGuestMemory(void* base, std::size_t size) noexcept { Common::FreeGuestMemory(base, size); }
-void ClearGuestMemory(std::uint8_t* at, std::uint64_t offset, std::size_t bytes, int fill) noexcept { Common::ClearGuestMemory(at, offset, bytes, fill); }
-void CommitGuestMemory(std::uint64_t offset, std::size_t bytes) noexcept { Common::CommitGuestMemory(offset, bytes); }
-void* AllocateSparsePages(std::size_t size) noexcept { return Common::AllocateSparsePages(size); }
-void FreeSparsePages(void* base, std::size_t size) noexcept { Common::FreeSparsePages(base, size); }
-void CommitSparsePage(std::uintptr_t page) noexcept { Common::CommitSparsePage(page); }
-void DecommitVectorPage(std::uintptr_t page) noexcept { Common::DecommitVectorPage(page); }
-bool SparseTablesAvailable() noexcept { return Common::SparseTablesAvailable(); }
-#ifdef PS5_NATIVE
-std::int64_t DirectMemoryStart(const void* pointer) noexcept { return Common::DirectMemoryStart(pointer); }
-#endif
-} // namespace CommonMemoryGlobal
