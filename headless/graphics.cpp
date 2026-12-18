@@ -19,6 +19,7 @@
 #include <utility>
 #include <time.h>
 #include "hud.h"
+#include "storage_paths.h"
 #include "loading_art.h"
 import network;
 #include "loading_scene_glsl.h"
