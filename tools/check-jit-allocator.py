@@ -9,6 +9,14 @@ code = (scratch / 'native-local/headless/block_of_code.cpp').read_text()
 assert ', EdenJitAllocator())' in code
 source = r'''
 #include "jit-allocator.h"
+namespace Common {
+void* AllocateMemoryPages(std::size_t) noexcept;
+void FreeMemoryPages(void*) noexcept;
+void* MapExecutableAlias(void*, std::size_t) noexcept;
+void* ReserveCodeRange(std::size_t, void**) noexcept;
+bool CommitCodeRange(const void*, std::size_t) noexcept;
+bool FreeCodeRange(void*) noexcept;
+}
 #include <cassert>
 #include <cerrno>
 #include <limits>

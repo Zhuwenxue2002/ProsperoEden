@@ -27,6 +27,7 @@ module common.memory;
 import common.types;
 import common;
 import :host_memory;
+import :sparse_large_vector;
 #include "fastmem.h"
 
 #ifdef PS5_NATIVE
@@ -539,8 +540,6 @@ private:
     }
 };
 } // namespace
-
-extern "C" void EdenFastmemRequest(bool enabled) noexcept { window_requested = enabled; }
 
 namespace Eden::Fastmem {
 void Request(bool enabled) noexcept { window_requested = enabled; }

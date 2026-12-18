@@ -806,7 +806,7 @@ int main(int argc, char** argv) {
         Eden::Performance::SetSecondaryPlacement(backend == Eden::GraphicsBackend::Vulkan);
         // A32 fastmem window (direct JIT accesses to aliased guest memory): opt-in with dev-settings
         // fastmem=on; on the console it is slower than the page-table path.
-        Eden::Fastmem::EdenFastmemRequest(false);
+        Eden::Fastmem::Request(false);
 #ifdef EDEN_DEV_VULKAN
         Settings::values.async_presentation = backend == Eden::GraphicsBackend::Vulkan;
         // Exercise upstream's checked initialization error, never an invalid pointer.
@@ -850,7 +850,7 @@ int main(int argc, char** argv) {
                 } else if (entry == "placement=off") {
                     Eden::Performance::SetSecondaryPlacement(false);
                 } else if (entry == "fastmem=off" || entry == "fastmem=on") {
-                    Eden::Fastmem::EdenFastmemRequest(entry.ends_with("on"));
+                    Eden::Fastmem::Request(entry.ends_with("on"));
                 } else if (entry == "fastmem_large=off") {
                     // Window aliases stay 16 KiB mappings, never 2 MiB ones.
                     Eden::Fastmem::RequestLarge(false);

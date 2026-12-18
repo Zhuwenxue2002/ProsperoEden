@@ -197,6 +197,19 @@ eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {
     "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n" 1)
 eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
+# The Fastmem API host_memory.cpp defines is exported from the same module: its outside
+# callers (main, performance) import common.memory instead of including src/fastmem.h for it.
+string(APPEND sparse_header "\nexport namespace Eden::Fastmem {\n"
+    "struct Stats {\n"
+    "    std::uint64_t window, mapped_pages, aliased_chunks, direct_reads, direct_writes;\n"
+    "    std::uint64_t map_calls, unmap_calls, protect_calls;\n"
+    "    std::uint64_t kernel_calls, kernel_ns, failures, large_blocks;\n"
+    "};\n"
+    "void Request(bool enabled) noexcept;\n"
+    "bool Requested() noexcept;\n"
+    "void RequestLarge(bool enabled) noexcept;\n"
+    "Stats WindowStats() noexcept;\n"
+    "}\n")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
 eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
@@ -333,7 +346,7 @@ target_include_directories(dynarmic BEFORE PUBLIC "${PORT_BUILD_DIR}/include")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${code_relative}.cpp" code_source)
 include("${EDEN_PORT_DIR}/jit-alias.cmake")
     string(REPLACE "#include \"dynarmic/backend/x64/block_of_code.h\""
-        "#include \"dynarmic/backend/x64/block_of_code.h\"\n#define EDEN_JIT_ALLOCATOR_IMPORTED_COMMON_MEMORY 1\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
+        "#include \"dynarmic/backend/x64/block_of_code.h\"\nimport common.memory;\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
     string(REPLACE "        , nullptr)\n    , constant_pool"
         "        , EdenJitAllocator())\n    , constant_pool" code_source "${code_source}")
 if(PS5_NATIVE)
