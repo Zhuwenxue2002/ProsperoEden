@@ -49,7 +49,7 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `3726c5790d2225f0ea06f6b4cf36261968f108e6` (GitHub mirror archive), with
+- **Eden** at commit `8aeb5cdd3d727b3040d5da1f230b005f35a3c577` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them

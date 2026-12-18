@@ -22,7 +22,7 @@ scratch=$(cat .local/headless-cache)
 [[ "$(cat "$scratch/owner")" == "$root" ]] || { echo "Build cache $scratch belongs to another checkout" >&2; exit 1; }
 
 eden="$scratch/source"
-eden_archive=eden-3726c579.tar.gz
+eden_archive=eden-8aeb5cdd.tar.gz
 # A tree unpacked from another archive is the source of another Eden revision: it is unpacked
 # again (Eden's package cache, downloads only, is kept). A tree left from before an update of
 # the pin was built as if it were the new one, and what Eden had changed went unseen.
@@ -35,7 +35,7 @@ if [[ ! -f $eden/CMakeLists.txt || $(cat "$eden/.unpacked-from" 2>/dev/null) != 
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
     printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' '3726c5790d2225f0ea06f6b4cf36261968f108e6' > "$eden/GIT-COMMIT"
+printf '%s\n' '8aeb5cdd3d727b3040d5da1f230b005f35a3c577' > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # Fixes to Eden's own source (tools/eden-patches, in name order), each applied once. The
 # build calls the same helper, so a clean cache cannot build an unpatched tree.

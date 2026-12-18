@@ -5,11 +5,11 @@
       "name": "eden",
       "about": "Eden emulator source at the pinned commit (GitHub mirror archive)",
       "kind": "archive",
-      "url": "https://github.com/eden-emulator/mirror/archive/3726c5790d2225f0ea06f6b4cf36261968f108e6.tar.gz",
-      "sha256": "d172414b5d401939694a6b5c79107d6496461c7284e87c239f2a8948e7413d4c",
-      "save": ".deps/eden-3726c579.tar.gz",
+      "url": "https://github.com/eden-emulator/mirror/archive/8aeb5cdd3d727b3040d5da1f230b005f35a3c577.tar.gz",
+      "sha256": "3e67d6a42ee23dbb8fb96115853921e930be126de1a4ce551ea8689ab8368a10",
+      "save": ".deps/eden-8aeb5cdd.tar.gz",
       "extract": ".deps",
-      "creates": ".deps/mirror-3726c5790d2225f0ea06f6b4cf36261968f108e6/CMakeLists.txt"
+      "creates": ".deps/mirror-8aeb5cdd3d727b3040d5da1f230b005f35a3c577/CMakeLists.txt"
     },
     {
       "name": "ffmpeg",
