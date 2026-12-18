@@ -150,7 +150,7 @@ endif()
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources memory/host_memory.cpp memory/sparse_large_vector.cpp)
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
-target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp")
+target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp" "${PORT_ROOT}/src/memory_module_bridge.cpp")
 
 # Eden's large tables (the guest page table, the GPU's address tables) stay sparse on the PS5:
 # their vector reserves its range with AllocateSparsePages and announces a first write to
