@@ -2977,6 +2977,8 @@ if(PS5_NATIVE)
     # Generated override headers must win for quoted includes inside the port's own headers
     # and sources; -iquote is searched before all -I directories (and before -isystem).
     target_compile_options(video_core PRIVATE "-iquote${PORT_BUILD_DIR}/include")
+    # Same for the core target's generated header overrides (server_manager.h etc.).
+    target_compile_options(core PRIVATE "-iquote${PORT_BUILD_DIR}/include")
     # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
     # are included by absolute path from the generated adapters (prepare-vulkan-port.py);
     # source headers still include the source tree's own declarations.
