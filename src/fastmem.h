@@ -19,7 +19,9 @@ namespace Eden::Fastmem {
 inline std::atomic<bool (*)(void*) noexcept> guest_write_fault{nullptr};
 
 // Select before Core::System (and so HostMemory) is constructed.
-extern "C" void Request(bool enabled) noexcept;
+// Global-linkage shim for callers outside module common.memory (host_memory.cpp defines it).
+extern "C" void EdenFastmemRequest(bool enabled) noexcept;
+void Request(bool enabled) noexcept;
 bool Requested() noexcept;
 // Development A/B (dev-settings fastmem_large=off): keep every alias at 16 KiB.
 void RequestLarge(bool enabled) noexcept;

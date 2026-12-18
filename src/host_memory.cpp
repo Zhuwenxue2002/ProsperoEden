@@ -540,6 +540,8 @@ private:
 };
 } // namespace
 
+extern "C" void EdenFastmemRequest(bool enabled) noexcept { window_requested = enabled; }
+
 namespace Eden::Fastmem {
 void Request(bool enabled) noexcept { window_requested = enabled; }
 bool Requested() noexcept { return window_requested; }
