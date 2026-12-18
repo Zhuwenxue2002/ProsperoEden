@@ -3,13 +3,13 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include "assets_dir.h"
 #include "mods.h"
+namespace Eden { std::string GameFolderAssetsPath(std::string_view); }
 
 namespace Eden::GameFolderMods {
 
 FileSys::VirtualDir Root(FileSys::VirtualDir shared, std::uint64_t title_id, std::string name) {
-    const Mods::Places places{Eden::AssetsPath("mods"), Eden::AssetsPath("cheats"), Mods::SessionGameFolder()};
+    const Mods::Places places{Eden::GameFolderAssetsPath("mods"), Eden::GameFolderAssetsPath("cheats"), Mods::SessionGameFolder()};
     // Its files keep a reference to the filesystem they came from: one for the whole run.
     static FileSys::RealVfsFilesystem vfs;
     std::vector<FileSys::VirtualDir> layers;
