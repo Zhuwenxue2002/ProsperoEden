@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "performance.h"
-#include "assets_dir.h"
 #include <glad/glad.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -24,7 +23,12 @@
 import network;
 #include "loading_scene_glsl.h"
 #include "loading_text_glsl.h"
-#include "preferences.h"
+namespace Eden::GraphicsPrefs {
+bool LoadingReduceMotion();
+struct HudValues { bool enabled, colors; int size, corner, fields; };
+HudValues SessionHud();
+bool StoreHudEnabled(bool enabled);
+}
 #include "diagnostics.h"
 #include "display_refresh.h"
 #include "graphics.h"
@@ -54,7 +58,7 @@ int RoomPingMilliseconds() {
 // What the loading screen's time carries for reduced motion (loading_scene.glsl): 1000 when the
 // player turned it on in Settings > Accessibility, read once.
 double LoadingCalm() {
-    static const double calm = LoadPreferences().reduce_motion ? 1000.0 : 0.0;
+    static const double calm = GraphicsPrefs::LoadingReduceMotion() ? 1000.0 : 0.0;
     return calm;
 }
 // What the overlay's line says about the machine (hud.h, HudMachine): how loaded the host's
@@ -92,14 +96,14 @@ std::atomic<bool> hud_colors{true};
 std::atomic<int> hud_fields{0x2ff};
 // What the session's settings say the overlay should look like, for all of them at once.
 void LoadHudPreferences() {
-    const auto prefs = PreferencesFor(session_title.load());
-    hud_enabled.store(prefs.hud, std::memory_order_relaxed);
+    const auto prefs = GraphicsPrefs::SessionHud();
+    hud_enabled.store(prefs.enabled, std::memory_order_relaxed);
     // The GPU is only timed while the overlay shows its share.
-    Performance::gpu_time_wanted.store(prefs.hud && (prefs.hud_fields & kHudFieldGpu) != 0, std::memory_order_relaxed);
-    hud_size.store(prefs.hud_size, std::memory_order_relaxed);
-    hud_corner.store(prefs.hud_corner, std::memory_order_relaxed);
-    hud_colors.store(prefs.hud_colors, std::memory_order_relaxed);
-    hud_fields.store(prefs.hud_fields, std::memory_order_relaxed);
+    Performance::gpu_time_wanted.store(prefs.enabled && (prefs.fields & kHudFieldGpu) != 0, std::memory_order_relaxed);
+    hud_size.store(prefs.size, std::memory_order_relaxed);
+    hud_corner.store(prefs.corner, std::memory_order_relaxed);
+    hud_colors.store(prefs.colors, std::memory_order_relaxed);
+    hud_fields.store(prefs.fields, std::memory_order_relaxed);
 }
 HudClock vulkan_hud_clock;
 // What the display is actually given: the guest's frames plus the ones frame generation
@@ -619,16 +623,7 @@ bool ToggleHud() {
     Performance::gpu_time_wanted.store(
         enabled && (hud_fields.load(std::memory_order_relaxed) & static_cast<int>(kHudFieldGpu)) != 0,
         std::memory_order_relaxed);
-    // A game with its own FPS overlay setting keeps the change for itself.
-    const uint64_t title = session_title.load();
-    if (auto game = LoadGameSettings(title); title && game.hud >= 0) {
-        game.hud = enabled ? 1 : 0;
-        if (!SaveGameSettings(title, game)) Report("settings", "Could not save the game's HUD setting");
-        return enabled;
-    }
-    auto preferences = LoadPreferences();
-    preferences.hud = enabled;
-    if (!SavePreferences(preferences)) Report("settings", "Could not save HUD preference");
+    if (!GraphicsPrefs::StoreHudEnabled(enabled)) Report("settings", "Could not save the HUD setting");
     return enabled;
 }
 HudSnapshot GetVulkanHud() {
