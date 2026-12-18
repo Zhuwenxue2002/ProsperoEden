@@ -326,7 +326,7 @@ this layer is L5-like library work, larger.
   unnecessary and it is removed. `eden_module_override()` replaces the CXX_MODULES file-set
   entries for `common.frontend:emu_window`, `common.memory:sparse_large_vector`,
   `common.memory:page_table` and `common.container:slot_vector` with derived `.ixx` copies.
-- Status: Release build green on `4b24efa` (run 50283951031); PS5 console validation pending.
+- Status: Release build green at `432a071` (run 50286359660). A module-native `memory_pages` cleanup after that awaits its build; PS5 console validation pending.
 
 ## The pin sweep, so nothing is missed
 
