@@ -183,6 +183,11 @@ eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {
 eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
+string(REPLACE "import common.types;\n" "import common.types;\nimport :eden_memory;\n" sparse_header "${sparse_header}")
+string(FIND "${sparse_header}" "import :eden_memory;" sparse_eden_memory_at)
+if(sparse_eden_memory_at LESS 0)
+    message(FATAL_ERROR "Pinned sparse_large_vector.ixx imports changed")
+endif()
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
 eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
 # common.memory's PE partition: the memory backend's exported API (headless/eden_memory.ixx).
