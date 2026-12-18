@@ -133,7 +133,6 @@ extern "C" unsigned long long eden_dmb_dropped, eden_checkbit_fused;
 #include "profiles.h"
 #include "stop_limit.h"
 namespace Common {
-bool SparseTablesAvailable() noexcept; // src/memory_pages.cpp
 void SetGuestMemoryService(bool on, bool scan, bool dedup) noexcept; // src/guest_memory_service.inc
 void SetGuestMemoryFine(bool on) noexcept;
 }

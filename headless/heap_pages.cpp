@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import common.memory;
+#include <cstddef>
 
 namespace Common {
 void* ReserveMemoryRange(std::size_t size) noexcept;
