@@ -10,6 +10,9 @@ module;
 
 module common.memory;
 
+import :sparse_large_vector;
+import common.types;
+
 extern "C++" {
 namespace CommonMemoryGlobal {
 void* AllocateMemoryPages(std::size_t) noexcept;
