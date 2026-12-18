@@ -1412,7 +1412,7 @@ if(PS5_NATIVE)
     string(PREPEND system_source "#include \"${EDEN_PORT_DIR}/diagnostics.h\"\n")
 endif()
 # Failed Load still owns a Process wrapper whose destructor touches the kernel.
-# Destroy it before kernel.Shutdown tears down its mutexes (both failure paths).
+# Destroy it before kernel.Shutdown tears down its mutexes (every failure path).
 string(REPLACE "            ShutdownMainProcess();\n            return"
     "            process.reset();\n            ShutdownMainProcess();\n            return"
     system_source "${system_source}")
