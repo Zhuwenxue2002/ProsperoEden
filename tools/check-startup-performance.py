@@ -10,14 +10,16 @@ root = Path(__file__).resolve().parents[1]
 assert not re.search(r'\b(?:__syscall|syscall)\s*\(', (root / 'headless/performance.cpp').read_text()), 'Native titles reject direct syscalls; use imported APIs'
 cache = Path((root / '.local/headless-cache').read_text().strip())
 source = cache / 'source/src'
-original = (source / 'common/thread.cpp').read_text()
+original = (source / 'common/thread/thread.cpp').read_text()
 derived = (cache / 'native-local/headless/thread.cpp').read_text()
-# The include names the port folder as the build was configured (a symlinked checkout differs).
-include, derived = derived.split('\n', 1)
-assert include.startswith('#include "') and Path(include[10:-1]).resolve() == root / 'headless/performance.h', include
+# The include after the module; declaration names the port folder as the build was configured
+# (a symlinked checkout differs).
+include = next(line for line in derived.splitlines() if line.startswith('#include "') and 'performance.h' in line)
+assert Path(include[10:-1]).resolve() == root / 'headless/performance.h', include
 assert derived == original.replace(
     'void SetCurrentThreadName(const char* name) {',
-    'void SetCurrentThreadName(const char* name) {\n    ::Eden::Performance::RegisterWorker(name);')
+    'void SetCurrentThreadName(const char* name) {\n    ::Eden::Performance::RegisterWorker(name);').replace(
+    'module;\n', 'module;\n' + include + '\n', 1)
 main = (root / 'headless/main.cpp').read_text()
 assert main.index('Performance::PlatformChecks()') < main.index('Common::Log::Initialize()')
 # Periodic sampling is allowed only in the explicit development profile branch.
@@ -109,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='eden-startup-') as directory:
                     '-I', str(root / 'headless'), '-I', str(root / 'src'), '-I', str(source),
                     str(directory / 'check.cpp'), str(root / 'headless/performance.cpp'),
                     str(root / 'src/memory_pages.cpp'), str(source / 'common/cpu_features.cpp'),
-                    str(source / 'common/x64/rdtsc.cpp'), str(source / 'common/steady_clock.cpp'),
+                    str(source / 'common/x64/rdtsc.cpp'), str(source / 'common/time/steady_clock.cpp'),
                     '-Wl,--wrap=clock_gettime', '-o', str(executable)], check=True)
     output = subprocess.check_output([str(executable)], text=True, timeout=15)
     assert 'EDEN_PERF_CPU_CLOCK_CHECK valid=1 ' in output
