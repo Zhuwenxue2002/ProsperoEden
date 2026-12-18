@@ -39,19 +39,11 @@ if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(EDEN_SHARED_JIT ON)
 endif()
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}")
-file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/recovery/common")
-file(REMOVE "${PORT_BUILD_DIR}/include/common/slot_vector.h")
 set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/container/slot_vector.ixx")
 set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/modules/common/container/slot_vector.ixx")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/container")
 include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
 eden_module_override(common common_modules "(^|/)slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
-# A distinct public include path also invalidates Ninja's cached dependencies:
-# adding a shadow header under an existing include path alone would not.
-target_include_directories(common BEFORE PUBLIC "${PORT_BUILD_DIR}/recovery")
-# A consumer's own source include path precedes inherited includes. All current
-# SlotVector users live in video_core, so place its override before that path too.
-target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/recovery")
 file(GLOB overlay_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.inc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${overlay_inputs})
 function(write_derived path content)
