@@ -13,7 +13,6 @@ module common.memory;
 import :sparse_large_vector;
 import common.types;
 
-extern "C++" {
 namespace CommonMemoryGlobal {
 void* AllocateMemoryPages(std::size_t) noexcept;
 void FreeMemoryPages(void*, std::size_t) noexcept;
@@ -44,4 +43,3 @@ void DecommitVectorPage(std::uintptr_t page) noexcept { CommonMemoryGlobal::Deco
 bool SparseTablesAvailable() noexcept { return CommonMemoryGlobal::SparseTablesAvailable(); }
 std::int64_t DirectMemoryStart(const void* pointer) noexcept { return CommonMemoryGlobal::DirectMemoryStart(pointer); }
 } // namespace Common
-} // extern "C++"
