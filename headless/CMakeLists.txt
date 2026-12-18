@@ -2694,7 +2694,14 @@ if(EDEN_PS5_OPENGL)
     string(PREPEND gpu_source "#include <glad/glad.h>\n")
     write_derived("${PORT_BUILD_DIR}/include/video_core/gpu_thread.h" "${gpu_thread_header}")
     target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
-    string(REPLACE "    ~Impl() = default;" "    ~Impl() { gpu_thread.Stop(); if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); } }" gpu_source "${gpu_source}")
+    set(old_gpu_destructor "    ~Impl() {\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }")
+    string(FIND "${gpu_source}" "${old_gpu_destructor}" gpu_destructor_offset)
+    if(gpu_destructor_offset LESS 0)
+        message(FATAL_ERROR "Pinned GPU destructor changed")
+    endif()
+    string(REPLACE "${old_gpu_destructor}"
+        "    ~Impl() {\n        gpu_thread.Stop();\n        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }"
+        gpu_source "${gpu_source}")
     # Join before unique_ptr destruction clears GPU::impl: queued draws call back
     # through GPU::TickWork. NotifyShutdown also protects service-owned state.
     # Eden joins its worker first; here the waiters are woken first, so that a guest thread waiting
