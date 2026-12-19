@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include "assets_dir.h"
 #include "forwarded_launch.h"
@@ -691,6 +692,92 @@ static void UpdateGrips(Core::System& system, Eden::Pad& pad) {
     }
 }
 
+#ifdef EDEN_DEV_PROFILE
+// Only exact tokens with a single assignment belong here. Options with parameters or
+// additional effects are handled in the development settings loop.
+template <typename T>
+struct DevelopmentFlag {
+    std::string_view option;
+    T& target;
+    bool value;
+};
+
+static bool ApplyDevelopmentFlag(std::string_view entry) {
+    static const DevelopmentFlag<bool> flags[] = {
+        // Every 30 s compare the direct table with Eden's entries (EDEN_JIT_TABLE check).
+        {"jit_table_check=on", jit_table_check, true},
+        // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
+        {"jit_page_reuse=off", eden_page_reuse, false},
+        // Ordered and exclusive reads are a locked RMW again, as upstream (headless/CMakeLists.txt).
+        {"jit_plain_ordered_reads=off", eden_plain_ordered_reads, false},
+        // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_fcmp_adc=off", eden_fcmp_adc, false},
+        // Every DMB is an mfence again, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_light_dmb=off", eden_light_dmb, false},
+        // CBZ/TBZ-style terminals reload their condition from the stack, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_checkbit_flags=off", eden_checkbit_flags, false},
+        // The JIT allocator skips R13 in every block, as upstream (headless/dynarmic/reg_alloc.cmake).
+        {"jit_r13=off", eden_alloc_r13, false},
+        // Registers moved out of the way go to the stack, as upstream (headless/dynarmic/reg_alloc.cmake).
+        {"jit_free_moves=off", eden_free_moves, false},
+        // Every guest core keeps its own compiled blocks (headless/dynarmic/jit_group.h).
+        {"jit_shared=off", eden_jit_shared, false},
+        {"stop_hang=on", dev_stop_hang, true},
+        {"load_hang=on", dev_load_hang, true},
+        {"null_descriptor=off", Eden::DevVulkan::disable_null_descriptor, true},
+        {"descriptor_buffer=off", Eden::DevVulkan::disable_descriptor_buffer, true},
+        {"robustness2=on", Eden::DevVulkan::robustness2, true},
+        {"static_vi=off", Eden::DevVulkan::static_vertex_input, false},
+        {"pipeline_trace=on", Eden::DevVulkan::trace_pipelines, true},
+        {"sparse=off", Eden::DevVulkan::disable_sparse, true},
+        {"multirange=off", Eden::DevVulkan::disable_multi_range, true},
+        {"custom_border=off", Eden::DevVulkan::disable_custom_border, true},
+        {"custom_border=on", Eden::DevVulkan::disable_custom_border, false},
+        {"conditional_rendering=off", Eden::DevVulkan::disable_conditional_rendering, true},
+        {"conditional_rendering=on", Eden::DevVulkan::disable_conditional_rendering, false},
+        {"gpu_time=on", Eden::DevVulkan::gpu_time, true},
+        {"submit_sync=on", Eden::DevVulkan::sync_submissions, true},
+        {"compute_barriers=off", Eden::DevVulkan::compute_barriers, false},
+    };
+    static const DevelopmentFlag<std::atomic<bool>> atomic_flags[] = {
+        // The JIT reads Eden's packed page table instead of the direct one
+        // (headless/jit-page-table.cmake). Read when the first page table is sized.
+        {"jit_table=off", Common::PageTable::direct_tables_requested, false},
+        // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
+        {"cpu_write_detail=on", Eden::Performance::cpu_write_detail, true},
+        // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
+        {"cpu_write_defer=off", Eden::Performance::cpu_write_defer, false},
+        // Guest reads skip the download check while the GPU thread holds the texture cache lock.
+        {"cpu_read_skip=on", Eden::Performance::cpu_read_skip, true},
+        // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
+        {"gc_dirty=upstream", Eden::Performance::gc_keep_dirty, false},
+        // Whole-image uploads after every guest write, as upstream (texture_partial.h).
+        {"tex_partial=off", Eden::Performance::tex_partial, false},
+        {"tex_partial_check=on", Eden::Performance::tex_partial_check, true},
+        // Eden's rule: the collector's budget counts visits, not evictions.
+        {"gc_scan=upstream", Eden::Performance::gc_count_visits, true},
+        {"pc_fast=on", Eden::Performance::pc_fast, true},
+        {"capture=early", Eden::Performance::capture_early, true},
+        // Which cores compiled each A64 block, and when (EDEN_PERF_DUPLICATES).
+        {"jit_dups=on", Eden::Performance::jit_duplicate_tracking, true},
+        // Eden's default library applets: several run from the firmware as guest programs.
+        {"applets=firmware", Eden::Performance::firmware_applets, true},
+        // The caches' "memory in use" as the driver counts it (performance.h).
+        {"graphics_usage=driver", Eden::Performance::graphics_usage_from_pool, false},
+        {"fs_callers=on", Eden::Performance::trace_fs_callers, true},
+    };
+    const auto apply = [entry](const auto& options) {
+        for (const auto& flag : options) {
+            if (entry != flag.option) continue;
+            flag.target = flag.value;
+            return true;
+        }
+        return false;
+    };
+    return apply(flags) || apply(atomic_flags);
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         std::FILE* report = stdout;
@@ -1055,15 +1142,22 @@ int main(int argc, char** argv) {
         {
             std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
             for (std::string entry; dev_settings >> entry;) {
+                if (ApplyDevelopmentFlag(entry)) continue;
+                const auto separator = entry.find('=');
+                const auto value_start = separator == std::string::npos ? entry.size() : separator + 1;
+                const char* value = entry.c_str() + value_start;
+                const bool digit_0_to_3 = entry.size() == value_start + 1 && *value >= '0' && *value <= '3';
                 if (entry == "dma_accuracy=unsafe") {
                     Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
-                } else if (entry == "cram=off" || entry == "cram_scan=off" || entry == "cram_dedup=on" ||
-                           entry == "cram_fine=on") {
+                } else if (entry == "cram=off") {
                     // The guest's memory as a service (src/guest_memory_service.inc).
-                    if (entry == "cram=off") dev_cram_on = false;
-                    if (entry == "cram_scan=off") dev_cram_scan = false;
-                    if (entry == "cram_dedup=on") dev_cram_dedup = true;
-                    if (entry == "cram_fine=on") dev_cram_fine = true;
+                    dev_cram_on = false;
+                } else if (entry == "cram_scan=off") {
+                    dev_cram_scan = false;
+                } else if (entry == "cram_dedup=on") {
+                    dev_cram_dedup = true;
+                } else if (entry == "cram_fine=on") {
+                    dev_cram_fine = true;
                 } else if (entry == "placement=off") {
                     Eden::Performance::SetSecondaryPlacement(false);
                 } else if (entry == "fastmem=off" || entry == "fastmem=on") {
@@ -1074,100 +1168,40 @@ int main(int argc, char** argv) {
                 } else if (entry == "fastmem_sites=off") {
                     // Window and reserved register kept, every access on the page-table path.
                     Eden::Fastmem::RequestSites(false);
-                } else if (entry == "jit_table=off") {
-                    // The JIT reads Eden's packed page table instead of the direct one
-                    // (headless/jit-page-table.cmake). Read when the first page table is sized.
-                    Common::PageTable::direct_tables_requested = false;
-                } else if (entry == "jit_table_check=on") {
-                    // Every 30 s compare the direct table with Eden's entries (EDEN_JIT_TABLE check).
-                    jit_table_check = true;
-                } else if (entry == "cpu_write_detail=on") {
-                    // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
-                    Eden::Performance::cpu_write_detail = true;
                 } else if (entry.starts_with("cpu_write_ahead=")) {
                     // Buffer pages after a tracked write marked CPU-modified with it (performance.h).
-                    Eden::Performance::cpu_write_ahead = static_cast<unsigned>(std::min(256UL, std::strtoul(entry.c_str() + 16, nullptr, 10)));
+                    Eden::Performance::cpu_write_ahead =
+                        static_cast<unsigned>(std::min(256UL, std::strtoul(value, nullptr, 10)));
                 } else if (entry.starts_with("cache_spin=")) {
                     // try_lock retries before a guest core sleeps on a GPU cache lock (0 = upstream).
-                    Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(entry.c_str() + 11, nullptr, 10));
-                } else if (entry == "cpu_write_defer=off") {
-                    // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
-                    Eden::Performance::cpu_write_defer = false;
-                } else if (entry == "cpu_read_skip=on") {
-                    // Guest reads skip the download check while the GPU thread holds the texture cache lock.
-                    Eden::Performance::cpu_read_skip = true;
-                } else if (entry == "gc_dirty=upstream") {
-                    // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
-                    Eden::Performance::gc_keep_dirty = false;
-                } else if (entry == "tex_partial=off") {
-                    // Whole-image uploads after every guest write, as upstream (texture_partial.h).
-                    Eden::Performance::tex_partial = false;
-                } else if (entry == "tex_partial_check=on") {
-                    Eden::Performance::tex_partial_check = true;
+                    Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
                 } else if (entry.starts_with("tex_partial_kb=")) {
-                    Eden::Performance::tex_partial_min = std::strtoull(entry.c_str() + 15, nullptr, 10) << 10;
-                } else if (entry == "gc_scan=upstream") {
-                    // Eden's rule: the collector's budget counts visits, not evictions.
-                    Eden::Performance::gc_count_visits = true;
+                    Eden::Performance::tex_partial_min = std::strtoull(value, nullptr, 10) << 10;
                 } else if (entry == "dma_batch=off") {
                     // One engine call per GPU command word, as upstream (performance.h dma_batch).
                     Eden::Performance::dma_batch = false;
                     std::printf("EDEN_DEV_DMA_BATCH 0\n");
                 } else if (entry.starts_with("dispatch_draws=")) {
                     // Draws between Vulkan worker hand-offs: a power of two from 8 (upstream) to 512.
-                    const unsigned long draws = std::strtoul(entry.c_str() + 15, nullptr, 10);
+                    const unsigned long draws = std::strtoul(value, nullptr, 10);
                     if (draws >= 8 && draws <= 512 && (draws & (draws - 1)) == 0)
                         Eden::Performance::dispatch_mask = static_cast<unsigned>(draws - 1);
                 } else if (entry.starts_with("compose_delay_us=")) {
                     // Guest vsync signalled first, composition N us later (VI conductor; 0 = upstream).
-                    Eden::Performance::compose_delay_us = std::stoi(entry.substr(17));
+                    Eden::Performance::compose_delay_us = std::stoi(entry.substr(value_start));
                 } else if (entry.starts_with("idle_spin_us=")) {
                     // Guest cores spin this long on their interrupt flag before sleeping (W1).
-                    Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(13)) * 50);
+                    Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)) * 50);
                 } else if (entry.starts_with("kspin=")) {
                     // PAUSE iterations a guest kernel spin lock retries before blocking (performance.h).
-                    Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(6)));
-                } else if (entry.starts_with("pc_core=") && entry.size() == 9 && entry[8] >= '0' && entry[8] <= '3') {
+                    Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)));
+                } else if (entry.starts_with("pc_core=") && digit_0_to_3) {
                     // Host PC samples from this guest core instead of core 0 (with --pc-sample).
-                    Eden::Performance::pc_sample_core = static_cast<unsigned>(entry[8] - '0');
-                } else if (entry == "pc_fast=on") {
-                    Eden::Performance::pc_fast = true;
-                } else if (entry == "capture=early") {
-                    Eden::Performance::capture_early = true;
-                } else if (entry == "jit_dups=on") {
-                    // Which cores compiled each A64 block, and when (EDEN_PERF_DUPLICATES).
-                    Eden::Performance::jit_duplicate_tracking = true;
-                } else if (entry == "applets=firmware") {
-                    // Eden's default library applets: several run from the firmware as guest programs.
-                    Eden::Performance::firmware_applets = true;
+                    Eden::Performance::pc_sample_core = static_cast<unsigned>(*value - '0');
                 } else if (entry == "jit_list=on" || entry == "jit_list=off") {
                     // The saved block list (jit_list.h), whatever the settings file says.
                     Eden::JitList::enabled = entry.ends_with("on");
                     dev_block_list = true;
-                } else if (entry == "jit_page_reuse=off") {
-                    // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
-                    eden_page_reuse = false;
-                } else if (entry == "jit_plain_ordered_reads=off") {
-                    // Ordered and exclusive reads are a locked RMW again, as upstream (headless/CMakeLists.txt).
-                    eden_plain_ordered_reads = false;
-                } else if (entry == "jit_fcmp_adc=off") {
-                    // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_fcmp_adc = false;
-                } else if (entry == "jit_light_dmb=off") {
-                    // Every DMB is an mfence again, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_light_dmb = false;
-                } else if (entry == "jit_checkbit_flags=off") {
-                    // CBZ/TBZ-style terminals reload their condition from the stack, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_checkbit_flags = false;
-                } else if (entry == "jit_r13=off") {
-                    // The JIT allocator skips R13 in every block, as upstream (headless/dynarmic/reg_alloc.cmake).
-                    eden_alloc_r13 = false;
-                } else if (entry == "jit_free_moves=off") {
-                    // Registers moved out of the way go to the stack, as upstream (headless/dynarmic/reg_alloc.cmake).
-                    eden_free_moves = false;
-                } else if (entry == "jit_shared=off") {
-                    // Every guest core keeps its own compiled blocks (headless/dynarmic/jit_group.h).
-                    eden_jit_shared = false;
                 } else if (entry == "cpu_accuracy=unsafe") {
                     // Dynarmic's unsafe FP shortcuts on top of Auto (reduced-error estimates, inaccurate NaN).
                     Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
@@ -1176,57 +1210,24 @@ int main(int argc, char** argv) {
                 } else if (entry == "large_pages=off" || entry == "sparse_tables=off" || entry == "heap=whole") {
                     // Read directly by the page allocator (src/memory_pages.cpp) before this parse:
                     // 16 KiB pages only; Eden's large tables dense; the heap's 3 GiB taken at start.
-                } else if (entry == "stop_hang=on") {
-                    dev_stop_hang = true;
-                } else if (entry == "load_hang=on") {
-                    dev_load_hang = true;
-                } else if (entry == "graphics_usage=driver") {
-                    // The caches' "memory in use" as the driver counts it (performance.h).
-                    Eden::Performance::graphics_usage_from_pool = false;
                 } else if (entry == "gpu_accuracy=low") {
                     // Nothing calls UpdateGPUAccuracy() here; set the live value too.
                     Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
                     Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
-                } else if (entry == "null_descriptor=off") {
-                    Eden::DevVulkan::disable_null_descriptor = true;
-                } else if (entry == "descriptor_buffer=off") {
-                    Eden::DevVulkan::disable_descriptor_buffer = true;
-                } else if (entry == "robustness2=on") {
-                    Eden::DevVulkan::robustness2 = true;
                 } else if (entry == "vertex_input_dynamic=off" || entry == "vertex_input_dynamic=on") {
                     dev_vertex_input = entry.ends_with("on") ? 1 : 0;
-                } else if (entry == "static_vi=off") {
-                    Eden::DevVulkan::static_vertex_input = false;
-                } else if (entry == "pipeline_trace=on") {
-                    Eden::DevVulkan::trace_pipelines = true;
                 } else if (entry.starts_with("radv_debug=")) {
                     // Read by RADV at instance creation, which happens after this parse.
-                    setenv("RADV_DEBUG", entry.c_str() + 11, 1);
-                } else if (entry.starts_with("env=") && entry.find('=', 4) != std::string::npos) {
+                    setenv("RADV_DEBUG", value, 1);
+                } else if (entry.starts_with("env=") && entry.find('=', value_start) != std::string::npos) {
                     // Other driver switches read at device creation, e.g. env=RADV_PS5_BORDER_REBIND=1.
-                    const auto split = entry.find('=', 4);
-                    setenv(entry.substr(4, split - 4).c_str(), entry.c_str() + split + 1, 1);
-                } else if (entry == "sparse=off") {
-                    Eden::DevVulkan::disable_sparse = true;
-                } else if (entry == "multirange=off") {
-                    Eden::DevVulkan::disable_multi_range = true;
-                } else if (entry == "custom_border=off") {
-                    Eden::DevVulkan::disable_custom_border = true;
-                } else if (entry == "custom_border=on") {
-                    Eden::DevVulkan::disable_custom_border = false;
+                    const auto split = entry.find('=', value_start);
+                    setenv(entry.substr(value_start, split - value_start).c_str(), entry.c_str() + split + 1, 1);
                 } else if (entry == "vram=aggressive") {
                     // Eden's own larger integrated-GPU budget (6 GiB instead of 4 GiB), the default.
                     Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Aggressive);
                 } else if (entry == "vram=conservative") {
                     Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Conservative);
-                } else if (entry == "conditional_rendering=off") {
-                    Eden::DevVulkan::disable_conditional_rendering = true;
-                } else if (entry == "conditional_rendering=on") {
-                    Eden::DevVulkan::disable_conditional_rendering = false;
-                } else if (entry == "gpu_time=on") {
-                    Eden::DevVulkan::gpu_time = true;
-                } else if (entry == "submit_sync=on") {
-                    Eden::DevVulkan::sync_submissions = true;
                 } else if (entry == "astc=cpu") {
                     Settings::values.accelerate_astc.SetValue(Settings::AstcDecodeMode::Cpu);
                 } else if (entry == "log=render") {
@@ -1238,34 +1239,30 @@ int main(int argc, char** argv) {
                     // Individual guest GPU submissions/dispatches from START to END ms after now.
                     const auto colon = entry.find(':');
                     const long long now = Eden::Performance::NowNs();
-                    Eden::Performance::boot_trace_begin = now + std::stoll(entry.substr(11, colon - 11)) * 1000000;
+                    Eden::Performance::boot_trace_begin =
+                        now + std::stoll(entry.substr(value_start, colon - value_start)) * 1000000;
                     Eden::Performance::boot_trace_end = now + std::stoll(entry.substr(colon + 1)) * 1000000;
                 } else if (entry == "hcr=eden" || entry == "hcr=exact" || entry == "hcr=cpu") {
                     Eden::DevVulkan::hcr_mode = entry == "hcr=eden" ? 0 : entry == "hcr=exact" ? 1 : 2;
-                } else if (entry == "compute_barriers=off") {
-                    Eden::DevVulkan::compute_barriers = false;
                 } else if (entry == "gpu_clock=normal" || entry == "gpu_clock=boost" || entry == "gpu_clock=overclock") {
                     // Guest-visible GPU timestamp scale (Eden's fast_gpu_time; Boost is the default).
                     Settings::values.gpu_clock.SetValue(entry.ends_with("normal") ? Settings::GpuClock::Normal :
                         entry.ends_with("boost") ? Settings::GpuClock::Boost : Settings::GpuClock::Overclock);
                 } else if (entry.starts_with("rom=")) {
                     // Development title override, applied when the title is selected.
-                } else if (entry == "fs_callers=on") {
-                    Eden::Performance::trace_fs_callers = true;
                 } else if (entry.starts_with("log_filter=")) {
                     // Any Eden log filter for crash probes, '+' for spaces,
                     // e.g. log_filter=*:Info+Service:Debug+Service.HID:Info.
-                    std::string text = entry.substr(11);
+                    std::string text = entry.substr(value_start);
                     std::replace(text.begin(), text.end(), '+', ' ');
                     Common::Log::Filter filter;
                     filter.ParseFilterString(text);
                     Common::Log::SetGlobalFilter(filter);
                 } else if (Eden::Watch::Parse(entry)) {
                     // Write watch / code dump on the main module, armed after load (watch.h).
-                } else if (entry.starts_with("dyna_state=") && entry.size() == 12 &&
-                           entry[11] >= '0' && entry[11] <= '3') {
+                } else if (entry.starts_with("dyna_state=") && digit_0_to_3) {
                     Settings::values.dyna_state.SetValue(
-                        static_cast<Settings::ExtendedDynamicState>(entry[11] - '0'));
+                        static_cast<Settings::ExtendedDynamicState>(*value - '0'));
                 } else {
                     std::printf("EDEN_DEV_SETTINGS unknown=%s\n", entry.c_str());
                 }
