@@ -854,7 +854,7 @@ float Launcher::game_kind_pitch() const
 void Launcher::press_game(Key key)
 {
     Game &game = library_.selected();
-    const int kind = game_row(option_);
+    const int kind = game_row(options_.row);
     switch (key)
     {
     case Key::circle:
@@ -874,7 +874,7 @@ void Launcher::press_game(Key key)
     case Key::down:
         if (game_.rows.move(key == Key::down ? 1 : -1))
         {
-            option_ = game_.rows.selected;
+            options_.row = game_.rows.selected;
             message_.clear();
             game_.import_armed = false;
             game_.delete_armed = false;

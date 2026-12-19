@@ -62,8 +62,11 @@ def main():
     # The list animates: move() only sets the springs' targets, so the frame update must advance it.
     launcher = (LAUNCHER / "pe/ui/launcher.cpp").read_text(encoding="utf-8")
     settings = (LAUNCHER / "pe/ui/settings.cpp").read_text(encoding="utf-8")
-    if ("dialog_list_.update(dt);" not in launcher or
-            "dialog_list_.reset(dialog_rows(modal), selected);" not in launcher or
+    if ("options_.update(dt, dialogs_, prefs_, t.cursor_spring);" not in launcher or
+            "options_.reset(modal, selected, count, prefs_);" not in launcher or
+            "OptionList::layout_for(modal).visible > 0 ? dialog_rows(modal) : 0" not in launcher or
+            not re.search(r"void OptionList::update\([^{}]*\{[^}]*rows\.update\(dt\);", settings) or
+            not re.search(r"void OptionList::reset\([^}]*rows\.reset\(count, selected\);", settings) or
             "open_modal(Modal::menu_language, prefs_.menu_language);" not in settings or
             not re.search(r"case Modal::menu_language:\s*case Modal::accent:\s*"
                           r"return \{[^}]*kAccentRowsShown\};", settings)):

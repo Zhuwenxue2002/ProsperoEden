@@ -10,6 +10,7 @@
 #include "pe/ui/navigation.hpp"
 #include "pe/ui/qr_code.hpp"
 #include "pe/ui/services.hpp"
+#include "pe/ui/settings_pages.hpp"
 #include "pe/ui/widgets.hpp"
 
 #include <array>
@@ -144,8 +145,6 @@ class Launcher
     void draw_message_popup(Canvas &c);
     // quiet: a change that shows at once needs no "Saved" line.
     bool save_preferences(bool quiet = false);
-    // The switches of a dialog as the preferences have them, in the order of its rows.
-    std::array<bool, 8> switch_states(Modal modal) const;
     // Shows the launcher as the preferences' accessibility switches say.
     void apply_look();
 
@@ -227,14 +226,11 @@ class Launcher
     int game_overrides(int category) const;
 
     // ---- profiles (profiles.cpp) ----
-    void read_profiles();
-    int profile_row_count() const;
     void open_profiles();
     void press_profiles(Key key);
     void draw_profiles(Canvas &c, float open);
 
     // ---- button mapping (game_options.cpp) ----
-    enum class MappingTarget { all_games, game, menu };
     void open_mapping(MappingTarget target);
     void press_mapping(Key key);
     void draw_mapping(Canvas &c, float open);
@@ -253,16 +249,7 @@ class Launcher
     void draw_settings(Canvas &c);
     void press_dialog(Key key);
     void draw_dialog(Canvas &c, float open);
-    struct DialogLayout
-    {
-        float top;
-        float pitch;
-        float height;
-        int visible = 0; // zero for a dialog whose rows all fit without scrolling
-    };
-    static DialogLayout dialog_layout(Modal modal);
     int dialog_rows(Modal modal) const;
-    float dialog_row_top(Modal modal, int row) const;
     // The fixed in-game shortcuts, opened from Settings > Controls > In-game shortcuts
     // (settings.cpp). Read-only: the shortcuts cannot be remapped.
     void press_shortcuts(Key key);
@@ -343,8 +330,6 @@ class Launcher
     void draw_pairing(Canvas &c, float open);
 
     // ---- game files, language, about (browse.cpp) ----
-    void enter_files();
-    bool browse_to(const std::string &directory);
     void press_files(Key key);
     void draw_files(Canvas &c);
     void enter_language();
@@ -434,33 +419,12 @@ class Launcher
 
     // settings and dialogs
     Preferences prefs_;
-    ListView settings_;
-    std::array<tween::Spring, 13> settings_springs_{}; // the highlight on each tile
-    tween::Spring section_;
-    int option_ = 0;
-    tween::Spring option_cursor_; // highlight position in pixels
-    std::array<tween::Spring, 8> switches_{};
-    ListView dialog_list_; // the current scrolling settings dialog, reset when opened
-    ListView hud_rows_;    // nested under Video, which keeps its position
-    // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
+    SettingsPage settings_;
+    OptionList options_;
+    MappingPage mapping_;
+    ProfilePage users_;
+    FileBrowser browser_;
     std::size_t menu_language_generation_ = 0;
-    // The images in the wallpapers folder, as the Wallpaper dialog lists them (settings.cpp).
-    std::vector<std::string> wallpaper_files_;
-    MappingTarget mapping_target_ = MappingTarget::all_games;
-    ListView mapping_rows_;
-    std::vector<Profile> profiles_; // the people who play on this console
-    std::string playing_;           // the one games start as
-    ListView profile_rows_;
-    int profile_remove_ = -1;       // the row Square was pressed on once (asked twice)
-
-    // game files
-    std::string browse_dir_;
-    std::vector<std::string> browse_entries_; // ".." first unless at "/", then subfolders
-    ListView files_;
-    FolderInfo folder_info_;
-
-    // language
-    ListView language_;
 
     // the download sources
     Sources sources_;

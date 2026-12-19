@@ -37,18 +37,15 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     sources_generation_ = sources_.generation; // the list read below has the sources' games
     downloads_ = services_.downloads();
     apply_look();
-    read_profiles();
+    users_.read(services_);
     read_home();
     menu_language_generation_ = pe::catalog().generation();
     home_.session = session_line(home_.info.last_title_id);
     home_.focus = 0;
     home_.highlights[0].snap(1.0f);
     nav_.active[0].snap(1.0f);
-    settings_.wrap = false;
-    settings_.visible = th().list_settings ? 10 : 13;
-    settings_.pitch = th().list_settings ? 84.0f : 88.0f;
-    settings_.reset(13, 0);
-    section_.snap(1.0f);
+    settings_.reset_categories(0);
+    settings_.section.snap(1.0f);
     library_.detail.snap(1.0f);
     cue(home_.info.launch_failed ? Cue::notify : first_start ? Cue::welcome : Cue::resume);
     opening_on_ = first_start && textures_.splash() != 0;
@@ -95,48 +92,11 @@ void Launcher::open(Screen screen, bool forward)
 void Launcher::open_modal(Modal modal, int selected)
 {
     dialogs_.show(modal);
-    option_ = selected;
-    const auto layout = dialog_layout(modal);
-    if (layout.visible > 0)
-    {
-        dialog_list_.visible = layout.visible;
-        dialog_list_.pitch = layout.pitch;
-        dialog_list_.reset(dialog_rows(modal), selected);
-    }
-    option_cursor_.snap(dialog_row_top(modal, selected));
+    const int count = OptionList::layout_for(modal).visible > 0 ? dialog_rows(modal) : 0;
+    options_.reset(modal, selected, count, prefs_);
     message_.clear();
     popup_.clear();
-    // Switches show their state at once; they only animate when changed.
-    const auto states = switch_states(modal);
-    for (std::size_t i = 0; i < states.size(); ++i)
-        switches_[i].snap(states[i] ? 1.0f : 0.0f);
     cue(Cue::modal_open);
-}
-
-std::array<bool, 8> Launcher::switch_states(Modal modal) const
-{
-    switch (modal)
-    {
-    case Modal::video:
-        return {prefs_.hud, false, false};
-    case Modal::performance:
-    {
-        std::array<bool, std::size(kPerformanceFields)> states{};
-        for (std::size_t i = 0; i < states.size(); ++i)
-            states[i] = prefs_.*kPerformanceFields[i];
-        return states;
-    }
-    case Modal::audio:
-        return {prefs_.mute, false, false};
-    case Modal::controls:
-        return {prefs_.vibration, false, false};
-    case Modal::accessibility:
-        return {prefs_.large_text, prefs_.high_contrast, prefs_.reduce_motion};
-    case Modal::wallpaper:
-        return {}; // no switches: the dialog only lists the folder's images
-    default:
-        return {prefs_.detailed_logging, prefs_.immediate_logs, prefs_.update_notices};
-    }
 }
 
 void Launcher::close_modal()
@@ -363,23 +323,16 @@ void Launcher::update(float dt)
     nav_.update(dt, t.top_nav, t.focus_spring);
     dialogs_.update(dt);
     home_.update_focus(dt, nav_.rail_focus, t.focus_spring);
-    for (std::size_t i = 0; i < settings_springs_.size(); ++i)
-    {
-        settings_springs_[i].target = static_cast<int>(i) == settings_.selected && !nav_.rail_focus ? 1.0f : 0.0f;
-        settings_springs_[i].update(dt, t.focus_spring);
-    }
+    settings_.update(dt, nav_.rail_focus, t.focus_spring);
     library_.update(dt, t.cursor_spring);
     const Modal active = dialogs_.active();
     game_.update(dt, active == Modal::game_options || active == Modal::mods || active == Modal::cheats ||
-                         (active == Modal::mapping && mapping_target_ == MappingTarget::game));
-    settings_.update(dt);
-    files_.update(dt);
-    language_.update(dt);
-    dialog_list_.update(dt);
-    mapping_rows_.update(dt);
+                         (active == Modal::mapping && mapping_.target == MappingTarget::game));
+    browser_.rows.update(dt);
+    options_.update(dt, dialogs_, prefs_, t.cursor_spring);
+    mapping_.rows.update(dt);
     rooms_.rows.update(dt);
-    hud_rows_.update(dt);
-    profile_rows_.update(dt);
+    users_.rows.update(dt);
     source_rows_.update(dt);
     choice_rows_.update(dt);
     sync_rows_.update(dt);
@@ -387,17 +340,6 @@ void Launcher::update(float dt)
     if (!library_.details_read && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
         library_.detail.value > 0.5f)
         read_selected_details();
-    section_.target = 1.0f;
-    section_.update(dt, 14.0f);
-    if (dialogs_.active() != Modal::none)
-        option_cursor_.target = dialog_row_top(dialogs_.active(), option_);
-    option_cursor_.update(dt, t.cursor_spring);
-    const auto states = switch_states(dialogs_.shown());
-    for (std::size_t i = 0; i < states.size(); ++i)
-    {
-        switches_[i].target = states[i] ? 1.0f : 0.0f;
-        switches_[i].update(dt, 22.0f);
-    }
 
     // Games removed from the game files folder while the menu is open leave it within a moment.
     library_.presence_wait += dt;
@@ -710,7 +652,7 @@ void Launcher::draw(gfx::DrawList &list)
     // mapping is a dialog over that page.
     const float opened = dialogs_.progress();
     const auto draw_modal = dialog_handlers(dialogs_.shown()).draw;
-    const bool mapping_of_game = dialogs_.shown() == Modal::mapping && mapping_target_ == MappingTarget::game;
+    const bool mapping_of_game = dialogs_.shown() == Modal::mapping && mapping_.target == MappingTarget::game;
     const bool page = dialogs_.shown() != Modal::none && (!draw_modal || mapping_of_game);
     if (page)
         draw_game_page(c, opened);

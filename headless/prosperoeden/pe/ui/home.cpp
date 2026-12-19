@@ -336,8 +336,8 @@ void Launcher::draw_home(Canvas &c)
             const float line = baseline(layout::kTop, 64.0f, t.size_text);
             float x = left + text(c, "PROSPEROEDEN", left, line, t.size_text, t.title, Align::left, 7.0f) + 28.0f;
             x += text(c, version_, x, line, t.size_small, t.muted);
-            if (profiles_.size() > 1 && !playing_.empty())
-                text_shrink(c, "/  " + playing_, x + 16.0f, line, t.size_small, t.accent_pale, 320.0f);
+            if (users_.profiles.size() > 1 && !users_.playing.empty())
+                text_shrink(c, "/  " + users_.playing, x + 16.0f, line, t.size_small, t.accent_pale, 320.0f);
             if (services_.room_status().phase == Eden::Multiplayer::Phase::Connected)
             {
                 const std::string room = std::string{tr("Multiplayer")} + ": " + tr("Connected");

@@ -29,33 +29,41 @@ constexpr int kMostProfiles = 8;
 
 } // namespace
 
-void Launcher::read_profiles()
+int ProfilePage::read(ProfileService &service)
 {
-    profiles_ = services_.profiles();
-    playing_.clear();
-    for (const Profile &profile : profiles_)
-        if (profile.playing)
-            playing_ = profile.name;
+    profiles = service.profiles();
+    playing.clear();
+    int current = 0;
+    for (std::size_t i = 0; i < profiles.size(); ++i)
+    {
+        if (profiles[i].playing)
+        {
+            playing = profiles[i].name;
+            current = static_cast<int>(i);
+        }
+    }
+    return current;
 }
 
-int Launcher::profile_row_count() const
+int ProfilePage::row_count() const
 {
     // The profiles, then "New profile" while there is room for one.
-    const int count = static_cast<int>(profiles_.size());
+    const int count = static_cast<int>(profiles.size());
     return count < kMostProfiles ? count + 1 : count;
+}
+
+void ProfilePage::open(ProfileService &service)
+{
+    const int current = read(service);
+    rows.visible = kRowsShown;
+    rows.pitch = kRowPitch;
+    rows.reset(row_count(), current);
+    remove = -1;
 }
 
 void Launcher::open_profiles()
 {
-    read_profiles();
-    int playing = 0;
-    for (std::size_t i = 0; i < profiles_.size(); ++i)
-        if (profiles_[i].playing)
-            playing = static_cast<int>(i);
-    profile_rows_.visible = kRowsShown;
-    profile_rows_.pitch = kRowPitch;
-    profile_rows_.reset(profile_row_count(), playing);
-    profile_remove_ = -1;
+    users_.open(services_);
     dialogs_.show(Modal::profiles);
     message_.clear();
     cue(Cue::modal_open);
@@ -63,12 +71,12 @@ void Launcher::open_profiles()
 
 void Launcher::press_profiles(Key key)
 {
-    const int count = static_cast<int>(profiles_.size());
-    const int row = std::clamp(profile_rows_.selected, 0, std::max(profile_row_count() - 1, 0));
+    const int count = static_cast<int>(users_.profiles.size());
+    const int row = std::clamp(users_.rows.selected, 0, std::max(users_.row_count() - 1, 0));
     const bool on_profile = row < count;
     // Taking a profile off the list is asked twice; anything else forgets the first press.
-    const int armed = profile_remove_;
-    profile_remove_ = -1;
+    const int armed = users_.remove;
+    users_.remove = -1;
     switch (key)
     {
     case Key::circle:
@@ -78,7 +86,7 @@ void Launcher::press_profiles(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (profile_rows_.move(key == Key::down ? 1 : -1))
+        if (users_.rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -94,15 +102,15 @@ void Launcher::press_profiles(Key key)
                 cue(Cue::error);
                 return;
             }
-            read_profiles();
-            profile_rows_.reset(profile_row_count(), added);
+            users_.read(services_);
+            users_.rows.reset(users_.row_count(), added);
             say(tr("Added. Cross plays as this profile; left and right change its name."));
             cue(Cue::toggle);
             return;
         }
-        if (profiles_[static_cast<std::size_t>(row)].playing)
+        if (users_.profiles[static_cast<std::size_t>(row)].playing)
         {
-            say(fill(tr("Playing as {0}"), {profiles_[static_cast<std::size_t>(row)].name}));
+            say(fill(tr("Playing as {0}"), {users_.profiles[static_cast<std::size_t>(row)].name}));
             cue(Cue::focus);
             return;
         }
@@ -117,12 +125,12 @@ void Launcher::press_profiles(Key key)
             cue(Cue::error);
             return;
         }
-        read_profiles();
+        users_.read(services_);
         // Its settings, its game on the home screen and its recently played games are its own.
         prefs_ = services_.preferences();
         apply_look();
         read_home();
-        say(fill(tr("Playing as {0}"), {playing_}));
+        say(fill(tr("Playing as {0}"), {users_.playing}));
         cue(Cue::toggle);
         return;
     case Key::left:
@@ -135,14 +143,14 @@ void Launcher::press_profiles(Key key)
             cue(Cue::error);
             return;
         }
-        read_profiles();
+        users_.read(services_);
         message_.clear();
         cue(Cue::toggle);
         return;
     case Key::square:
         if (!on_profile)
             return;
-        if (profiles_[static_cast<std::size_t>(row)].playing || count < 2)
+        if (users_.profiles[static_cast<std::size_t>(row)].playing || count < 2)
         {
             say(tr("The profile that is playing stays. Choose another one first."), true);
             cue(Cue::error);
@@ -150,9 +158,9 @@ void Launcher::press_profiles(Key key)
         }
         if (armed != row)
         {
-            profile_remove_ = row;
+            users_.remove = row;
             say(fill(tr("Square again takes {0} off the list. Its save data stays on the console."),
-                     {profiles_[static_cast<std::size_t>(row)].name}),
+                     {users_.profiles[static_cast<std::size_t>(row)].name}),
                 true);
             cue(Cue::notify);
             return;
@@ -163,8 +171,8 @@ void Launcher::press_profiles(Key key)
             cue(Cue::error);
             return;
         }
-        read_profiles();
-        profile_rows_.reset(profile_row_count(), std::min(row, static_cast<int>(profiles_.size()) - 1));
+        users_.read(services_);
+        users_.rows.reset(users_.row_count(), std::min(row, static_cast<int>(users_.profiles.size()) - 1));
         say(tr("Taken off the list. Its save data stays on the console."));
         cue(Cue::toggle);
         return;
@@ -185,22 +193,22 @@ void Launcher::draw_profiles(Canvas &c, float open)
     text_shrink(c, tr("Each profile keeps its own save data, settings and recent games."), 592.0f,
                 baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
 
-    const int count = static_cast<int>(profiles_.size());
+    const int count = static_cast<int>(users_.profiles.size());
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - profile_rows_.scroll(); };
-    for (int row = profile_rows_.first_row(); row <= profile_rows_.last_row(); ++row)
+    { return kRowsTop + static_cast<float>(row) * kRowPitch - users_.rows.scroll(); };
+    for (int row = users_.rows.first_row(); row <= users_.rows.last_row(); ++row)
     {
-        list.push_opacity(profile_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(users_.rows.row_alpha(row, kRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
         list.pop_opacity();
     }
-    plate_focus(c, row_plate(), {592.0f, kRowsTop + profile_rows_.cursor() - profile_rows_.scroll(), 736.0f, kRowHeight},
+    plate_focus(c, row_plate(), {592.0f, kRowsTop + users_.rows.cursor() - users_.rows.scroll(), 736.0f, kRowHeight},
                 1.0f);
-    for (int row = profile_rows_.first_row(); row <= profile_rows_.last_row(); ++row)
+    for (int row = users_.rows.first_row(); row <= users_.rows.last_row(); ++row)
     {
         const float top = row_top(row);
-        list.push_opacity(profile_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(users_.rows.row_alpha(row, kRowHeight));
         if (row >= count)
         {
             // A plus, and what the row does.
@@ -213,7 +221,7 @@ void Launcher::draw_profiles(Canvas &c, float open)
         }
         else
         {
-            const Profile &profile = profiles_[static_cast<std::size_t>(row)];
+            const Profile &profile = users_.profiles[static_cast<std::size_t>(row)];
             // Who is playing is said at the right, in the colour of things that are on.
             float taken = 0.0f;
             if (profile.playing)
@@ -225,14 +233,14 @@ void Launcher::draw_profiles(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, profile_rows_, 1340.0f, kWindow.y, kWindow.h);
+    scrollbar(c, users_.rows, 1340.0f, kWindow.y, kWindow.h);
 
     if (!message_.empty())
     {
         notice_block(c, message_, 592.0f, kHints - 6.0f, th().size_small, 26.0f,
                      message_warning_ ? th().warning : th().accent_pale, 736.0f, 2, message_warning_);
     }
-    else if (profile_rows_.selected >= count)
+    else if (users_.rows.selected >= count)
     {
         static constexpr Hint kHintsRow[] = {{Pad::cross, TR("Add")}, {Pad::circle, TR("Back")}};
         draw_menu_hints(c, kHintsRow, 2, 592.0f, kHints, th().copy, 736.0f);

@@ -67,39 +67,57 @@ void draw_folder(Canvas &c, float x, float cy, Color ink, bool up)
 
 // ---------------------------------------------------------------- game files
 
-void Launcher::enter_files()
+void FileBrowser::open(FileService &service)
 {
     // Start where the player's files are (or will be after reopening), else the nearest
     // folder that can be opened.
-    std::string start = services_.saved_files_folder();
+    std::string start = service.saved_files_folder();
     if (start.empty())
-        start = services_.files_folder();
-    files_.visible = 6;
-    files_.pitch = 88.0f;
-    while (!browse_to(start) && start != "/")
+        start = service.files_folder();
+    rows.visible = 6;
+    rows.pitch = 88.0f;
+    while (!browse_to(service, start) && start != "/")
         start = parent_path(start);
-    message_.clear();
 }
 
-bool Launcher::browse_to(const std::string &directory)
+bool FileBrowser::browse_to(FileService &service, const std::string &directory)
 {
     std::vector<std::string> folders;
-    if (!services_.folders(directory, &folders))
+    if (!service.folders(directory, &folders))
         return false;
-    browse_dir_ = directory;
-    browse_entries_.clear();
+    path = directory;
+    entries.clear();
     if (directory != "/")
-        browse_entries_.push_back("..");
-    browse_entries_.insert(browse_entries_.end(), folders.begin(), folders.end());
-    files_.reset(static_cast<int>(browse_entries_.size()), 0);
+        entries.push_back("..");
+    entries.insert(entries.end(), folders.begin(), folders.end());
+    rows.reset(static_cast<int>(entries.size()), 0);
     // The folder shown is what TRIANGLE saves: show what it holds.
-    folder_info_ = services_.folder_info(directory);
+    info = service.folder_info(directory);
+    return true;
+}
+
+bool FileBrowser::enter_selected(FileService &service)
+{
+    const std::string entry = entries[static_cast<std::size_t>(rows.selected)];
+    const std::string from = path;
+    const bool up = entry == "..";
+    if (!browse_to(service, up ? parent_path(from) : join_path(from, entry)))
+        return false;
+
+    // Going up keeps the folder just left in view.
+    if (up)
+    {
+        const std::string left = from.substr(from.find_last_of('/') + 1);
+        const auto found = std::find(entries.begin(), entries.end(), left);
+        if (found != entries.end())
+            rows.reset(rows.count, static_cast<int>(found - entries.begin()));
+    }
     return true;
 }
 
 void Launcher::press_files(Key key)
 {
-    const int count = static_cast<int>(browse_entries_.size());
+    const int count = static_cast<int>(browser_.entries.size());
     switch (key)
     {
     case Key::circle:
@@ -107,45 +125,31 @@ void Launcher::press_files(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (files_.move(key == Key::down ? 1 : -1))
+        if (browser_.rows.move(key == Key::down ? 1 : -1))
             cue(Cue::focus);
         return;
     case Key::l1:
     case Key::r1:
-        if (files_.page(key == Key::r1 ? 1 : -1))
+        if (browser_.rows.page(key == Key::r1 ? 1 : -1))
             cue(Cue::page);
         return;
     case Key::cross:
     {
         if (count == 0)
             return;
-        const std::string entry = browse_entries_[static_cast<std::size_t>(files_.selected)];
-        const std::string from = browse_dir_;
-        const bool up = entry == "..";
-        if (!browse_to(up ? parent_path(browse_dir_) : join_path(browse_dir_, entry)))
+        if (!browser_.enter_selected(services_))
         {
             say(tr("This folder cannot be opened."), true);
             cue(Cue::error);
             return;
         }
         message_.clear();
-        // Going up keeps the folder just left in view.
-        if (up)
-        {
-            const std::string left = from.substr(from.find_last_of('/') + 1);
-            for (int i = 0; i < static_cast<int>(browse_entries_.size()); ++i)
-                if (browse_entries_[static_cast<std::size_t>(i)] == left)
-                {
-                    files_.reset(files_.count, i);
-                    break;
-                }
-        }
         cue(Cue::select);
         return;
     }
     case Key::triangle:
     {
-        const bool saved = services_.set_files_folder(browse_dir_);
+        const bool saved = services_.set_files_folder(browser_.path);
         say(saved ? tr("Saved. Reopen ProsperoEden to use this folder.") :
                     tr("Could not save the folder. Please try again."),
             !saved);
@@ -156,7 +160,7 @@ void Launcher::press_files(Key key)
     {
         const std::string fallback = services_.default_files_folder();
         const bool saved = services_.set_files_folder(fallback);
-        (void)browse_to(fallback);
+        (void)browser_.browse_to(services_, fallback);
         say(saved ? tr("Default folder saved. Reopen ProsperoEden to use it.") :
                     tr("Could not save the folder. Please try again."),
             !saved);
@@ -171,7 +175,7 @@ void Launcher::press_files(Key key)
 void Launcher::draw_files(Canvas &c)
 {
     gfx::DrawList &list = c.list;
-    const int count = static_cast<int>(browse_entries_.size());
+    const int count = static_cast<int>(browser_.entries.size());
     draw_frame(c, tr("Game files"), tr("Choose the folder that holds your keys, firmware and games"));
     c.list.push_transform(kFit, 0.0f, 0.0f, kFitX, kFitY);
 
@@ -179,7 +183,7 @@ void Launcher::draw_files(Canvas &c)
     glass(c, kListPanel, th().radius_panel, th().panel.with_alpha(0.80f), th().panel_edge.with_alpha(0.55f));
     text(c, tr("FOLDERS"), 138.0f, baseline(208.0f, 28.0f, th().size_small), th().size_small,
          th().accent_pale, Align::left, 3.0f);
-    text(c, short_path(browse_dir_, 52), 138.0f, baseline(246.0f, 28.0f, th().size_small),
+    text(c, short_path(browser_.path, 52), 138.0f, baseline(246.0f, 28.0f, th().size_small),
          th().size_small, th().body);
     if (count == 0)
     {
@@ -191,24 +195,24 @@ void Launcher::draw_files(Canvas &c)
         list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
         const auto row_rect = [&](int row) -> Rect
         {
-            return {kWindow.x, kWindow.y + static_cast<float>(row) * files_.pitch - files_.scroll(),
+            return {kWindow.x, kWindow.y + static_cast<float>(row) * browser_.rows.pitch - browser_.rows.scroll(),
                     kWindow.w, kRowHeight};
         };
-        for (int row = files_.first_row(); row <= files_.last_row(); ++row)
+        for (int row = browser_.rows.first_row(); row <= browser_.rows.last_row(); ++row)
         {
-            list.push_opacity(files_.row_alpha(row, kRowHeight));
+            list.push_opacity(browser_.rows.row_alpha(row, kRowHeight));
             plate_rest(c, list_plate(), row_rect(row));
             list.pop_opacity();
         }
         plate_focus(c, list_plate(),
-                    {kWindow.x, kWindow.y + files_.cursor() - files_.scroll(), kWindow.w, kRowHeight},
+                    {kWindow.x, kWindow.y + browser_.rows.cursor() - browser_.rows.scroll(), kWindow.w, kRowHeight},
                     1.0f);
-        for (int row = files_.first_row(); row <= files_.last_row(); ++row)
+        for (int row = browser_.rows.first_row(); row <= browser_.rows.last_row(); ++row)
         {
-            const std::string &entry = browse_entries_[static_cast<std::size_t>(row)];
+            const std::string &entry = browser_.entries[static_cast<std::size_t>(row)];
             const bool up = entry == "..";
             const Rect r = row_rect(row);
-            list.push_opacity(files_.row_alpha(row, kRowHeight));
+            list.push_opacity(browser_.rows.row_alpha(row, kRowHeight));
             draw_folder(c, r.x + 24.0f, r.y + kRowHeight * 0.5f,
                         up ? th().accent_pale : th().copy, up);
             const float tag = text(c, up ? tr("UP") : tr("OPEN"), r.x + 730.0f,
@@ -220,9 +224,9 @@ void Launcher::draw_files(Canvas &c)
             list.pop_opacity();
         }
         list.pop_clip();
-        scrollbar(c, files_, 910.0f, kWindow.y, kWindow.h);
+        scrollbar(c, browser_.rows, 910.0f, kWindow.y, kWindow.h);
     }
-    text(c, list_position(count > 0 ? files_.selected + 1 : 0, count), 898.0f, baseline(866.0f, 28.0f, th().size_small), th().size_small,
+    text(c, list_position(count > 0 ? browser_.rows.selected + 1 : 0, count), 898.0f, baseline(866.0f, 28.0f, th().size_small), th().size_small,
          th().accent_pale, Align::right);
 
     // ---- what the folder shown holds ----
@@ -230,7 +234,7 @@ void Launcher::draw_files(Canvas &c)
           th().panel_edge.with_alpha(0.55f));
     text(c, tr("THIS FOLDER"), 1016.0f, baseline(210.0f, 28.0f, th().size_small), th().size_small,
          th().accent_pale, Align::left, 3.0f);
-    text_block(c, browse_dir_, 1016.0f, baseline(250.0f, 42.0f, th().size_heading), th().size_heading,
+    text_block(c, browser_.path, 1016.0f, baseline(250.0f, 42.0f, th().size_heading), th().size_heading,
                42.0f, th().title, 748.0f, 2);
     const float column = value_column(
         c, {tr("KEYS"), tr("FIRMWARE"), tr("GAMES"), tr("IN USE"), tr("ACCESS")}, 1016.0f, 1216.0f,
@@ -244,15 +248,15 @@ void Launcher::draw_files(Canvas &c)
                1764.0f - column, color.r == th().warning.r && color.g == th().warning.g);
     };
     const auto state = [](bool ready) { return ready ? th().accent_pale : th().warning; };
-    line(378.0f, tr("KEYS"), folder_info_.keys ? tr("prod.keys found") : tr("prod.keys missing"),
-         state(folder_info_.keys));
+    line(378.0f, tr("KEYS"), browser_.info.keys ? tr("prod.keys found") : tr("prod.keys missing"),
+         state(browser_.info.keys));
     line(434.0f, tr("FIRMWARE"),
-         folder_info_.firmware < 0 ? tr("No firmware folder") :
-                                     counted(folder_info_.firmware, tr("{0} NCA file"), tr("{0} NCA files")),
-         state(folder_info_.firmware > 0));
+         browser_.info.firmware < 0 ? tr("No firmware folder") :
+                                     counted(browser_.info.firmware, tr("{0} NCA file"), tr("{0} NCA files")),
+         state(browser_.info.firmware > 0));
     line(490.0f, tr("GAMES"),
-         folder_info_.games < 0 ? tr("No roms folder") : counted(folder_info_.games, tr("{0} game"), tr("{0} games")),
-         state(folder_info_.games > 0));
+         browser_.info.games < 0 ? tr("No roms folder") : counted(browser_.info.games, tr("{0} game"), tr("{0} games")),
+         state(browser_.info.games > 0));
     list.rounded_rect({1016.0f, 554.0f, 748.0f, 1.0f}, 0.0f, th().rule);
     const std::string in_use_folder = services_.files_folder();
     const std::string saved = services_.saved_files_folder();
@@ -289,9 +293,9 @@ void Launcher::draw_files(Canvas &c)
 
 void Launcher::enter_language()
 {
-    language_.visible = 6;
-    language_.pitch = 88.0f;
-    language_.reset(static_cast<int>(services_.language_labels().size()), prefs_.language);
+    settings_.language.visible = 6;
+    settings_.language.pitch = 88.0f;
+    settings_.language.reset(static_cast<int>(services_.language_labels().size()), prefs_.language);
     message_.clear();
 }
 
@@ -309,7 +313,7 @@ void Launcher::press_language(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (language_.move(key == Key::down ? 1 : -1))
+        if (settings_.language.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -317,7 +321,7 @@ void Launcher::press_language(Key key)
         return;
     case Key::l1:
     case Key::r1:
-        if (language_.page(key == Key::r1 ? 1 : -1))
+        if (settings_.language.page(key == Key::r1 ? 1 : -1))
         {
             message_.clear();
             cue(Cue::page);
@@ -326,7 +330,7 @@ void Launcher::press_language(Key key)
     case Key::cross:
     {
         const int before = prefs_.language;
-        prefs_.language = language_.selected;
+        prefs_.language = settings_.language.selected;
         const bool saved = services_.set_preferences(prefs_);
         if (!saved)
             prefs_.language = before;
@@ -354,23 +358,23 @@ void Launcher::draw_language(Canvas &c)
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_rect = [&](int row) -> Rect
     {
-        return {kWindow.x, kWindow.y + static_cast<float>(row) * language_.pitch - language_.scroll(),
+        return {kWindow.x, kWindow.y + static_cast<float>(row) * settings_.language.pitch - settings_.language.scroll(),
                 kWindow.w, kRowHeight};
     };
-    for (int row = language_.first_row(); row <= language_.last_row(); ++row)
+    for (int row = settings_.language.first_row(); row <= settings_.language.last_row(); ++row)
     {
-        list.push_opacity(language_.row_alpha(row, kRowHeight));
+        list.push_opacity(settings_.language.row_alpha(row, kRowHeight));
         plate_rest(c, list_plate(), row_rect(row));
         list.pop_opacity();
     }
     plate_focus(c, list_plate(),
-                {kWindow.x, kWindow.y + language_.cursor() - language_.scroll(), kWindow.w,
+                {kWindow.x, kWindow.y + settings_.language.cursor() - settings_.language.scroll(), kWindow.w,
                  kRowHeight},
                 1.0f);
-    for (int row = language_.first_row(); row <= language_.last_row(); ++row)
+    for (int row = settings_.language.first_row(); row <= settings_.language.last_row(); ++row)
     {
         const Rect r = row_rect(row);
-        list.push_opacity(language_.row_alpha(row, kRowHeight));
+        list.push_opacity(settings_.language.row_alpha(row, kRowHeight));
         // The language in use carries a lime tag; its name has the room the tag leaves.
         const float width = text_width(c, tr("IN USE"), 18.0f, 2.0f) + 28.0f;
         text_shrink(c, labels[static_cast<std::size_t>(row)], r.x + 26.0f,
@@ -389,8 +393,8 @@ void Launcher::draw_language(Canvas &c)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, language_, 910.0f, kWindow.y, kWindow.h);
-    text(c, list_position(language_.selected + 1, count), 898.0f, baseline(866.0f, 28.0f, th().size_small), th().size_small,
+    scrollbar(c, settings_.language, 910.0f, kWindow.y, kWindow.h);
+    text(c, list_position(settings_.language.selected + 1, count), 898.0f, baseline(866.0f, 28.0f, th().size_small), th().size_small,
          th().accent_pale, Align::right);
 
     glass(c, kDetailPanel, th().radius_panel, th().panel.with_alpha(0.80f),
@@ -401,7 +405,7 @@ void Launcher::draw_language(Canvas &c)
     {
         return index >= 0 && index < count ? labels[static_cast<std::size_t>(index)] : std::string{};
     };
-    text_shrink(c, label_at(language_.selected), 1016.0f, baseline(250.0f, 42.0f, th().size_heading),
+    text_shrink(c, label_at(settings_.language.selected), 1016.0f, baseline(250.0f, 42.0f, th().size_heading),
                 th().size_heading, th().title, 748.0f);
     const float column =
         value_column(c, {tr("REGION"), tr("IN USE")}, 1016.0f, 1216.0f, th().size_small, 2.0f);
@@ -412,7 +416,7 @@ void Launcher::draw_language(Canvas &c)
         text_shrink(c, value, column, baseline(top, 30.0f, th().size_small), th().size_small, color,
                     1764.0f - column);
     };
-    line(378.0f, tr("REGION"), services_.language_region(language_.selected), th().accent_pale);
+    line(378.0f, tr("REGION"), services_.language_region(settings_.language.selected), th().accent_pale);
     line(434.0f, tr("IN USE"), label_at(prefs_.language), th().value);
     list.rounded_rect({1016.0f, 554.0f, 748.0f, 1.0f}, 0.0f, th().rule);
     text_block(c,

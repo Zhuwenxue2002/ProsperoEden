@@ -358,7 +358,7 @@ void Launcher::open_game_options(int category)
     game_.options.pitch = layout::kPanePitch;
     Context context{game_.settings, prefs_, services_, hertz};
     game_.options.reset(static_cast<int>(visible_options(game_.category, context).size()), 0);
-    option_ = 0;
+    options_.row = 0;
     dialogs_.show(Modal::game_options);
     message_.clear();
     cue(Cue::open);
@@ -449,7 +449,7 @@ void Launcher::press_game_options(Key key)
     case Key::circle:
         // Back to the game's settings, on this category's row.
         dialogs_.show(Modal::game);
-        option_ = game_.rows.selected;
+        options_.row = game_.rows.selected;
         message_.clear();
         cue(Cue::back);
         return;
@@ -457,7 +457,7 @@ void Launcher::press_game_options(Key key)
     case Key::down:
         if (game_.options.move(key == Key::down ? 1 : -1))
         {
-            option_ = game_.options.selected;
+            options_.row = game_.options.selected;
             message_.clear();
             cue(Cue::focus);
         }
@@ -586,12 +586,17 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
 
 // ---------------------------------------------------------------- the button mapping
 
+void MappingPage::open(MappingTarget selected)
+{
+    target = selected;
+    rows.visible = kRowsShown;
+    rows.pitch = kRowPitch;
+    rows.reset(target == MappingTarget::menu ? kMenuActions : kGameButtons, 0);
+}
+
 void Launcher::open_mapping(MappingTarget target)
 {
-    mapping_target_ = target;
-    mapping_rows_.visible = kRowsShown;
-    mapping_rows_.pitch = kRowPitch;
-    mapping_rows_.reset(target == MappingTarget::menu ? kMenuActions : kGameButtons, 0);
+    mapping_.open(target);
     dialogs_.show(Modal::mapping);
     message_.clear();
     cue(Cue::open);
@@ -599,28 +604,28 @@ void Launcher::open_mapping(MappingTarget target)
 
 void Launcher::press_mapping(Key key)
 {
-    const bool menu = mapping_target_ == MappingTarget::menu;
-    const bool for_game = mapping_target_ == MappingTarget::game;
+    const bool menu = mapping_.target == MappingTarget::menu;
+    const bool for_game = mapping_.target == MappingTarget::game;
     switch (key)
     {
     case Key::circle:
         if (for_game)
         {
             dialogs_.show(Modal::game_options);
-            option_ = game_.options.selected;
+            options_.row = game_.options.selected;
         }
         else
         {
             dialogs_.show(Modal::controls);
-            option_ = menu ? kControlMenuKeys : kControlMapping;
-            option_cursor_.snap(dialog_row_top(Modal::controls, option_));
+            options_.row = menu ? kControlMenuKeys : kControlMapping;
+            options_.cursor.snap(options_.row_top(Modal::controls, options_.row));
         }
         message_.clear();
         cue(Cue::back);
         return;
     case Key::up:
     case Key::down:
-        if (mapping_rows_.move(key == Key::down ? 1 : -1))
+        if (mapping_.rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -641,7 +646,7 @@ void Launcher::press_mapping(Key key)
     {
         if (key == Key::square)
             return defaults;
-        const int row = std::clamp(mapping_rows_.selected, 0, static_cast<int>(binding.size()) - 1);
+        const int row = std::clamp(mapping_.rows.selected, 0, static_cast<int>(binding.size()) - 1);
         const int step = key == Key::left ? -1 : 1;
         const int pad = (binding[static_cast<std::size_t>(row)] + step + buttons) % buttons;
         return assign(binding, row, pad);
@@ -669,8 +674,8 @@ void Launcher::draw_mapping(Canvas &c, float open)
 {
     static constexpr const char *kMenuActionNames[kMenuActions] = {
         TR("Select"), TR("Back"), TR("Secondary"), TR("Game settings")};
-    const bool menu = mapping_target_ == MappingTarget::menu;
-    const bool for_game = mapping_target_ == MappingTarget::game;
+    const bool menu = mapping_.target == MappingTarget::menu;
+    const bool for_game = mapping_.target == MappingTarget::game;
     const ButtonMapping &mapping = for_game ? game_.settings.mapping : prefs_.mapping;
     const char *const *names = menu ? kMenuActionNames : kGameButtonNames;
     const int buttons = menu ? kMenuActions : kPadButtons;
@@ -688,26 +693,26 @@ void Launcher::draw_mapping(Canvas &c, float open)
 
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - mapping_rows_.scroll(); };
-    for (int row = mapping_rows_.first_row(); row <= mapping_rows_.last_row(); ++row)
+    { return kRowsTop + static_cast<float>(row) * kRowPitch - mapping_.rows.scroll(); };
+    for (int row = mapping_.rows.first_row(); row <= mapping_.rows.last_row(); ++row)
     {
-        list.push_opacity(mapping_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(mapping_.rows.row_alpha(row, kRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
         list.pop_opacity();
     }
-    plate_focus(c, row_plate(), {592.0f, kRowsTop + mapping_rows_.cursor() - mapping_rows_.scroll(), 736.0f, kRowHeight},
+    plate_focus(c, row_plate(), {592.0f, kRowsTop + mapping_.rows.cursor() - mapping_.rows.scroll(), 736.0f, kRowHeight},
                 1.0f);
-    for (int row = mapping_rows_.first_row(); row <= mapping_rows_.last_row(); ++row)
+    for (int row = mapping_.rows.first_row(); row <= mapping_.rows.last_row(); ++row)
     {
         const float top = row_top(row);
         const auto index = static_cast<std::size_t>(row);
         const int pad = menu ? prefs_.menu_bind[index] : mapping[index];
         const bool usual = pad == (menu ? kDefaultMenuBinding[index] : kDefaultMapping[index]);
         const int button = std::clamp(pad, 0, buttons - 1);
-        list.push_opacity(mapping_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(mapping_.rows.row_alpha(row, kRowHeight));
         const float taken = chooser(c, tr(kPadButtonNames[button]), 1296.0f,
                                     baseline(top, kRowHeight, th().size_text),
-                                    row == mapping_rows_.selected ? 1.0f : 0.0f,
+                                    row == mapping_.rows.selected ? 1.0f : 0.0f,
                                     usual ? th().accent_pale : th().accent);
         const Pad mark = kPadButtonMarks[button];
         const float mark_width = pad_width(mark, 32.0f);
@@ -717,7 +722,7 @@ void Launcher::draw_mapping(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, mapping_rows_, 1340.0f, kWindow.y, kWindow.h);
+    scrollbar(c, mapping_.rows, 1340.0f, kWindow.y, kWindow.h);
 
     if (!message_.empty())
     {

@@ -78,7 +78,7 @@ void Launcher::go_section(int target)
         break;
     case Screen::settings:
         prefs_ = services_.preferences();
-        section_.snap(1.0f);
+        settings_.section.snap(1.0f);
         break;
     default:
         break;
@@ -286,11 +286,11 @@ void Launcher::draw_rail(Canvas &c)
     list.circle(cx, cy, 30.0f, gfx::mix(t.accent_deep, t.row, 0.45f));
     list.ring(cx, cy, 29.5f, 1.2f, t.accent.with_alpha(0.5f));
     std::string initial;
-    if (!playing_.empty())
+    if (!users_.playing.empty())
     {
         std::size_t end = 0;
-        (void)gfx::next_codepoint(playing_, &end);
-        initial = playing_.substr(0, end);
+        (void)gfx::next_codepoint(users_.playing, &end);
+        initial = users_.playing.substr(0, end);
         if (fonts_.font == nullptr || !fonts_.font->can_draw(initial))
             initial.clear();
     }
@@ -303,10 +303,10 @@ void Launcher::draw_rail(Canvas &c)
         const Heavy heavy(c);
         text(c, initial, cx, cy + t.size_text * 0.35f, t.size_text, t.accent_pale, Align::center);
     }
-    if (open > 0.01f && !playing_.empty())
+    if (open > 0.01f && !users_.playing.empty())
     {
         list.push_opacity(open);
-        text_fit(c, playing_, 112.0f, cy + t.size_small * 0.35f, t.size_small, t.copy, kRailWide - 112.0f - 32.0f);
+        text_fit(c, users_.playing, 112.0f, cy + t.size_small * 0.35f, t.size_small, t.copy, kRailWide - 112.0f - 32.0f);
         list.pop_opacity();
     }
 }
