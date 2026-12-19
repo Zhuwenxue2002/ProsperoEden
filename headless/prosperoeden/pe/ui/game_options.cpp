@@ -8,11 +8,14 @@
 #include "pe/ui/setting_choices.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pe::ui
@@ -41,26 +44,7 @@ enum Category : int
     category_system,
     category_language,
 };
-// The Video rows in display order. Frame generation, when available, is the last group.
-constexpr int GameSettings::*kVideoFields[] = {
-    &GameSettings::renderer, &GameSettings::resolution, &GameSettings::filter,
-    &GameSettings::astc, &GameSettings::refresh, &GameSettings::hud,
-    &GameSettings::hud_size, &GameSettings::hud_corner, &GameSettings::post_processing,
-    &GameSettings::frame_gen, &GameSettings::frame_gen_method, &GameSettings::frame_gen_target,
-    &GameSettings::frame_gen_multiplier};
-// The Controls category's rows.
-constexpr int kVibrationRow = 0;
-constexpr int kMappingRow = 1;
-constexpr int kControllerRow = 2;
-// The Performance category's rows after its eight switches: the rows Settings > Performance has
-// there too (settings.cpp's speed_limit_row), so performance_about() describes them.
-constexpr int kSpeedLimitRow = static_cast<int>(std::size(kPerformanceFields));
-constexpr int kSlowSpeedRow = kSpeedLimitRow + 1;
-constexpr int kTurboSpeedRow = kSlowSpeedRow + 1;
-// The System category's rows.
-constexpr int kSeedRow = 0;
-constexpr int kRtcSwitchRow = 1;
-constexpr int kRtcOffsetRow = 2;
+
 // The clock the game sees, in minutes from the console's own: days and hours either way, the
 // offsets games' time events are usually moved by. The list is fixed so no keyboard is needed.
 constexpr int kRtcOffsetsMinutes[] = {-43200, -10080, -1440, -720, -360, -60, 0,
@@ -91,216 +75,280 @@ int offset_choice(int minutes)
     return best;
 }
 
-// One setting of a game: its choices, the one the game has (-1: it follows Settings), and what
-// Settings has.
-struct Option
+// The library counts the same fields the menu edits, even when a build hides a row.
+// Only the selected category needs labels, translated choices or a lookup in Services.
+struct Field
+{
+    enum Kind { choice, performance, mapping, seed, clock };
+    int GameSettings::*member = nullptr;
+    Kind kind = choice;
+    std::size_t index = 0;
+
+    constexpr Field(int GameSettings::*field) : member(field) {}
+    constexpr Field(Kind special, std::size_t slot = 0) : kind(special), index(slot) {}
+
+    bool overridden(const GameSettings &game) const
+    {
+        if (kind == clock)
+            return game.rtc_enabled;
+        if (member == &GameSettings::rtc_offset_minutes)
+            return game.rtc_offset_minutes != 0;
+        return value(game) >= 0;
+    }
+
+    int value(const GameSettings &game) const
+    {
+        switch (kind)
+        {
+        case performance: return game.performance[index];
+        case mapping: return game.own_mapping ? 0 : -1;
+        case seed: return game.rng_seed >= 0 ? 0 : -1;
+        case clock: return game.rtc_enabled ? 1 : 0;
+        case choice:
+            if (member == &GameSettings::volume)
+                return game.volume < 0 ? -1 : game.volume / 10;
+            if (member == &GameSettings::rtc_offset_minutes)
+                return offset_choice(game.rtc_offset_minutes);
+            return game.*member;
+        }
+        return -1;
+    }
+
+    GameSettings changed(GameSettings game, int next, const Preferences &prefs) const
+    {
+        switch (kind)
+        {
+        case performance:
+            game.performance[index] = next;
+            break;
+        case mapping:
+            if (!game.own_mapping && next >= 0)
+                game.mapping = prefs.mapping;
+            game.own_mapping = next >= 0;
+            break;
+        case seed:
+            game.rng_seed = next < 0 ? -1 : std::max<std::int64_t>(game.rng_seed, 0);
+            break;
+        case clock:
+            game.rtc_enabled = next == 1;
+            break;
+        case choice:
+            if (member == &GameSettings::volume)
+                game.volume = next < 0 ? -1 : next * 10;
+            else if (member == &GameSettings::rtc_offset_minutes)
+                game.rtc_offset_minutes = kRtcOffsetsMinutes[next];
+            else
+                game.*member = next;
+            break;
+        }
+        return game;
+    }
+
+    // A custom clock always has an on/off state and an offset, never "follow Settings".
+    bool inherits() const { return kind != clock && member != &GameSettings::rtc_offset_minutes; }
+};
+
+struct Choices
 {
     std::string name;
     std::vector<std::string> values;
-    int value = -1;
     std::string usual;
-    bool locked = false; // shown greyed out: it cannot be changed now
-    // Whether -1, "follow Settings", is one of this row's states. The custom RTC has a concrete
-    // value (off / an offset), so cycling it must not pass through the default state.
-    bool has_default = true;
+    bool locked = false;
 };
 
-// rates: the refresh rates as the launcher writes them (Launcher::hertz).
-std::vector<Option> options(int category, const GameSettings &game, const Preferences &prefs,
-                            Services &services, const std::vector<std::string> &rates)
+struct Context
 {
-    const std::vector<std::string> off_on = {tr("Off"), tr("On")};
-    std::vector<Option> rows;
-    switch (category)
-    {
-    case category_video:
-    {
-        const std::vector<std::string> renderers = {"OpenGL", "Vulkan"};
-        const auto &resolutions = services.resolution_labels();
-        // A resolution's short name is how its label starts: "0.5x (faster, softer)" is "0.5x".
-        const std::string usual_resolution = pick(resolutions, prefs.resolution);
-        rows.push_back({tr("Renderer"), renderers, game.renderer, pick(renderers, prefs.renderer)});
-        rows.push_back({tr("Resolution"), resolutions, game.resolution,
-                        usual_resolution.substr(0, usual_resolution.find(' '))});
-        rows.push_back({tr("Upscaling filter"), services.filter_labels(), game.filter,
-                        pick(services.filter_labels(), prefs.filter)});
-        rows.push_back({tr("ASTC textures"), services.astc_labels(), game.astc,
-                        pick(services.astc_labels(), prefs.astc)});
-        rows.push_back({tr("Refresh rate"), rates, game.refresh, pick(rates, prefs.refresh)});
-        rows.push_back({tr("FPS overlay"), off_on, game.hud, on_off(prefs.hud)});
-        // The overlay's chip: how large it is drawn, and which corner of the picture it stands in.
-        rows.push_back({tr("Overlay size"), {tr("Regular"), tr("Medium"), tr("Large")}, game.hud_size,
-                        tr(kHudSizeNames[std::clamp(prefs.hud_size, 0, 2)])});
-        rows.push_back({tr("Overlay corner"), {tr("Top left"), tr("Top right"), tr("Bottom left"),
-                                               tr("Bottom right")},
-                        game.hud_corner, tr(kHudCornerNames[std::clamp(prefs.hud_corner, 0, 3)])});
-        // One of Eden's ReShade FX presets, or off (the Vulkan renderer draws it).
-        rows.push_back({tr("Post-processing"), services.post_processing_labels(), game.post_processing,
-                        pick(services.post_processing_labels(), prefs.post_processing)});
-        // Frame generation comes last on purpose: the rows above keep the indexes with_option()
-        // and the saved game settings use. Vulkan only -- the OpenGL renderer has no frame
-        // generation. Not shown in a build without either method compiled.
-        if (services.frame_gen_state() == 0 && services.mihawkgen_state() == 0)
-            break;
-        const int method = prefs.frame_gen_method;
-        const bool locked = method == 0 ? services.frame_gen_state() != 2
-                                        : services.mihawkgen_state() != 2;
-        rows.push_back({tr("Frame generation"), off_on, game.frame_gen, on_off(prefs.frame_gen), locked});
-        const std::vector<std::string> methods(std::begin(kFrameGenMethodNames), std::end(kFrameGenMethodNames));
-        rows.push_back({tr("Frame gen method"), methods, game.frame_gen_method,
-                        pick(methods, prefs.frame_gen_method)});
-        // Indexes match the settings layer's tables (settings_store.h). Eden's two controls work the
-        // way Eden defines them: a target rate makes the pacer add as many frames as that rate
-        // needs, up to Eden's own maximum; "Auto" asks for none and leaves the multiplier in charge.
-        const std::vector<std::string> multipliers(std::begin(kFrameGenMultiplierNames),
-                                                    std::end(kFrameGenMultiplierNames));
+    const GameSettings &game;
+    const Preferences &prefs;
+    Services &services;
+    std::string (*hertz)(int);
+    bool frame_gen_locked = false;
+};
+
+Choices indexed(std::string name, std::vector<std::string> values, int usual, bool locked = false)
+{
+    std::string label = pick(values, usual);
+    return {std::move(name), std::move(values), std::move(label), locked};
+}
+
+Choices toggle(std::string name, bool usual, bool locked = false)
+{
+    return {std::move(name), {tr("Off"), tr("On")}, on_off(usual), locked};
+}
+
+Choices speeds(int row, const auto &values, int usual)
+{
+    std::vector<std::string> labels;
+    for (int value : values)
+        labels.push_back(speed_name(value));
+    return indexed(performance_name(row), std::move(labels), usual);
+}
+
+struct GameOption
+{
+    Field field;
+    Choices (*describe)(const Context &);
+};
+
+constexpr GameOption kVideo[] = {
+    {&GameSettings::renderer, [](const Context &c) {
+        return indexed(tr("Renderer"), {"OpenGL", "Vulkan"}, c.prefs.renderer);
+    }},
+    {&GameSettings::resolution, [](const Context &c) {
+        auto result = indexed(tr("Resolution"), c.services.resolution_labels(), c.prefs.resolution);
+        // Only the first word of "0.5x (faster, softer)" fits in the default label.
+        result.usual = result.usual.substr(0, result.usual.find(' '));
+        return result;
+    }},
+    {&GameSettings::filter, [](const Context &c) {
+        return indexed(tr("Upscaling filter"), c.services.filter_labels(), c.prefs.filter);
+    }},
+    {&GameSettings::astc, [](const Context &c) {
+        return indexed(tr("ASTC textures"), c.services.astc_labels(), c.prefs.astc);
+    }},
+    {&GameSettings::refresh, [](const Context &c) {
+        return indexed(tr("Refresh rate"), {c.hertz(0), c.hertz(1)}, c.prefs.refresh);
+    }},
+    {&GameSettings::hud, [](const Context &c) { return toggle(tr("FPS overlay"), c.prefs.hud); }},
+    {&GameSettings::hud_size, [](const Context &c) -> Choices {
+        return {tr("Overlay size"), {tr("Regular"), tr("Medium"), tr("Large")},
+                tr(kHudSizeNames[std::clamp(c.prefs.hud_size, 0, 2)])};
+    }},
+    {&GameSettings::hud_corner, [](const Context &c) -> Choices {
+        return {tr("Overlay corner"), {tr("Top left"), tr("Top right"), tr("Bottom left"), tr("Bottom right")},
+                tr(kHudCornerNames[std::clamp(c.prefs.hud_corner, 0, 3)])};
+    }},
+    {&GameSettings::post_processing, [](const Context &c) {
+        return indexed(tr("Post-processing"), c.services.post_processing_labels(), c.prefs.post_processing);
+    }},
+    // The last four rows are hidden together on builds without frame generation.
+    {&GameSettings::frame_gen, [](const Context &c) {
+        return toggle(tr("Frame generation"), c.prefs.frame_gen, c.frame_gen_locked);
+    }},
+    {&GameSettings::frame_gen_method, [](const Context &c) {
+        return indexed(tr("Frame gen method"), {std::begin(kFrameGenMethodNames), std::end(kFrameGenMethodNames)},
+                       c.prefs.frame_gen_method);
+    }},
+    {&GameSettings::frame_gen_target, [](const Context &c) {
         std::vector<std::string> frames;
         for (int i = 0; i < static_cast<int>(std::size(kFrameGenTargetNames)); ++i)
             frames.push_back(frame_target_name(i));
-        rows.push_back({tr("Frame gen target"), frames, game.frame_gen_target,
-                        pick(frames, prefs.frame_gen_target), locked});
-        rows.push_back({tr("Frame gen multiplier"), multipliers, game.frame_gen_multiplier,
-                        pick(multipliers, prefs.frame_gen_multiplier), locked});
-        break;
-    }
-    case category_performance:
-    {
-        for (int i = 0; i < kSpeedLimitRow; ++i)
-            rows.push_back({performance_name(i), off_on, game.performance[static_cast<std::size_t>(i)],
-                            on_off(prefs.*kPerformanceFields[i])});
+        return indexed(tr("Frame gen target"), std::move(frames), c.prefs.frame_gen_target, c.frame_gen_locked);
+    }},
+    {&GameSettings::frame_gen_multiplier, [](const Context &c) {
+        return indexed(tr("Frame gen multiplier"),
+                       {std::begin(kFrameGenMultiplierNames), std::end(kFrameGenMultiplierNames)},
+                       c.prefs.frame_gen_multiplier, c.frame_gen_locked);
+    }},
+};
 
-        const auto add_speed = [&](int row, const auto &values, int current, int usual)
-        {
-            std::vector<std::string> names;
-            for (int value : values)
-                names.push_back(speed_name(value));
-            rows.push_back({performance_name(row), names, current, pick(names, usual)});
-        };
-        add_speed(kSpeedLimitRow, kSpeedLimitPercents, game.speed_limit, prefs.speed_limit);
-        add_speed(kSlowSpeedRow, kSlowSpeedPercents, game.slow_speed, prefs.slow_speed);
-        add_speed(kTurboSpeedRow, kTurboSpeedPercents, game.turbo_speed, prefs.turbo_speed);
-        break;
-    }
-    case category_audio:
-    {
+constexpr int kSpeedLimitRow = static_cast<int>(std::size(kPerformanceFields));
+template <std::size_t I>
+constexpr GameOption performance_switch()
+{
+    return {{Field::performance, I}, [](const Context &c) {
+        return toggle(performance_name(I), c.prefs.*kPerformanceFields[I]);
+    }};
+}
+
+template <std::size_t... I>
+constexpr auto performance_options(std::index_sequence<I...>)
+{
+    return std::to_array<GameOption>({
+        performance_switch<I>()...,
+        {&GameSettings::speed_limit, [](const Context &c) {
+            return speeds(kSpeedLimitRow, kSpeedLimitPercents, c.prefs.speed_limit);
+        }},
+        {&GameSettings::slow_speed, [](const Context &c) {
+            return speeds(kSpeedLimitRow + 1, kSlowSpeedPercents, c.prefs.slow_speed);
+        }},
+        {&GameSettings::turbo_speed, [](const Context &c) {
+            return speeds(kSpeedLimitRow + 2, kTurboSpeedPercents, c.prefs.turbo_speed);
+        }},
+    });
+}
+constexpr auto kPerformance = performance_options(std::make_index_sequence<std::size(kPerformanceFields)>{});
+
+constexpr GameOption kAudio[] = {
+    {&GameSettings::volume, [](const Context &c) -> Choices {
         std::vector<std::string> levels;
         for (int level = 0; level <= 100; level += 10)
             levels.push_back(percent(level));
-        rows.push_back({tr("Game volume"), levels, game.volume < 0 ? -1 : game.volume / 10,
-                        percent(prefs.volume)});
-        rows.push_back({tr("Mute"), off_on, game.mute, on_off(prefs.mute)});
-        break;
+        return {tr("Game volume"), std::move(levels), percent(c.prefs.volume)};
+    }},
+    {&GameSettings::mute, [](const Context &c) { return toggle(tr("Mute"), c.prefs.mute); }},
+};
+constexpr GameOption kControls[] = {
+    {&GameSettings::vibration, [](const Context &c) { return toggle(tr("Vibration"), c.prefs.vibration); }},
+    {Field::mapping, [](const Context &c) -> Choices {
+        const auto *usual = c.prefs.mapping == kDefaultMapping ? tr("As usual") : tr("Changed");
+        return {tr("Button mapping"), {tr("This game")}, usual};
+    }},
+    {&GameSettings::controller, [](const Context &) -> Choices {
+        return {tr("Controller type"), {tr("Pro Controller"), tr("Handheld"), tr("Dual Joy-Cons"),
+                                        tr("Left Joy-Con"), tr("Right Joy-Con")}, tr("Automatic")};
+    }},
+};
+constexpr GameOption kSystem[] = {
+    {Field::seed, [](const Context &c) -> Choices {
+        return {tr("RNG seed"), {std::to_string(std::max<std::int64_t>(c.game.rng_seed, 0))}, tr("Random")};
+    }},
+    {Field::clock, [](const Context &) { return toggle(tr("Custom RTC"), false); }},
+    {&GameSettings::rtc_offset_minutes, [](const Context &) -> Choices {
+        return {tr("Time offset"), {std::begin(kRtcOffsetNames), std::end(kRtcOffsetNames)}, "0"};
+    }},
+};
+constexpr GameOption kLanguage[] = {
+    {&GameSettings::language, [](const Context &c) {
+        return indexed(tr("Language"), c.services.language_labels(), c.prefs.language);
+    }},
+};
+
+using Options = std::span<const GameOption>;
+
+constexpr Options kCategories[] = {kVideo, kPerformance, kAudio, kControls, kSystem, kLanguage};
+
+// Build availability only affects the visible rows. A hidden override still counts.
+Options visible_options(int category, Context &context)
+{
+    Options rows = kCategories[category];
+    if (category != category_video)
+        return rows;
+    auto &services = context.services;
+    if (services.frame_gen_state() == 0 && services.mihawkgen_state() == 0)
+    {
+        const auto first = std::find_if(rows.begin(), rows.end(), [](const GameOption &row) {
+            return row.field.member == &GameSettings::frame_gen;
+        });
+        return rows.first(static_cast<std::size_t>(first - rows.begin()));
     }
-    case category_controls:
-        rows.push_back({tr("Vibration"), off_on, game.vibration, on_off(prefs.vibration)});
-        rows.push_back({tr("Button mapping"), {tr("This game")}, game.own_mapping ? 0 : -1,
-                        prefs.mapping == kDefaultMapping ? tr("As usual") : tr("Changed")});
-        // The controller the game is given: without a choice, what it takes, a Pro Controller
-        // first. Some games take one and then only work with another.
-        rows.push_back({tr("Controller type"),
-                        {tr("Pro Controller"), tr("Handheld"), tr("Dual Joy-Cons"), tr("Left Joy-Con"),
-                         tr("Right Joy-Con")},
-                        game.controller, tr("Automatic")});
-        break;
-    case category_system:
-        // The seed is a number: the row's one choice is the game's (0 until one is typed, with
-        // Cross). Without a seed the game is loaded at a new random address at every start.
-        rows.push_back({tr("RNG seed"), {std::to_string(std::max<std::int64_t>(game.rng_seed, 0))},
-                        game.rng_seed >= 0 ? 0 : -1, tr("Random")});
-        // The clock the game sees, moved from the console's own (kRtcSwitchRow, kRtcOffsetRow).
-        // Neither row has a "follow Settings" state: the switch is off or on, and the offset's
-        // zero is the ordinary 0 step, so Left and Right walk the list without a default stop.
-        rows.push_back({tr("Custom RTC"), off_on, game.rtc_enabled ? 1 : 0, tr("Off"), false, false});
-        {
-            const std::vector<std::string> offsets(std::begin(kRtcOffsetNames), std::end(kRtcOffsetNames));
-            // The offset is shown even while Custom RTC is off: it is kept, and turning the
-            // switch on uses it.
-            rows.push_back({tr("Time offset"), offsets, offset_choice(game.rtc_offset_minutes), "0", false, false});
-        }
-        break;
-    default:
-        rows.push_back({tr("Language"), services.language_labels(), game.language,
-                        pick(services.language_labels(), prefs.language)});
-        break;
-    }
+    context.frame_gen_locked = context.prefs.frame_gen_method == 0 ? services.frame_gen_state() != 2
+                                                                  : services.mihawkgen_state() != 2;
     return rows;
 }
 
-// The game's settings with one choice changed (-1: back to Settings).
-GameSettings with_option(GameSettings game, int category, int row, int value, const Preferences &prefs)
+int overrides(const GameSettings &game, Options rows)
 {
-    switch (category)
-    {
-    case category_video:
-        game.*kVideoFields[row] = value;
-        break;
-    case category_performance:
-        if (row == kSpeedLimitRow)
-            game.speed_limit = value;
-        else if (row == kSlowSpeedRow)
-            game.slow_speed = value;
-        else if (row == kTurboSpeedRow)
-            game.turbo_speed = value;
-        else
-            game.performance[static_cast<std::size_t>(std::clamp(row, 0, kSpeedLimitRow - 1))] = value;
-        break;
-    case category_audio:
-        if (row == 0)
-            game.volume = value < 0 ? -1 : value * 10;
-        else
-            game.mute = value;
-        break;
-    case category_controls:
-        if (row == kVibrationRow)
-            game.vibration = value;
-        else if (row == kControllerRow)
-            game.controller = value;
-        else
-        {
-            // A mapping of its own starts as Settings' one.
-            if (!game.own_mapping && value >= 0)
-                game.mapping = prefs.mapping;
-            game.own_mapping = value >= 0;
-        }
-        break;
-    case category_system:
-        if (row == kSeedRow) game.rng_seed = value < 0 ? -1 : std::max<std::int64_t>(game.rng_seed, 0);
-        else if (row == kRtcSwitchRow) game.rtc_enabled = value == 1;
-        else if (row == kRtcOffsetRow)
-            game.rtc_offset_minutes = value >= 0 && value < static_cast<int>(std::size(kRtcOffsetsMinutes))
-                                          ? kRtcOffsetsMinutes[value]
-                                          : 0;
-        break;
-    default:
-        game.language = value;
-        break;
-    }
-    return game;
+    return static_cast<int>(std::count_if(rows.begin(), rows.end(), [&](const GameOption &row) {
+        return row.field.overridden(game);
+    }));
 }
 
 } // namespace
 
+int Launcher::game_changes(const GameSettings &game)
+{
+    static_assert(std::size(kCategories) == kGameOptionCategories);
+    int total = 0;
+    for (const auto rows : kCategories)
+        total += overrides(game, rows);
+    // The library summary has always omitted the method, even though Video counts it.
+    return total - (game.frame_gen_method >= 0);
+}
+
 int Launcher::game_overrides(int category) const
 {
-    const GameSettings &game = game_settings_;
-    switch (category)
-    {
-    case category_video:
-        return static_cast<int>(std::count_if(std::begin(kVideoFields), std::end(kVideoFields),
-                                              [&](auto field) { return game.*field >= 0; }));
-    case category_performance:
-        return static_cast<int>(
-                   std::count_if(game.performance.begin(), game.performance.end(), [](int v) { return v >= 0; })) +
-               (game.speed_limit >= 0) + (game.slow_speed >= 0) + (game.turbo_speed >= 0);
-    case category_audio:
-        return (game.volume >= 0) + (game.mute >= 0);
-    case category_controls:
-        return (game.vibration >= 0) + game.own_mapping + (game.controller >= 0);
-    case category_system:
-        return (game.rng_seed >= 0) + game.rtc_enabled + (game.rtc_offset_minutes != 0);
-    default:
-        return game.language >= 0;
-    }
+    return overrides(game_settings_, kCategories[category]);
 }
 
 void Launcher::open_game_options(int category)
@@ -308,8 +356,8 @@ void Launcher::open_game_options(int category)
     game_options_ = std::clamp(category, 0, kGameOptionCategories - 1);
     option_rows_.visible = layout::kPaneRows;
     option_rows_.pitch = layout::kPanePitch;
-    option_rows_.reset(
-        static_cast<int>(options(game_options_, game_settings_, prefs_, services_, {hertz(0), hertz(1)}).size()), 0);
+    Context context{game_settings_, prefs_, services_, hertz};
+    option_rows_.reset(static_cast<int>(visible_options(game_options_, context).size()), 0);
     option_ = 0;
     modal_ = modal_shown_ = Modal::game_options;
     message_.clear();
@@ -380,7 +428,6 @@ void Launcher::press_game_options(Key key)
             seed_edit_stop_ = true;
         return;
     }
-    const std::vector<Option> rows = options(game_options_, game_settings_, prefs_, services_, {hertz(0), hertz(1)});
     switch (key)
     {
     case Key::circle:
@@ -406,46 +453,39 @@ void Launcher::press_game_options(Key key)
     default:
         return;
     }
+    Context context{game_settings_, prefs_, services_, hertz};
+    const Options rows = visible_options(game_options_, context);
     const int row = std::clamp(option_rows_.selected, 0, static_cast<int>(rows.size()) - 1);
-    const Option &option = rows[static_cast<std::size_t>(row)];
-    // The game's own mapping is edited in its own list.
-    if (game_options_ == category_controls && row == kMappingRow && key == Key::cross && option.value >= 0)
+    const auto &option = rows[static_cast<std::size_t>(row)];
+    const Field field = option.field;
+    if (key == Key::cross)
     {
-        open_mapping(MappingTarget::game);
-        return;
+        switch (option_action())
+        {
+        case OptionAction::mapping: return open_mapping(MappingTarget::game);
+        case OptionAction::seed: return edit_seed();
+        case OptionAction::change: break;
+        }
     }
-    // The seed is typed.
-    if (game_options_ == category_system && row == kSeedRow && key == Key::cross)
-    {
-        edit_seed();
-        return;
-    }
-    if (option.locked)
+    const Choices choices = option.describe(context);
+    if (choices.locked)
     {
         say(tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
         cue(Cue::error);
         return;
     }
-    // Settings' value (-1), then each of the game's choices; a row with no Settings state cycles
-    // its choices only.
-    const int count = static_cast<int>(option.values.size());
+    const int first = field.inherits() ? -1 : 0;
+    const int count = static_cast<int>(choices.values.size()) - first;
     const int step = key == Key::left ? -1 : 1;
-    const int value = option.has_default
-                          ? (option.value + 1 + step + count + 1) % (count + 1) - 1
-                          : (option.value + step + count) % count;
-    const GameSettings next = with_option(game_settings_, game_options_, row, value, prefs_);
-    const bool saved = save_game_settings(next);
+    const int next = first + (field.value(game_settings_) - first + step + count) % count;
+    const bool saved = save_game_settings(field.changed(game_settings_, next, prefs_));
     // 120 Hz is a request: the display has the last word.
-    const auto video_field = game_options_ == category_video ? kVideoFields[row] : nullptr;
-    const bool fast = saved && video_field == &GameSettings::refresh &&
+    const bool fast = saved && field.member == &GameSettings::refresh &&
                       (game_settings_.refresh >= 0 ? game_settings_.refresh : prefs_.refresh) == 1;
     // Held decoded, these textures take four times the memory they take compressed.
-    const bool full = saved && video_field == &GameSettings::astc &&
+    const bool full = saved && field.member == &GameSettings::astc &&
                       (game_settings_.astc >= 0 ? game_settings_.astc : prefs_.astc) == 1;
-    // An offset saved while Custom RTC is off is kept but not used yet: say so, rather than that
-    // it applies on the next launch.
-    const bool rtc_off = saved && game_options_ == category_system && row == kRtcOffsetRow &&
-                         !game_settings_.rtc_enabled;
+    const bool rtc_off = saved && field.member == &GameSettings::rtc_offset_minutes && !game_settings_.rtc_enabled;
     say(rtc_off ? tr("Saved. Turn Custom RTC on to use it.") :
         fast ? tr("Saved. A display that cannot show 120 Hz stays at 60 Hz.") :
         full ? tr("Saved. Full quality uses four times the graphics memory for these textures and can run out "
@@ -455,13 +495,14 @@ void Launcher::press_game_options(Key key)
     cue(saved ? Cue::toggle : Cue::error);
 }
 
-int Launcher::option_action() const
+Launcher::OptionAction Launcher::option_action() const
 {
-    if (game_options_ == category_controls && option_rows_.selected == kMappingRow && game_settings_.own_mapping)
-        return 1; // Cross opens the game's own mapping
-    if (game_options_ == category_system && option_rows_.selected == kSeedRow)
-        return 2; // Cross opens the keyboard
-    return 0;
+    const Field &field = kCategories[game_options_][static_cast<std::size_t>(option_rows_.selected)].field;
+    if (field.kind == Field::mapping && game_settings_.own_mapping)
+        return OptionAction::mapping;
+    if (field.kind == Field::seed)
+        return OptionAction::seed;
+    return OptionAction::change;
 }
 
 std::string Launcher::option_about(int category, int row) const
@@ -476,7 +517,8 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const std::vector<Option> rows = options(category, game_settings_, prefs_, services_, {hertz(0), hertz(1)});
+    Context context{game_settings_, prefs_, services_, hertz};
+    const Options rows = visible_options(category, context);
     const float pitch = layout::kPanePitch;
     const float height = layout::kPaneRow;
     const int count = static_cast<int>(rows.size());
@@ -497,20 +539,22 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
         plate_focus(c, row_plate(), {pane.x, pane.y + option_rows_.cursor() - scroll, pane.w, height}, 1.0f);
     for (int row = first; row <= last; ++row)
     {
-        const Option &option = rows[static_cast<std::size_t>(row)];
+        const auto &definition = rows[static_cast<std::size_t>(row)];
+        const Choices option = definition.describe(context);
+        const int selected = definition.field.value(game_settings_);
         const float top = row_top(row);
         const bool focused = active && row == option_rows_.selected;
         list.push_opacity(active ? option_rows_.row_alpha(row, height) : 1.0f);
         // The game's own choice, or "Default (what Settings has)".
         const std::string value = option.locked ? std::string{tr("Unavailable")} :
-            option.value >= 0 ? pick(option.values, option.value) : fill(tr("Default ({0})"), {option.usual});
+            selected >= 0 ? pick(option.values, selected) : fill(tr("Default ({0})"), {option.usual});
         if (option.locked)
             list.push_opacity(0.38f);
         const float taken = chooser(c, value, pane.x + pane.w - 24.0f, baseline(top, height, t.size_text),
-                                    focused ? 1.0f : 0.0f, option.value >= 0 ? t.accent : t.meta);
+                                    focused ? 1.0f : 0.0f, selected >= 0 ? t.accent : t.meta);
         // A dot before the name of what the game has of its own.
-        const float lead = option.value >= 0 ? 22.0f : 0.0f;
-        if (option.value >= 0)
+        const float lead = selected >= 0 ? 22.0f : 0.0f;
+        if (selected >= 0)
             list.circle(pane.x + 34.0f, top + height * 0.5f, 4.0f, t.accent);
         text_shrink(c, option.name, pane.x + 28.0f + lead, baseline(top, height, t.size_text), t.size_text,
                     focused ? t.title : t.value, pane.w - 28.0f - lead - 24.0f - taken - 28.0f);

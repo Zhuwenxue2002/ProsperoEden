@@ -63,21 +63,6 @@ constexpr const char *kKindNames[] = {TR("Console mode"), TR("Video"),    TR("Pe
 // The mod Eden makes of a game's cheats folder (headless/mods.h), named in the player's language.
 constexpr const char *kCheatsFolder = TR("Cheats folder");
 
-// How many settings a game has of its own.
-int changes_of(const GameSettings &game)
-{
-    return (game.renderer >= 0) + (game.resolution >= 0) + (game.filter >= 0) + (game.astc >= 0) +
-           (game.refresh >= 0) + (game.hud >= 0) + (game.hud_size >= 0) + (game.hud_corner >= 0) +
-           (game.post_processing >= 0) + (game.frame_gen >= 0) + (game.frame_gen_target >= 0) +
-           (game.frame_gen_multiplier >= 0) +
-           static_cast<int>(std::count_if(game.performance.begin(), game.performance.end(),
-                                          [](int value) { return value >= 0; })) +
-           (game.speed_limit >= 0) + (game.slow_speed >= 0) + (game.turbo_speed >= 0) +
-           (game.volume >= 0) + (game.mute >= 0) + (game.vibration >= 0) + (game.own_mapping ? 1 : 0) +
-           (game.controller >= 0) + (game.rng_seed >= 0) + (game.language >= 0) +
-           (game.rtc_enabled ? 1 : 0) + (game.rtc_offset_minutes != 0 ? 1 : 0);
-}
-
 // "3 changed", or that the game follows Settings.
 std::string changes_text(int changes)
 {
@@ -377,7 +362,7 @@ void Launcher::read_selected_details()
     if (game.title_id == 0 || game.remote)
         return;
     const GameSettings own = services_.game_settings(game.title_id);
-    selected_changes_ = changes_of(own);
+    selected_changes_ = game_changes(own);
     selected_session_ = session_line(own, selected_docked_);
 }
 
@@ -998,11 +983,6 @@ void Launcher::press_game(Key key)
     report_game_save(saved);
 }
 
-int Launcher::game_changes() const
-{
-    return changes_of(game_settings_);
-}
-
 // The page a game's settings are: its kinds at the left, the one chosen in the middle, what it
 // means at the right. It lies over the Library, beside the rail.
 void Launcher::draw_game_page(Canvas &c, float open)
@@ -1026,8 +1006,9 @@ void Launcher::draw_game_page(Canvas &c, float open)
     cover(c, game.cover, {layout::kLeft, hdr, 84.0f, 84.0f}, 20.0f, 0.6f);
     kicker(c, tr("Game settings"), layout::kLeft + 108.0f, baseline(hdr + 2.0f, 28.0f, t.size_small), t.accent, 900.0f);
     const float clock = text_width(c, clock_, t.size_heading) + 28.0f;
-    const std::string changed = changes_text(game_changes());
-    const Tone tone = game_changes() > 0 ? Tone::accent : Tone::plain;
+    const int changes = game_changes(game_settings_);
+    const std::string changed = changes_text(changes);
+    const Tone tone = changes > 0 ? Tone::accent : Tone::plain;
     const float chip_w = chip_width(c, changed, tone, 420.0f);
     chip(c, changed, layout::kRight - clock - chip_w, hdr + 32.0f, tone, 420.0f);
     {
@@ -1154,14 +1135,14 @@ void Launcher::draw_game_page(Canvas &c, float open)
     else if (modal_shown_ == Modal::game_options || modal_shown_ == Modal::mapping)
     {
         // What Cross does on the focused row: nothing of its own, open the mapping, or the keyboard.
-        const int action = option_action();
-        if (action == 1)
+        const auto action = option_action();
+        if (action == OptionAction::mapping)
         {
             static constexpr Hint kOpen[] = {
                 {Pad::cross, TR("Open")}, {Pad::leftright, TR("Change")}, {Pad::circle, TR("Back")}};
             hints(kOpen, 3);
         }
-        else if (action == 2)
+        else if (action == OptionAction::seed)
         {
             static constexpr Hint kType[] = {
                 {Pad::cross, TR("Edit")}, {Pad::leftright, TR("Change")}, {Pad::circle, TR("Back")}};

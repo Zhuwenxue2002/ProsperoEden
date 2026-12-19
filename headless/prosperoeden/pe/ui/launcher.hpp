@@ -233,7 +233,7 @@ class Launcher
     void draw_save_pane(Canvas &c, const Rect &pane, bool removing);
     void draw_explain_pane(Canvas &c, const Rect &pane, int kind);
     // How many settings the game has of its own, over every kind.
-    int game_changes() const;
+    static int game_changes(const GameSettings &game);
     // What a row of the game settings dialog is (GameRow in library.cpp): Save data is there in
     // builds that move saves, and the deleting of a game a download source has (it comes back from there).
     int game_row(int row) const;
@@ -256,9 +256,8 @@ class Launcher
     void draw_option_pane(Canvas &c, const Rect &pane, int category, bool active);
     // What the focused setting of a category does, where there is something to say.
     std::string option_about(int category, int row) const;
-    // What Cross does on the focused row of a game's settings: 0 nothing of its own, 1 it opens the
-    // game's button mapping, 2 it opens the keyboard.
-    int option_action() const;
+    enum class OptionAction { change, mapping, seed };
+    OptionAction option_action() const;
     // What a Performance switch does (English, marked for translation).
     static const char *performance_about(int row);
     // How many of a category's settings the game has of its own.
