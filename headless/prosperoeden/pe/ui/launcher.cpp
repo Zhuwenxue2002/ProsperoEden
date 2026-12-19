@@ -107,11 +107,18 @@ void Launcher::open(Screen screen, bool forward)
     cue(forward ? Cue::open : Cue::back);
 }
 
-void Launcher::open_modal(Modal modal)
+void Launcher::open_modal(Modal modal, int selected)
 {
     modal_ = modal_shown_ = modal;
-    option_ = 0;
-    option_cursor_.snap(dialog_row_top(modal, 0));
+    option_ = selected;
+    const auto layout = dialog_layout(modal);
+    if (layout.visible > 0)
+    {
+        dialog_list_.visible = layout.visible;
+        dialog_list_.pitch = layout.pitch;
+        dialog_list_.reset(dialog_rows(modal), selected);
+    }
+    option_cursor_.snap(dialog_row_top(modal, selected));
     message_.clear();
     popup_.clear();
     // Switches show their state at once; they only animate when changed.
@@ -411,12 +418,7 @@ void Launcher::update(float dt)
     settings_.update(dt);
     files_.update(dt);
     language_.update(dt);
-    video_rows_.update(dt);
-    performance_rows_.update(dt);
-    controls_rows_.update(dt);
-    accent_rows_.update(dt);
-    wallpaper_rows_.update(dt);
-    menu_language_rows_.update(dt);
+    dialog_list_.update(dt);
     game_rows_.update(dt);
     mod_rows_.update(dt);
     cheat_rows_.update(dt);

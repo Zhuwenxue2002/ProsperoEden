@@ -125,7 +125,7 @@ class Launcher
         cues_.push_back(value);
     }
     void open(Screen screen, bool forward);
-    void open_modal(Modal modal);
+    void open_modal(Modal modal, int selected = 0);
     void close_modal();
     void say(const std::string &text, bool warning = false);
     // Starts a game: its save data is synced first when the profile syncs it (save_sync.cpp).
@@ -290,6 +290,14 @@ class Launcher
     void draw_settings(Canvas &c);
     void press_dialog(Key key);
     void draw_dialog(Canvas &c, Modal modal, float open);
+    struct DialogLayout
+    {
+        float top;
+        float pitch;
+        float height;
+        int visible = 0; // zero for a dialog whose rows all fit without scrolling
+    };
+    static DialogLayout dialog_layout(Modal modal);
     int dialog_rows(Modal modal) const;
     float dialog_row_top(Modal modal, int row) const;
     // The fixed in-game shortcuts, opened from Settings > Controls > In-game shortcuts
@@ -531,13 +539,8 @@ class Launcher
     int option_ = 0;
     tween::Spring option_cursor_; // highlight position in pixels
     std::array<tween::Spring, 8> switches_{};
-    ListView video_rows_; // the Video dialog's rows (more than it shows)
-    ListView hud_rows_;   // the overlay's options (Modal::hud, more than it shows)
-    ListView performance_rows_; // the Performance dialog's rows (more than it shows)
-    ListView controls_rows_;    // the Controls dialog's rows (more than it shows)
-    ListView accent_rows_;      // the Colour dialog's rows (more than it shows)
-    ListView wallpaper_rows_;   // the Wallpaper dialog's rows (more than it shows)
-    ListView menu_language_rows_; // the Menu language dialog's rows (more than it shows)
+    ListView dialog_list_; // the current scrolling settings dialog, reset when opened
+    ListView hud_rows_;    // nested under Video, which keeps its position
     // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
     std::size_t menu_language_generation_ = 0;
     // A scan was running when the language changed: scan again once it is done, so the Library's
