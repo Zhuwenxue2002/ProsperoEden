@@ -122,13 +122,39 @@ class Reader {
     ~Reader() {
         if (open_) mz_zip_reader_end(&zip_);
     }
-    bool open() const { return open_; }
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+
+    bool ForEach(const auto& visit, std::string* error) {
+        if (!open_) {
+            *error = "The save data is no zip";
+            return false;
+        }
+        const mz_uint count = mz_zip_reader_get_num_files(&zip_);
+        for (mz_uint index = 0; index < count; ++index) {
+            mz_zip_archive_file_stat stat{};
+            if (!mz_zip_reader_file_stat(&zip_, index, &stat)) {
+                *error = "The save data's zip is damaged";
+                return false;
+            }
+            if (!visit(index, stat)) return false;
+        }
+        return true;
+    }
+
     mz_zip_archive* zip() { return &zip_; }
 
   private:
     mz_zip_archive zip_{};
     bool open_ = false;
 };
+
+// Hashing and unpacking skip different entries. Only check a file after that decision.
+bool ValidSize(const mz_zip_archive_file_stat& stat, std::string* error) {
+    if (stat.m_uncomp_size <= kMostEntry) return true;
+    *error = "A file in the save data is too large";
+    return false;
+}
 
 size_t Md5Take(void* user, mz_uint64, const void* data, size_t size) {
     static_cast<Md5State*>(user)->Add(data, size);
@@ -197,70 +223,49 @@ bool Pack(const Folder& files, const std::string& path, std::string* error) {
 
 bool HashZip(const std::string& path, std::string* hash, std::string* error) {
     Reader reader(path);
-    if (!reader.open()) {
-        *error = "The save data is no zip";
-        return false;
-    }
     std::vector<std::pair<std::string, std::string>> lines;
-    const mz_uint count = mz_zip_reader_get_num_files(reader.zip());
-    for (mz_uint index = 0; index < count; ++index) {
-        mz_zip_archive_file_stat stat{};
-        if (!mz_zip_reader_file_stat(reader.zip(), index, &stat)) {
-            *error = "The save data's zip is damaged";
-            return false;
-        }
+    const auto hash_file = [&](mz_uint index, const mz_zip_archive_file_stat& stat) {
         const std::string name = stat.m_filename;
-        if (name.ends_with("/")) continue;
-        if (stat.m_uncomp_size > kMostEntry) {
-            *error = "A file in the save data is too large";
-            return false;
-        }
+        if (name.ends_with("/")) return true;
+        if (!ValidSize(stat, error)) return false;
         Md5State md5;
         if (!mz_zip_reader_extract_to_callback(reader.zip(), index, Md5Take, &md5, 0)) {
             *error = "The save data's zip is damaged";
             return false;
         }
         lines.emplace_back(name, md5.Hex());
-    }
+        return true;
+    };
+    if (!reader.ForEach(hash_file, error)) return false;
     *hash = ContentHash(std::move(lines));
     return true;
 }
 
 bool Unpack(const std::string& path, const std::string& folder, const std::string& root, std::string* error) {
     Reader reader(path);
-    if (!reader.open()) {
-        *error = "The save data is no zip";
-        return false;
-    }
     struct Item {
         mz_uint index;
         std::string place;
         bool folder;
     };
     std::vector<Item> items;
-    const mz_uint count = mz_zip_reader_get_num_files(reader.zip());
-    for (mz_uint index = 0; index < count; ++index) {
-        mz_zip_archive_file_stat stat{};
-        if (!mz_zip_reader_file_stat(reader.zip(), index, &stat)) {
-            *error = "The save data's zip is damaged";
-            return false;
-        }
+    const auto collect = [&](mz_uint index, const mz_zip_archive_file_stat& stat) {
         const std::string name = stat.m_filename;
         std::string place;
         if (!Place(name, &place)) {
             *error = "The save data's zip has a file outside its folder (" + name + ")";
             return false;
         }
-        if (place.empty()) continue; // "./": the folder itself
+        if (place.empty()) return true; // "./": the folder itself
         // What a Mac's zip program adds of its own: none of the game's.
         const std::string leaf = place.substr(place.rfind('/') + 1);
-        if (place == "__MACOSX" || place.starts_with("__MACOSX/") || leaf == ".DS_Store" || leaf.starts_with("._")) continue;
-        if (stat.m_uncomp_size > kMostEntry) {
-            *error = "A file in the save data is too large";
-            return false;
-        }
+        if (place == "__MACOSX" || place.starts_with("__MACOSX/") || leaf == ".DS_Store" || leaf.starts_with("._"))
+            return true;
+        if (!ValidSize(stat, error)) return false;
         items.push_back({index, place, name.ends_with("/") || stat.m_is_directory});
-    }
+        return true;
+    };
+    if (!reader.ForEach(collect, error)) return false;
     // The title's folder as the only thing at its top: its contents are the save data. A zip
     // whose save data is one folder of the game's own (no title folder) keeps it.
     const auto lower = [](std::string text) {
