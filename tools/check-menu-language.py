@@ -55,13 +55,18 @@ def main():
         if statement not in frontend:
             problems.append(f"frontend.cpp does not apply the choice: {statement}")
     runtime = (LAUNCHER / "pe/ui/runtime_launcher.cpp").read_text(encoding="utf-8")
-    if "v.menu_language=before.menu_language;" not in runtime:
+    if not re.search(r"\bv\.menu_language\s*=\s*before\.menu_language;", runtime):
         problems.append("runtime_launcher.cpp lets a pack's preference patch reset the menu language")
 
     # The list animates: move() only sets the springs' targets, so the frame update must advance it.
     launcher = (LAUNCHER / "pe/ui/launcher.cpp").read_text(encoding="utf-8")
-    if "menu_language_rows_.update(dt);" not in launcher:
-        problems.append("launcher.cpp does not animate the menu language list (menu_language_rows_.update)")
+    settings = (LAUNCHER / "pe/ui/settings.cpp").read_text(encoding="utf-8")
+    if ("dialog_list_.update(dt);" not in launcher or
+            "dialog_list_.reset(dialog_rows(modal), selected);" not in launcher or
+            "open_modal(Modal::menu_language, prefs_.menu_language);" not in settings or
+            not re.search(r"case Modal::menu_language:\s*case Modal::accent:\s*"
+                          r"return \{[^}]*kAccentRowsShown\};", settings)):
+        problems.append("the menu language list must open and animate with the scrolling settings dialogs")
     # read_home() waits for the metadata reader, which a scan holds: the frame must not call it.
     if "home_text_stale_" not in launcher or "if (!scan_.valid())" not in launcher:
         problems.append("launcher.cpp reads the home text while a scan can hold the metadata reader")

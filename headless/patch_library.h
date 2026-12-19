@@ -3,6 +3,7 @@
 // layout cheat collections come in. Each [entry] is chosen on its own; the file's {master} code
 // comes with them. Nothing here ships third-party cheats; it reads what the player copied in.
 #pragma once
+#include "file_names.h"
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -20,11 +21,7 @@ struct Entry {
     std::string group;  // entries of one source with the same group exclude each other
 };
 
-inline std::string Lower(std::string_view text) {
-    std::string out(text);
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
+using FileNames::Lower;
 
 inline std::string Trim(std::string_view text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);

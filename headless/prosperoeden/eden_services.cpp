@@ -4,6 +4,7 @@
 #include "assets_dir.h"
 #include "crash_report.h"
 #include "diagnostics.h"
+#include "file_names.h"
 #include "multiplayer_logging.h"
 import network;
 #include "metadata_bridge.h"
@@ -156,12 +157,8 @@ std::vector<std::string> ListEntries(const std::string& path, bool folders, bool
         }
     }
     close(fd);
-    const auto lower = [](std::string text) {
-        for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return text;
-    };
-    std::sort(names.begin(), names.end(), [&](const std::string& a, const std::string& b) {
-        return lower(a) < lower(b);
+    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+        return Eden::FileNames::Lower(a) < Eden::FileNames::Lower(b);
     });
     return names;
 }
@@ -175,12 +172,19 @@ int CountFiles(const std::string& directory, std::initializer_list<const char*> 
     bool ok = false;
     int count = 0;
     for (const auto& name : ListEntries(directory, false, ok)) {
-        std::string lower = name;
-        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const auto lower = Eden::FileNames::Lower(name);
         for (const char* extension : extensions)
             if (lower.size() > std::strlen(extension) && lower.ends_with(extension)) { ++count; break; }
     }
     return ok ? count : -1;
+}
+
+std::string GameFormat(const std::string& file) {
+    if (file.size() <= 4) return {};
+    std::string format = file.substr(file.size() - 3);
+    std::transform(format.begin(), format.end(), format.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return format;
 }
 
 // A title from the file's name: without its extension and the tags dumps carry
@@ -321,12 +325,6 @@ bool AddOnInGameFolder(const std::string& path) {
 // Library cannot read (a solid-compressed NSZ/XCZ) is left out here too, so the installed count
 // says the same number the Library lists. Called with the metadata reader held.
 std::vector<std::string> GameFiles() {
-    const auto rom = [](const std::string& name) {
-        std::string lower = name;
-        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return lower.ends_with(".nsp") || lower.ends_with(".xci") || lower.ends_with(".nsz") ||
-               lower.ends_with(".xcz");
-    };
     const std::string roms = Eden::AssetsPath("roms");
     const std::string keys = Eden::AssetsPath("keys");
     const auto supported = [&](const std::string& file) {
@@ -335,13 +333,13 @@ std::vector<std::string> GameFiles() {
     std::vector<std::string> files;
     bool ok = false;
     for (const std::string& name : ListEntries(roms, false, ok))
-        if (rom(name) && Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
+        if (Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
     for (const std::string& folder : ListEntries(roms, true, ok)) {
         if (folder.empty() || folder[0] == '.') continue;
         bool listed = false;
         for (const std::string& name : ListEntries(JoinPath(roms, folder), false, listed)) {
             const std::string file = folder + "/" + name;
-            if (rom(name) && Eden::ValidRomPath(file) && supported(file) &&
+            if (Eden::ValidRomPath(file) && supported(file) &&
                 !AddOnInGameFolder(JoinPath(roms, file)))
                 files.push_back(file);
         }
@@ -857,9 +855,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         return sources;
     };
     for (const std::string& file : files) {
-        std::string format = file.substr(file.size() - 3);
-        std::transform(format.begin(), format.end(), format.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        const std::string format = GameFormat(file);
         const std::string path = Eden::AssetsPath("roms/" + file);
         struct stat info {};
         if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
@@ -934,9 +930,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         const Eden::Remote::Game& entry = titles[i].games.front();
         pe::ui::Game game;
         game.name = entry.name.empty() ? CleanTitle(entry.file) : entry.name;
-        game.format = entry.file.size() > 4 ? entry.file.substr(entry.file.size() - 3) : std::string{};
-        std::transform(game.format.begin(), game.format.end(), game.format.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        game.format = GameFormat(entry.file);
         game.size = entry.size > 0 ? SizeLabel(static_cast<double>(entry.size)) : std::string{"-"};
         game.file = entry.file;
         // The first source's cover, or another one's when it has none.
@@ -1073,97 +1067,88 @@ bool EdenServices::set_docked(std::uint64_t title_id, bool docked) {
     return Eden::SaveGameDocked(title_id, docked);
 }
 
-static_assert(pe::ui::kGameButtons == Eden::kGameButtons && pe::ui::kPadButtons == Eden::kPadButtons &&
-              pe::ui::kDefaultMapping == Eden::kDefaultMapping, "the launcher's button mapping differs");
 static_assert(std::tuple_size_v<decltype(pe::ui::GameSettings::performance)> == Eden::kPerformanceSwitches);
-static_assert(std::size(pe::ui::kSpeedLimitPercents) == std::size(Eden::kSpeedLimitPercent) &&
-                  pe::ui::kSpeedLimitPercents[0] == Eden::kSpeedLimitPercent[0] &&
-                  pe::ui::kSpeedLimitPercents[1] == Eden::kSpeedLimitPercent[1] &&
-                  pe::ui::kSpeedLimitPercents[2] == Eden::kSpeedLimitPercent[2] &&
-                  pe::ui::kSpeedLimitPercents[3] == Eden::kSpeedLimitPercent[3] &&
-                  pe::ui::kSpeedLimitPercents[4] == Eden::kSpeedLimitPercent[4],
+static_assert(std::ranges::equal(pe::ui::kSpeedLimitPercents, Eden::kSpeedLimitPercent),
               "the launcher's speed limits differ");
-static_assert(std::size(pe::ui::kSlowSpeedPercents) == std::size(Eden::kSlowSpeedPercent) &&
-                  pe::ui::kSlowSpeedPercents[0] == Eden::kSlowSpeedPercent[0] &&
-                  pe::ui::kSlowSpeedPercents[1] == Eden::kSlowSpeedPercent[1] &&
-                  pe::ui::kSlowSpeedPercents[2] == Eden::kSlowSpeedPercent[2] &&
-                  pe::ui::kSlowSpeedPercents[3] == Eden::kSlowSpeedPercent[3] &&
-                  pe::ui::kSlowSpeedPercents[4] == Eden::kSlowSpeedPercent[4],
+static_assert(std::ranges::equal(pe::ui::kSlowSpeedPercents, Eden::kSlowSpeedPercent),
               "the launcher's slow speeds differ");
-static_assert(std::size(pe::ui::kTurboSpeedPercents) == std::size(Eden::kTurboSpeedPercent) &&
-                  pe::ui::kTurboSpeedPercents[0] == Eden::kTurboSpeedPercent[0] &&
-                  pe::ui::kTurboSpeedPercents[1] == Eden::kTurboSpeedPercent[1] &&
-                  pe::ui::kTurboSpeedPercents[2] == Eden::kTurboSpeedPercent[2] &&
-                  pe::ui::kTurboSpeedPercents[3] == Eden::kTurboSpeedPercent[3] &&
-                  pe::ui::kTurboSpeedPercents[4] == Eden::kTurboSpeedPercent[4],
+static_assert(std::ranges::equal(pe::ui::kTurboSpeedPercents, Eden::kTurboSpeedPercent),
               "the launcher's turbo speeds differ");
+
+namespace {
+// Fields with identical representations in the launcher and the store travel both ways.
+// Keep translations (backend, labels and preset names) at the service boundary.
+void CopyCommonSettings(const auto& from, auto& to) {
+    to.resolution = from.resolution;
+    to.refresh = from.refresh;
+    to.hud = from.hud;
+    to.hud_size = from.hud_size;
+    to.hud_corner = from.hud_corner;
+    to.frame_gen = from.frame_gen;
+    to.frame_gen_method = from.frame_gen_method;
+    to.frame_gen_target = from.frame_gen_target;
+    to.frame_gen_multiplier = from.frame_gen_multiplier;
+    to.volume = from.volume;
+    to.mute = from.mute;
+    to.vibration = from.vibration;
+    to.language = from.language;
+    to.mapping = from.mapping;
+}
+
+void CopyGameSettings(const auto& from, auto& to) {
+    CopyCommonSettings(from, to);
+    to.renderer = from.renderer;
+    to.controller = from.controller;
+    to.own_mapping = from.own_mapping;
+    to.performance = from.performance;
+    to.rng_seed = from.rng_seed;
+    to.speed_limit = from.speed_limit;
+    to.slow_speed = from.slow_speed;
+    to.turbo_speed = from.turbo_speed;
+    to.rtc_enabled = from.rtc_enabled;
+    to.rtc_offset_minutes = from.rtc_offset_minutes;
+}
+
+void CopyPreferences(const auto& from, auto& to) {
+    CopyCommonSettings(from, to);
+    to.hud_colors = from.hud_colors;
+    to.hud_fields = from.hud_fields;
+    to.detailed_logging = from.detailed_logging;
+    to.immediate_logs = from.immediate_logs;
+    to.output = from.output;
+    to.vibration_strength = from.vibration_strength;
+    to.menu_volume = from.menu_volume;
+    to.large_text = from.large_text;
+    to.high_contrast = from.high_contrast;
+    to.reduce_motion = from.reduce_motion;
+    to.theme = from.theme;
+    to.accent = from.accent;
+    to.wallpaper = from.wallpaper;
+    to.update_notices = from.update_notices;
+    to.menu_bind = from.menu_bind;
+}
+} // namespace
 
 pe::ui::GameSettings EdenServices::game_settings(std::uint64_t title_id) {
     const Eden::GameSettings saved = Eden::LoadGameSettings(title_id);
     pe::ui::GameSettings result;
-    result.renderer = saved.renderer;
-    result.resolution = saved.resolution;
+    CopyGameSettings(saved, result);
     result.filter = saved.upscaling_filter;
     result.astc = saved.astc_textures;
-    result.refresh = saved.refresh;
-    result.hud = saved.hud;
-    result.hud_size = saved.hud_size;
-    result.hud_corner = saved.hud_corner;
-    result.frame_gen = saved.frame_gen;
-    result.frame_gen_method = saved.frame_gen_method;
-    result.frame_gen_target = saved.frame_gen_target;
-    result.frame_gen_multiplier = saved.frame_gen_multiplier;
     ReadPostPresets(title_id);
     result.post_processing = saved.post_processing ? PostPresetIndex(*saved.post_processing) : -1;
-    result.volume = saved.volume;
-    result.mute = saved.mute;
-    result.vibration = saved.vibration;
-    result.language = saved.language;
-    result.controller = saved.controller;
-    result.own_mapping = saved.own_mapping;
-    result.mapping = saved.mapping;
-    result.performance = saved.performance;
-    result.rng_seed = saved.rng_seed;
-    result.speed_limit = saved.speed_limit;
-    result.slow_speed = saved.slow_speed;
-    result.turbo_speed = saved.turbo_speed;
-    result.rtc_enabled = saved.rtc_enabled;
-    result.rtc_offset_minutes = saved.rtc_offset_minutes;
     return result;
 }
 
 bool EdenServices::set_game_settings(std::uint64_t title_id, const pe::ui::GameSettings& settings) {
     Eden::GameSettings value;
-    value.renderer = settings.renderer;
-    value.resolution = settings.resolution;
+    CopyGameSettings(settings, value);
     value.upscaling_filter = settings.filter;
     value.astc_textures = settings.astc;
-    value.refresh = settings.refresh;
-    value.hud = settings.hud;
-    value.hud_size = settings.hud_size;
-    value.hud_corner = settings.hud_corner;
-    value.frame_gen = settings.frame_gen;
-    value.frame_gen_method = settings.frame_gen_method;
-    value.frame_gen_target = settings.frame_gen_target;
-    value.frame_gen_multiplier = settings.frame_gen_multiplier;
     if (settings.post_processing >= 0) {
         ReadPostPresets(title_id);
         value.post_processing = PostPresetName(settings.post_processing);
     }
-    value.volume = settings.volume;
-    value.mute = settings.mute;
-    value.vibration = settings.vibration;
-    value.language = settings.language;
-    value.controller = settings.controller;
-    value.own_mapping = settings.own_mapping;
-    value.mapping = settings.mapping;
-    value.performance = settings.performance;
-    value.rng_seed = settings.rng_seed;
-    value.speed_limit = settings.speed_limit;
-    value.slow_speed = settings.slow_speed;
-    value.turbo_speed = settings.turbo_speed;
-    value.rtc_enabled = settings.rtc_enabled;
-    value.rtc_offset_minutes = settings.rtc_offset_minutes;
     const bool saved = Eden::SaveGameSettings(title_id, value);
     if (!saved) Eden::Report("settings", "Could not write game settings");
     return saved;
@@ -1172,39 +1157,13 @@ bool EdenServices::set_game_settings(std::uint64_t title_id, const pe::ui::GameS
 pe::ui::Preferences EdenServices::preferences() {
     const Eden::Preferences saved = Eden::LoadPreferences();
     pe::ui::Preferences result;
-    result.hud = saved.hud;
-    result.hud_size = saved.hud_size;
-    result.hud_corner = saved.hud_corner;
-    result.hud_colors = saved.hud_colors;
-    result.hud_fields = saved.hud_fields;
-    result.volume = saved.volume;
-    result.mute = saved.mute;
-    result.detailed_logging = saved.detailed_logging;
-    result.immediate_logs = saved.immediate_logs;
+    CopyPreferences(saved, result);
     result.renderer = saved.backend == Eden::GraphicsBackend::OpenGL ? 0 : 1;
-    result.resolution = saved.resolution;
     result.filter = saved.upscaling_filter;
     result.astc = saved.astc_textures;
-    result.refresh = saved.refresh;
-    result.output = saved.output;
-    result.frame_gen = saved.frame_gen;
-    result.frame_gen_method = saved.frame_gen_method;
-    result.frame_gen_target = saved.frame_gen_target;
-    result.frame_gen_multiplier = saved.frame_gen_multiplier;
     ReadPostPresets();
     result.post_processing = PostPresetIndex(saved.post_processing);
-    result.vibration = saved.vibration;
-    result.vibration_strength = saved.vibration_strength;
-    result.language = saved.language;
     result.menu_language = pe::ui::menu_language_index(saved.menu_language);
-    result.menu_volume = saved.menu_volume;
-    result.large_text = saved.large_text;
-    result.high_contrast = saved.high_contrast;
-    result.reduce_motion = saved.reduce_motion;
-    result.theme = saved.theme;
-    result.accent = saved.accent;
-    result.wallpaper = saved.wallpaper;
-    result.update_notices = saved.update_notices;
     // Settings > Performance: the general values (settings_store.h).
     const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
     result.block_list = speed.block_list;
@@ -1219,47 +1178,17 @@ pe::ui::Preferences EdenServices::preferences() {
     result.speed_limit = speed.speed_limit;
     result.slow_speed = speed.slow_speed;
     result.turbo_speed = speed.turbo_speed;
-    result.mapping = saved.mapping;
-    result.menu_bind = saved.menu_bind;
     return result;
 }
 
 bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
     Eden::Preferences value;
-    value.hud = preferences.hud;
-    value.hud_size = preferences.hud_size;
-    value.hud_corner = preferences.hud_corner;
-    value.hud_colors = preferences.hud_colors;
-    value.hud_fields = preferences.hud_fields;
-    value.volume = preferences.volume;
-    value.mute = preferences.mute;
-    value.detailed_logging = preferences.detailed_logging;
-    value.immediate_logs = preferences.immediate_logs;
+    CopyPreferences(preferences, value);
     value.backend = preferences.renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
-    value.resolution = preferences.resolution;
     value.upscaling_filter = preferences.filter;
     value.astc_textures = preferences.astc;
-    value.refresh = preferences.refresh;
-    value.output = preferences.output;
-    value.frame_gen = preferences.frame_gen;
-    value.frame_gen_method = preferences.frame_gen_method;
-    value.frame_gen_target = preferences.frame_gen_target;
-    value.frame_gen_multiplier = preferences.frame_gen_multiplier;
     value.post_processing = PostPresetName(preferences.post_processing);
-    value.vibration = preferences.vibration;
-    value.vibration_strength = preferences.vibration_strength;
-    value.language = preferences.language;
     value.menu_language = pe::ui::menu_language_tag(preferences.menu_language);
-    value.menu_volume = preferences.menu_volume;
-    value.large_text = preferences.large_text;
-    value.high_contrast = preferences.high_contrast;
-    value.reduce_motion = preferences.reduce_motion;
-    value.theme = preferences.theme;
-    value.accent = preferences.accent;
-    value.wallpaper = preferences.wallpaper;
-    value.update_notices = preferences.update_notices;
-    value.mapping = preferences.mapping;
-    value.menu_bind = preferences.menu_bind;
     Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
     speed.block_list = preferences.block_list;
     speed.async_shaders = preferences.async_shaders;
@@ -1445,8 +1374,7 @@ bool EdenServices::save_import(std::uint64_t title_id, std::string* message) {
         *message = backup[0] ? tr("Imported. The save it replaced was backed up.") : tr("Imported.");
         return true;
     case EDEN_SAVE_NOTHING: {
-        char title[17]{};
-        std::snprintf(title, sizeof(title), "%016llX", static_cast<unsigned long long>(title_id));
+        const auto title = Eden::FileNames::TitleName(title_id);
         *message = fill(tr("To import, copy a Ryujinx folder to ryujinx/ or a save to save-import/{0}/, next to roms/."),
                         {title});
         return false;

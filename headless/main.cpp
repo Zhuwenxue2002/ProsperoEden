@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include "assets_dir.h"
 #include "forwarded_launch.h"
@@ -122,9 +123,7 @@ extern "C" unsigned long long eden_dmb_dropped, eden_checkbit_fused;
 #ifdef EDEN_PS5_FRAMEGEN
 #include "video_core/frame_gen/lossless_dll.h"
 #include "video_core/post_processing/fx_effect.h"
-#include "video_core/post_processing/fx_effect.h"
 #include "video_core/post_processing/fx_preset.h"
-#include "reshade_folder.h"
 #include "reshade_folder.h"
 #endif
 #ifdef EDEN_PS5_MIHAWKGEN
@@ -162,9 +161,6 @@ public:
 };
 
 #ifdef PS5_NATIVE
-// First start with filesystem access: copy what the sandbox kept (settings, covers, Eden's saves
-// and caches) into /data/prosperoeden. Only folders that do not exist yet are filled, and the
-// sandbox copy stays, so an older ProsperoEden still finds its data.
 // dev-settings jit_table_check=on: the JIT's direct page table (headless/jit-page-table.cmake) must
 // hold, for every page, the pointer of Eden's entry, or 0 where the entry is marked or empty. A
 // difference that is still there when read again is a write path that missed the direct table.
@@ -193,6 +189,9 @@ public:
     std::printf("EDEN_JIT_TABLE check pages=%zu mismatches=%zu\n", pages, mismatches);
 }
 
+// First start with filesystem access: copy what the sandbox kept (settings, covers, Eden's saves
+// and caches) into /data/prosperoeden. Only folders that do not exist yet are filled, and the
+// sandbox copy stays, so an older ProsperoEden still finds its data.
 static void MigrateSandboxData() {
     const std::filesystem::path sandbox{"/mnt/sandbox/PPSA99008_000/download0"};
     const std::pair<std::filesystem::path, std::string> moves[] = {
@@ -218,9 +217,7 @@ static void MigrateSandboxData() {
         Eden::Report("data migration", error ? ("settings failed: " + error.message()).c_str() : "settings copied");
     }
 }
-#endif
 
-#ifdef PS5_NATIVE
 // Game files an early version kept inside the app's folder (assets/ with keys, firmware and
 // roms) move to /data/prosperoeden, where replacing the app cannot take them away: an update
 // that replaces the whole folder left the app without its keys and games. Both are on /data, so
@@ -255,6 +252,407 @@ static void MoveGameFilesOutOfTheApp() {
     Eden::Report("game files", (std::to_string(moved) + " folders moved from " + from + " to " + to +
                                 ", where an update of the app leaves them alone").c_str());
 }
+
+static void PrepareDataDirectories() {
+    // ShadowMountPlus mounts the app's data volume before launch.
+    std::error_code data_error;
+    std::filesystem::create_directory(Eden::kDataDir, data_error);
+    Eden::FilesystemAccessStatus() = data_error.value();
+    if (!data_error && access(Eden::kDataDir, R_OK | W_OK | X_OK) != 0)
+        Eden::FilesystemAccessStatus() = errno;
+#if defined(EDEN_DEV_PROFILE)
+    // Let the diagnostic launcher exercise the missing-mount path.
+    if (access("/app0/no-filesystem-access.txt", F_OK) == 0)
+        Eden::FilesystemAccessStatus() = 99;
+    Eden::Stall::Start();
+#endif
+    Eden::BootTrace::Line("filesystem access status=%d", Eden::FilesystemAccessStatus());
+    if (Eden::FilesystemAccess()) {
+        MigrateSandboxData();
+        MoveGameFilesOutOfTheApp();
+    }
+    for (const auto& folder : {Eden::UserDir(), Eden::ConfigDir(), Eden::CoversDir(), Eden::LogsDir()}) {
+        std::error_code folder_error;
+        std::filesystem::create_directories(folder, folder_error);
+    }
+}
+
+static Eden::Crash::Last RotateLogs() {
+    // Keep the previous session's logs: a freeze is diagnosed after the app is reopened.
+    for (const char* name : {"stderr.log", "heap.log"}) {
+        const std::string log = Eden::LogFile(name);
+        std::rename(log.c_str(), (log.substr(0, log.size() - 4) + ".prev.log").c_str());
+    }
+    // A crash report the previous run left: that run's logs move beside it, and the launcher
+    // says where it is (crash_report.h).
+    auto last_crash = Eden::Crash::TakeLast(Eden::LogsDir(), Eden::UserDir() + "/log/eden_log.txt");
+#ifdef EDEN_DEV_PROFILE
+    // UI inspection captures are disposable; keep saves, settings and shader caches.
+    for (const char* name : {"ui-preview.bmp", "ui-main.bmp", "ui-nav.bmp",
+                             "ui-library.bmp", "ui-about.bmp"})
+        std::filesystem::remove(std::filesystem::path{Eden::ConfigDir()} / name);
+    for (const char* name : {"eden_log.txt", "eden_log.txt.old.txt"})
+        std::filesystem::remove(std::filesystem::path{Eden::UserDir()} / "log" / name);
+#endif
+    return last_crash;
+}
+
+static bool StartLogging(const Eden::Crash::Last& last_crash) {
+    if (!std::freopen(Eden::LogFile("stderr.log").c_str(), "w", stderr) ||
+        !std::freopen(Eden::LogFile("heap.log").c_str(), "w", stdout)) return false;
+    // Console storage writes take ~25 ms each; a background thread writes both streams out,
+    // unless Settings > Diagnostics asks for every line at once (to find a crash).
+    static Eden::LogFlusher log_flusher;
+    if (!log_flusher.Start(Eden::LoadPreferences().immediate_logs)) return false;
+    Eden::Crash::Install(Eden::LogsDir(), Eden::kAppVersion, last_crash.restarted);
+    Eden::BootTrace::Ready(Eden::LogsDir(), Eden::FilesystemAccess());
+    Eden::BootTrace::Line("logs and crash handler ready (%s)", Eden::LogsDir().c_str());
+    for (const char* folder : {"/app0", Eden::kMountedAppDir, Eden::kInstallDir, "/mnt/sandbox/PPSA99008_000/app0"})
+        Eden::BootTrace::Line("app folder candidate %s: eboot %s, font %s", folder,
+                              Eden::FileExists(std::string{folder} + "/eboot.bin") ? "yes" : "no",
+                              Eden::FileExists(std::string{folder} + "/ui/fonts/montserrat-medium.pefont") ? "yes" : "no");
+    Eden::BootTrace::Line("app folder: %s", Eden::AppDir().c_str());
+    return true;
+}
+
+static void InstallFailureHandlers() {
+    std::set_new_handler([] {
+        ps5_opengl_heap_snapshot("allocation_failure", 0);
+        std::fflush(stdout);
+        Eden::Report("allocation failure", "operator new: heap exhausted");
+        throw std::bad_alloc{};
+    });
+    // Name the exception in klog, then the crash report (which starts the app again).
+    std::set_terminate([] {
+        const char* detail = "no active exception";
+        if (const auto current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception& error) {
+                detail = error.what();
+            } catch (...) {
+                detail = "non-standard exception";
+            }
+        }
+        Eden::Report("terminate", detail);
+        Eden::Crash::Fail(detail);
+    });
+}
+
+static void PrepareGameDirectories() {
+    // The ids too: Mesa's disk cache turned itself off when the effective and real ids differed
+    // (no longer: tools/patch-radv-disk-cache.py).
+    const std::string access = "status=" + std::to_string(Eden::FilesystemAccessStatus()) +
+        " app=" + Eden::AppDir() + " data=" + Eden::UserDir() + " game_files=" + Eden::AssetsDir() +
+        " uid=" + std::to_string(getuid()) + "/" + std::to_string(geteuid()) +
+        " gid=" + std::to_string(getgid()) + "/" + std::to_string(getegid());
+    Eden::Report("filesystem access", access.c_str());
+    if (Eden::FilesystemAccess() && Eden::AssetsDir() == Eden::kDefaultAssetsDir)
+        for (const char* folder : {"/keys", "/firmware", "/roms", "/updates", "/mods", "/ryujinx"})
+            (void)mkdir((std::string{Eden::kDefaultAssetsDir} + folder).c_str(), 0777);
+}
+
+static void ConfigureRadvCache() {
+    // RADV's shader cache is kept with the app's data (its own default is /app0), so it also
+    // works when the app is installed as a read-only package image. The cache an earlier
+    // version kept in the app folder moves over.
+    if (Eden::FilesystemAccess()) {
+        const std::string cache = std::string{Eden::kDataDir} + "/cache/radv";
+        const std::string before = Eden::AppFile("radv-shader-cache");
+        (void)mkdir((std::string{Eden::kDataDir} + "/cache").c_str(), 0777);
+        if (!Eden::DirectoryExists(cache) && Eden::DirectoryExists(before) &&
+            std::rename(before.c_str(), cache.c_str()) != 0)
+            Eden::Report("cache", "The driver's shader cache could not move to the data folder; it starts empty");
+        (void)mkdir(cache.c_str(), 0777);
+        setenv("MESA_SHADER_CACHE_DIR", cache.c_str(), 1);
+        // Mesa caps its cache at 1 GiB, shared by every game, and past that each new entry
+        // drops an older one: with a large game (13,000 pipelines) among them, every start
+        // could drop part of what it compiled the time before (#170). An environment that
+        // sets a size keeps it.
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "4G", 0);
+    }
+    // Where the driver keeps compiled shaders between starts. Without a folder it can write,
+    // every start compiles all of a game's pipelines again (minutes for a large game). The
+    // driver no longer turns the cache off for differing ids (tools/patch-radv-disk-cache.py).
+    const char* folder = std::getenv("MESA_SHADER_CACHE_DIR");
+    std::string line = folder ? folder : "none: no access to the data folder, so shaders are compiled at every start";
+    if (folder) {
+        const std::string probe = std::string{folder} + "/.write-check";
+        FILE* file = std::fopen(probe.c_str(), "wb");
+        line += file ? ", writable" : ", NOT writable: shaders are compiled at every start";
+        if (file) {
+            std::fclose(file);
+            (void)std::remove(probe.c_str());
+        }
+    }
+    Eden::Report("driver shader cache", line.c_str());
+}
+
+#ifdef EDEN_PS5_OPENGL
+static void ConfigureOpenGLCache(const std::filesystem::path& native_shader_cache) {
+    if (setenv("PS5_GLTHREAD", "1", 1) != 0)
+        throw std::runtime_error("Cannot configure GL worker");
+#if defined(EDEN_DEV_PROFILE) && !defined(EDEN_DEV_VULKAN)
+    Eden::Performance::BeginPcSampling();
+    // A driver rebuild already invalidates these compiler records. Drop its
+    // obsolete slots so repeated development builds fit the 256 MiB sandbox.
+    std::string cached_runtime;
+    std::ifstream(native_shader_cache / "development-runtime") >> cached_runtime;
+    if (cached_runtime != EDEN_DEV_GL_VERSION) {
+        std::filesystem::create_directories(native_shader_cache);
+        std::error_code directory_error;
+        size_t removed = 0;
+        for (const auto& entry : Eden::ReadNativeDirectory(native_shader_cache, directory_error)) {
+            const auto name = entry.path().filename().string();
+            const auto dot = name.find(".bin");
+            if ((dot == 3 || dot == 4) &&
+                name.find_first_not_of("0123456789abcdef", 0) == dot)
+                removed += std::filesystem::remove(entry.path());
+        }
+        if (directory_error) throw std::system_error(directory_error, "Read native compiler cache");
+        std::ofstream(native_shader_cache / "development-runtime") << EDEN_DEV_GL_VERSION;
+        std::printf("EDEN_DEV_CACHE removed_obsolete_files=%zu\n", size_t(removed));
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} /
+                                ("pass-" + std::to_string(i) + ".ppm"));
+#endif
+    std::error_code cache_error;
+    std::filesystem::create_directories(native_shader_cache, cache_error);
+    if (!cache_error && setenv("PS5_SHADER_CACHE_DIR", native_shader_cache.c_str(), 1) != 0)
+        throw std::runtime_error("Cannot configure native shader cache");
+}
+
+static void TrimOpenGLCache(const std::filesystem::path& native_shader_cache) {
+    std::error_code trim_error;
+    const auto cache_entries = Eden::ReadNativeDirectory(native_shader_cache, trim_error);
+    if (!trim_error) {
+        const auto removed = Eden::TrimShaderCache(cache_entries);
+        if (removed) Eden::Report("cache", "Removed old shader cache records to reserve writable storage");
+    }
+}
+
+static void ApplyPostProcessing(const char* guest, const Eden::Preferences& video, Eden::GraphicsBackend backend) {
+    // Settings > Video > Post-processing, or the game's own: one of Eden's ReShade FX presets
+    // (the bundled ones and the .fxp files in post_presets), applied by Eden's own preset code
+    // before the renderer reads the chain. Every session starts with none: one app run starts
+    // many games. The pass is drawn by the Vulkan renderer only.
+    Settings::values.post_shader_enabled.SetValue(false);
+    Settings::values.post_shader_chain.SetValue(std::string{});
+    Settings::values.post_shader_preset.SetValue(std::string{});
+    // A game in its own folder in roms/ (issue 168) brings its update, DLC, mods, cheats
+    // and its own post-processing (reshade_folder.h): its presets and effects are read
+    // again when the folder is another than the last game's.
+    Eden::Mods::SessionGameFolder().clear();
+    if (guest) {
+        const std::string roms = Eden::AssetsPath("roms/");
+        const std::string_view path{guest};
+        if (path.starts_with(roms))
+            if (const auto slash = path.find('/', roms.size()); slash != std::string_view::npos)
+                Eden::Mods::SessionGameFolder() = std::string{path.substr(0, slash)};
+    }
+    if (Eden::Reshade::SetGameFolder(Eden::Mods::SessionGameFolder())) {
+        VideoCore::ReloadFxPresetCatalog();
+        VideoCore::ReloadFxCatalog();
+    }
+    if (!video.post_processing.empty()) {
+        std::string line = "Post-processing: " + video.post_processing;
+        if (backend != Eden::GraphicsBackend::Vulkan) {
+            line += " (off: it needs the Vulkan renderer)";
+        } else if (VideoCore::ApplyFxPreset(video.post_processing)) {
+            Settings::values.post_shader_enabled.SetValue(true);
+        } else {
+            line += " (off: no preset of that name)";
+        }
+        Eden::Report("launch", line.c_str());
+    }
+}
+
+static void ConfigureFrameGeneration(const Eden::Preferences& video) {
+    // Frame generation: common setup for both methods (LSFG and MihawkGen).
+    // The target rate and multiplier control the pacer regardless of which method
+    // generates the frames. framegen.txt overrides them; Vulkan only.
+    const auto choice = [](const auto& options, int index) {
+        return options[std::clamp(index, 0, static_cast<int>(std::size(options)) - 1)];
+    };
+    int target = choice(Eden::kFrameGenTargetHz, video.frame_gen_target);
+    int multiplier = choice(Eden::kFrameGenMultiplierValue, video.frame_gen_multiplier);
+    int override_rate = -1;
+    int override_multiplier = -1;
+    std::ifstream frame_gen_file(Eden::AppFile("framegen.txt"));
+    (void)(frame_gen_file >> override_rate);
+    (void)(frame_gen_file >> override_multiplier);
+    if (override_rate > 0) target = override_rate;
+    if (override_multiplier >= 2) multiplier = override_multiplier;
+    const bool wants_framegen = (override_rate >= 0 || override_multiplier >= 0 || video.frame_gen) &&
+                                video.backend == Eden::GraphicsBackend::Vulkan;
+#if defined(EDEN_PS5_FRAMEGEN) || defined(EDEN_PS5_MIHAWKGEN)
+    const auto set_pacing = [&](bool enabled) {
+        Settings::values.frame_gen.SetValue(enabled);
+        Settings::values.frame_gen_target_rate.SetValue(enabled ? static_cast<unsigned>(std::min(target, 240)) : 0u);
+        Settings::values.frame_gen_multiplier.SetValue(static_cast<unsigned>(std::clamp(multiplier, 2, 4)));
+    };
+#endif
+#ifdef EDEN_PS5_FRAMEGEN
+    const bool use_lsfg = wants_framegen && video.frame_gen_method == 0;
+    set_pacing(use_lsfg);
+    if (use_lsfg) {
+        const auto folder = Common::FS::GetEdenPath(Common::FS::EdenPath::LosslessDir);
+        const auto status =
+            static_cast<unsigned>(VideoCore::FrameGen::GetInstalledLosslessStatus());
+        constexpr const char* kLosslessStates[] = {
+            "ok",         "Lossless.dll not installed", "Lossless.dll unreadable",
+            "not a PE",   "no LSFG shaders in it",      "shader translation failed",
+            "shader cache unusable"};
+        Eden::Report("launch",
+                     ("Frame generation: " +
+                      std::string(target > 0 ? std::to_string(target) + " Hz target"
+                                             : std::to_string(multiplier) + "x multiplier") +
+                      "; " + folder.string() +
+                      ": " + (status < std::size(kLosslessStates) ? kLosslessStates[status]
+                                                                 : "unknown") +
+                      "; null descriptors " +
+                      (Eden::DevVulkan::disable_null_descriptor ? "off" : "on"))
+                         .c_str());
+    }
+#endif
+#ifdef EDEN_PS5_MIHAWKGEN
+    const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
+    Eden::MihawkGenBridge::active.store(use_mihawkgen);
+    if (use_mihawkgen) {
+        Eden::MihawkGenBridge::weights_path =
+            Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")
+                ? Eden::UserDir() + "/mihawkgen/network.fgw"
+                : Eden::AppDir() + "/mihawkgen/network.fgw";
+        Eden::MihawkGenBridge::target_rate.store(target);
+        Eden::MihawkGenBridge::multiplier.store(multiplier);
+        set_pacing(true);
+    }
+    Eden::Report("launch",
+                 (std::string("MihawkGen frame generation: ") +
+                  (use_mihawkgen ? "active" : "inactive") + "; weights " +
+                  (Eden::FileExists(Eden::MihawkGenBridge::weights_path)
+                       ? "found" : "not found") +
+                  " at " + Eden::MihawkGenBridge::weights_path).c_str());
+#endif
+}
+
+static void ApplyVideoSettings(const char* guest, const Eden::Preferences& video, Eden::GraphicsBackend backend) {
+    // Settings > Video: internal resolution and the filter scaling it to the output.
+    static constexpr Settings::ResolutionSetup resolutions[] = {
+        Settings::ResolutionSetup::Res1_2X, Settings::ResolutionSetup::Res3_4X, Settings::ResolutionSetup::Res1X,
+        Settings::ResolutionSetup::Res3_2X, Settings::ResolutionSetup::Res2X, Settings::ResolutionSetup::Res3X,
+        Settings::ResolutionSetup::Res4X};
+    static_assert(std::size(resolutions) == std::size(Eden::kResolutionKeys));
+    static constexpr Settings::ScalingFilter filters[] = {
+        Settings::ScalingFilter::Bilinear, Settings::ScalingFilter::Fsr, Settings::ScalingFilter::Bicubic,
+        Settings::ScalingFilter::NearestNeighbor};
+    static_assert(std::size(filters) == std::size(Eden::kUpscalingFilterKeys));
+    const int resolution = video.resolution;
+    const int filter = video.upscaling_filter;
+    Settings::values.resolution_setup.SetValue(resolutions[resolution]);
+    // ASTC textures are kept as BC3 unless Settings > Video > ASTC textures, or the game's
+    // own choice, says full quality. The console's GPU has no ASTC, so Eden holds
+    // such a texture decoded, at four bytes a pixel; BC3 takes one. A large open-world game
+    // has two texture arrays of 121 layers in that format: 816 MiB decoded, 204 MiB as BC3.
+    // At 2x, where every render target also has a copy four times its size, that was the
+    // memory a session ran out of within a minute of play, and with BC3 it did not; the GPU
+    // thread's time for a frame was the same either way (26.0 and 25.6 to 26.7 ms). At 1x
+    // it took longer and ended the same way: seventeen minutes into a session one of those
+    // arrays was refused by the allocator and then by the driver. So at every resolution.
+    // Full quality is for a game whose textures show what BC3 loses and that has the
+    // memory to spare.
+    const bool astc_full = video.astc_textures == 1;
+    Settings::values.astc_recompression.SetValue(astc_full ? Settings::AstcRecompression::Uncompressed
+                                                           : Settings::AstcRecompression::Bc3);
+    // Kept as BC3, a texture is decoded and compressed on the CPU, and Eden does that inside
+    // the draw that first uses it, with both GPU caches locked: 130 to 290 ms for a draw
+    // where a frame's 4,000 draws take 18 together, three seconds for a texture array of
+    // 121 layers. New scenery brought several such frames in a row (41 in a session of
+    // five minutes), the drops to 10 or 15 frames a second. On another thread (Eden's own
+    // asynchronous mode) the texture shows a moment later and no frame waits for it: 6
+    // such frames in the same play. A light screen (loading, a menu) still converts in
+    // place, so nothing is drawn there before it is ready (headless/astc_policy.h, which the
+    // Vulkan texture cache asks; the OpenGL one has no such rule and keeps converting in
+    // place). At full quality nothing is compressed, and the GPU decodes the texture.
+    Settings::values.accelerate_astc.SetValue(!astc_full && backend == Eden::GraphicsBackend::Vulkan
+                                                  ? Settings::AstcDecodeMode::CpuAsynchronous
+                                                  : Settings::AstcDecodeMode::Gpu);
+    Settings::values.scaling_filter.SetValue(filters[filter]);
+    Settings::UpdateRescalingInfo();
+    ApplyPostProcessing(guest, video, backend);
+    ConfigureFrameGeneration(video);
+    // The output's refresh rate while the game runs (display_refresh.h): the renderer asks
+    // for it as it opens the output.
+    const int refresh = video.refresh;
+    Eden::Display::requested_hz.store(Eden::kRefreshHz[refresh]);
+    Eden::Display::output_millihertz.store(0);
+    setenv(Eden::Display::kVulkanSwitch, refresh ? "1" : "0", 1);
+    Eden::Display::game_millihertz.store(60000);
+    Eden::Display::skipped_frames.store(0);
+    // The size of the picture the session puts out (Settings > Video > Output resolution).
+    Eden::Display::output_width.store(Eden::kOutputWidth[video.output]);
+    Eden::Display::output_height.store(Eden::kOutputHeight[video.output]);
+    Eden::Report("launch", (std::string("Resolution ") + Eden::kResolutionKeys[resolution] + ", " +
+                            Eden::kUpscalingFilterLabels[filter] + ", output " +
+                            Eden::kOutputKeys[video.output] + ", " + Eden::kRefreshKeys[refresh] +
+                            " Hz, ASTC textures " + (astc_full ? "decoded" : "as BC3")).c_str());
+}
+
+static void ConfigureModsAndCrashReport(const char* guest, const Eden::Preferences& video, Eden::GraphicsBackend backend) {
+    // What a crash report says was running.
+    char title_id[20];
+    std::snprintf(title_id, sizeof(title_id), "%016llx",
+                  static_cast<unsigned long long>(eden_game_title_id(guest)));
+    // The game's mods, minus those switched off in the launcher (Library > Game settings >
+    // Mods and Cheats): Eden's patch manager skips the names in this list. The game's Mods
+    // and Cheats switches add theirs (mods.h).
+    const u64 title = eden_game_title_id(guest);
+    // The game's own folder (Mods::SessionGameFolder) was found with its post-processing.
+    const auto all_mods = Eden::Mods::List(
+        {Eden::AssetsPath("mods"), Eden::AssetsPath("cheats"), Eden::Mods::SessionGameFolder()}, title);
+    // Of a mod that lists several cheats, only the ones chosen there run (cheats.h).
+    const bool cheats_enabled = Eden::LoadCheatsEnabled(title);
+    const auto cheats_on = cheats_enabled ? Eden::LoadChosenCheats(title) : std::vector<std::string>{};
+    auto switched = Eden::Mods::Switches(all_mods, Eden::LoadDisabledMods(title), cheats_on,
+                                         Eden::LoadCheatsOff(title), Eden::LoadModsEnabled(title),
+                                         cheats_enabled);
+    Eden::Cheats::Off() = std::move(switched.cheats_off);
+    const auto& mods_off = switched.mods_off;
+    const std::string mods = Eden::Mods::Summary(all_mods, mods_off, cheats_on);
+    Settings::values.disabled_addons[title] = mods_off;
+    Eden::Report("launch", ("Mods: " + mods).c_str());
+    Eden::Crash::SetSession("game " + std::filesystem::path(guest).filename().string() + " (" + title_id +
+                            "), " + Eden::BackendName(backend) + ", resolution " +
+                            Eden::kResolutionKeys[video.resolution] + ", " +
+                            Eden::kUpscalingFilterLabels[video.upscaling_filter] +
+                            ", output " + Eden::kOutputKeys[video.output] + ", " +
+                            Eden::kRefreshKeys[video.refresh] + " Hz, mods: " + mods,
+                            true);
+}
+#endif
+
+#if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
+static std::string FindDevelopmentGame(const std::string& development_id) {
+    // Match the title ID in the file name, else in the ROM's own metadata; the game files
+    // folder first, then the pre-1.000.020 assets folder that still holds other test titles.
+    const auto development_title = std::strtoull(development_id.c_str(), nullptr, 16);
+    for (const std::string& folder : {Eden::AssetsPath("roms"), std::string{"/data/assets/roms"}}) {
+        std::error_code rom_error;
+        for (const auto& entry : Eden::ReadNativeDirectory(folder, rom_error)) {
+            const auto filename = entry.path().filename().string();
+            const auto extension = entry.path().extension();
+            if (extension != ".nsp" && extension != ".xci" && extension != ".nsz" && extension != ".xcz")
+                continue;
+            const auto path = folder + "/" + filename;
+            if (filename.find(development_id) != std::string::npos ||
+                eden_game_title_id(path.c_str()) == development_title)
+                return path;
+        }
+    }
+    throw std::runtime_error("Development ROM not found");
+}
+#endif
 #endif
 
 // A player who has a single Joy-Con plays it on a whole DualSense (Pad::Grip): the pad presses
@@ -294,6 +692,92 @@ static void UpdateGrips(Core::System& system, Eden::Pad& pad) {
     }
 }
 
+#ifdef EDEN_DEV_PROFILE
+// Only exact tokens with a single assignment belong here. Options with parameters or
+// additional effects are handled in the development settings loop.
+template <typename T>
+struct DevelopmentFlag {
+    std::string_view option;
+    T& target;
+    bool value;
+};
+
+static bool ApplyDevelopmentFlag(std::string_view entry) {
+    static const DevelopmentFlag<bool> flags[] = {
+        // Every 30 s compare the direct table with Eden's entries (EDEN_JIT_TABLE check).
+        {"jit_table_check=on", jit_table_check, true},
+        // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
+        {"jit_page_reuse=off", eden_page_reuse, false},
+        // Ordered and exclusive reads are a locked RMW again, as upstream (headless/CMakeLists.txt).
+        {"jit_plain_ordered_reads=off", eden_plain_ordered_reads, false},
+        // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_fcmp_adc=off", eden_fcmp_adc, false},
+        // Every DMB is an mfence again, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_light_dmb=off", eden_light_dmb, false},
+        // CBZ/TBZ-style terminals reload their condition from the stack, as upstream (headless/dynarmic/fast_paths.cmake).
+        {"jit_checkbit_flags=off", eden_checkbit_flags, false},
+        // The JIT allocator skips R13 in every block, as upstream (headless/dynarmic/reg_alloc.cmake).
+        {"jit_r13=off", eden_alloc_r13, false},
+        // Registers moved out of the way go to the stack, as upstream (headless/dynarmic/reg_alloc.cmake).
+        {"jit_free_moves=off", eden_free_moves, false},
+        // Every guest core keeps its own compiled blocks (headless/dynarmic/jit_group.h).
+        {"jit_shared=off", eden_jit_shared, false},
+        {"stop_hang=on", dev_stop_hang, true},
+        {"load_hang=on", dev_load_hang, true},
+        {"null_descriptor=off", Eden::DevVulkan::disable_null_descriptor, true},
+        {"descriptor_buffer=off", Eden::DevVulkan::disable_descriptor_buffer, true},
+        {"robustness2=on", Eden::DevVulkan::robustness2, true},
+        {"static_vi=off", Eden::DevVulkan::static_vertex_input, false},
+        {"pipeline_trace=on", Eden::DevVulkan::trace_pipelines, true},
+        {"sparse=off", Eden::DevVulkan::disable_sparse, true},
+        {"multirange=off", Eden::DevVulkan::disable_multi_range, true},
+        {"custom_border=off", Eden::DevVulkan::disable_custom_border, true},
+        {"custom_border=on", Eden::DevVulkan::disable_custom_border, false},
+        {"conditional_rendering=off", Eden::DevVulkan::disable_conditional_rendering, true},
+        {"conditional_rendering=on", Eden::DevVulkan::disable_conditional_rendering, false},
+        {"gpu_time=on", Eden::DevVulkan::gpu_time, true},
+        {"submit_sync=on", Eden::DevVulkan::sync_submissions, true},
+        {"compute_barriers=off", Eden::DevVulkan::compute_barriers, false},
+    };
+    static const DevelopmentFlag<std::atomic<bool>> atomic_flags[] = {
+        // The JIT reads Eden's packed page table instead of the direct one
+        // (headless/jit-page-table.cmake). Read when the first page table is sized.
+        {"jit_table=off", Common::PageTable::direct_tables_requested, false},
+        // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
+        {"cpu_write_detail=on", Eden::Performance::cpu_write_detail, true},
+        // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
+        {"cpu_write_defer=off", Eden::Performance::cpu_write_defer, false},
+        // Guest reads skip the download check while the GPU thread holds the texture cache lock.
+        {"cpu_read_skip=on", Eden::Performance::cpu_read_skip, true},
+        // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
+        {"gc_dirty=upstream", Eden::Performance::gc_keep_dirty, false},
+        // Whole-image uploads after every guest write, as upstream (texture_partial.h).
+        {"tex_partial=off", Eden::Performance::tex_partial, false},
+        {"tex_partial_check=on", Eden::Performance::tex_partial_check, true},
+        // Eden's rule: the collector's budget counts visits, not evictions.
+        {"gc_scan=upstream", Eden::Performance::gc_count_visits, true},
+        {"pc_fast=on", Eden::Performance::pc_fast, true},
+        {"capture=early", Eden::Performance::capture_early, true},
+        // Which cores compiled each A64 block, and when (EDEN_PERF_DUPLICATES).
+        {"jit_dups=on", Eden::Performance::jit_duplicate_tracking, true},
+        // Eden's default library applets: several run from the firmware as guest programs.
+        {"applets=firmware", Eden::Performance::firmware_applets, true},
+        // The caches' "memory in use" as the driver counts it (performance.h).
+        {"graphics_usage=driver", Eden::Performance::graphics_usage_from_pool, false},
+        {"fs_callers=on", Eden::Performance::trace_fs_callers, true},
+    };
+    const auto apply = [entry](const auto& options) {
+        for (const auto& flag : options) {
+            if (entry != flag.option) continue;
+            flag.target = flag.value;
+            return true;
+        }
+        return false;
+    };
+    return apply(flags) || apply(atomic_flags);
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         std::FILE* report = stdout;
@@ -304,125 +788,12 @@ int main(int argc, char** argv) {
         // The PS5 keyboard's module, for a game's text entry: asked for before anything else
         // changes what the app may load (system_keyboard.h).
         Eden::BootTrace::Line("PS5 keyboard module: %#x", static_cast<unsigned>(Eden::PrepareSystemKeyboard()));
-        // ShadowMountPlus mounts the app's data volume before launch.
-        std::error_code data_error;
-        std::filesystem::create_directory(Eden::kDataDir, data_error);
-        Eden::FilesystemAccessStatus() = data_error.value();
-        if (!data_error && access(Eden::kDataDir, R_OK | W_OK | X_OK) != 0)
-            Eden::FilesystemAccessStatus() = errno;
-#if defined(EDEN_DEV_PROFILE)
-        // Let the diagnostic launcher exercise the missing-mount path.
-        if (access("/app0/no-filesystem-access.txt", F_OK) == 0)
-            Eden::FilesystemAccessStatus() = 99;
-        Eden::Stall::Start();
-#endif
-        Eden::BootTrace::Line("filesystem access status=%d", Eden::FilesystemAccessStatus());
-        if (Eden::FilesystemAccess()) {
-            MigrateSandboxData();
-            MoveGameFilesOutOfTheApp();
-        }
-        for (const auto& folder : {Eden::UserDir(), Eden::ConfigDir(), Eden::CoversDir(), Eden::LogsDir()}) {
-            std::error_code folder_error;
-            std::filesystem::create_directories(folder, folder_error);
-        }
-        // Keep the previous session's logs: a freeze is diagnosed after the app is reopened.
-        for (const char* name : {"stderr.log", "heap.log"}) {
-            const std::string log = Eden::LogFile(name);
-            std::rename(log.c_str(), (log.substr(0, log.size() - 4) + ".prev.log").c_str());
-        }
-        // A crash report the previous run left: that run's logs move beside it, and the launcher
-        // says where it is (crash_report.h).
-        const Eden::Crash::Last last_crash = Eden::Crash::TakeLast(Eden::LogsDir(), Eden::UserDir() + "/log/eden_log.txt");
-#ifdef EDEN_DEV_PROFILE
-        // UI inspection captures are disposable; keep saves, settings and shader caches.
-        for (const char* name : {"ui-preview.bmp", "ui-main.bmp", "ui-nav.bmp",
-                                 "ui-library.bmp", "ui-about.bmp"})
-            std::filesystem::remove(std::filesystem::path{Eden::ConfigDir()} / name);
-        for (const char* name : {"eden_log.txt", "eden_log.txt.old.txt"})
-            std::filesystem::remove(std::filesystem::path{Eden::UserDir()} / "log" / name);
-#endif
-        if (!std::freopen(Eden::LogFile("stderr.log").c_str(), "w", stderr) ||
-            !std::freopen(Eden::LogFile("heap.log").c_str(), "w", stdout)) return 2;
-        // Console storage writes take ~25 ms each; a background thread writes both streams out,
-        // unless Settings > Diagnostics asks for every line at once (to find a crash).
-        static Eden::LogFlusher log_flusher;
-        if (!log_flusher.Start(Eden::LoadPreferences().immediate_logs)) return 2;
-        Eden::Crash::Install(Eden::LogsDir(), Eden::kAppVersion, last_crash.restarted);
-        Eden::BootTrace::Ready(Eden::LogsDir(), Eden::FilesystemAccess());
-        Eden::BootTrace::Line("logs and crash handler ready (%s)", Eden::LogsDir().c_str());
-        for (const char* folder : {"/app0", Eden::kMountedAppDir, Eden::kInstallDir, "/mnt/sandbox/PPSA99008_000/app0"})
-            Eden::BootTrace::Line("app folder candidate %s: eboot %s, font %s", folder,
-                                  Eden::FileExists(std::string{folder} + "/eboot.bin") ? "yes" : "no",
-                                  Eden::FileExists(std::string{folder} + "/ui/fonts/montserrat-medium.pefont") ? "yes" : "no");
-        Eden::BootTrace::Line("app folder: %s", Eden::AppDir().c_str());
-        std::set_new_handler([] {
-            ps5_opengl_heap_snapshot("allocation_failure", 0);
-            std::fflush(stdout);
-            Eden::Report("allocation failure", "operator new: heap exhausted");
-            throw std::bad_alloc{};
-        });
-        // Name the exception in klog, then the crash report (which starts the app again).
-        std::set_terminate([] {
-            const char* detail = "no active exception";
-            if (const auto current = std::current_exception()) {
-                try {
-                    std::rethrow_exception(current);
-                } catch (const std::exception& error) {
-                    detail = error.what();
-                } catch (...) {
-                    detail = "non-standard exception";
-                }
-            }
-            Eden::Report("terminate", detail);
-            Eden::Crash::Fail(detail);
-        });
-        {
-            // The ids too: Mesa's disk cache turned itself off when the effective and real ids differed
-            // (no longer: tools/patch-radv-disk-cache.py).
-            const std::string access = "status=" + std::to_string(Eden::FilesystemAccessStatus()) +
-                " app=" + Eden::AppDir() + " data=" + Eden::UserDir() + " game_files=" + Eden::AssetsDir() +
-                " uid=" + std::to_string(getuid()) + "/" + std::to_string(geteuid()) +
-                " gid=" + std::to_string(getgid()) + "/" + std::to_string(getegid());
-            Eden::Report("filesystem access", access.c_str());
-            if (Eden::FilesystemAccess() && Eden::AssetsDir() == Eden::kDefaultAssetsDir)
-                for (const char* folder : {"/keys", "/firmware", "/roms", "/updates", "/mods", "/ryujinx"})
-                    (void)mkdir((std::string{Eden::kDefaultAssetsDir} + folder).c_str(), 0777);
-            // RADV's shader cache is kept with the app's data (its own default is /app0), so it also
-            // works when the app is installed as a read-only package image. The cache an earlier
-            // version kept in the app folder moves over.
-            if (Eden::FilesystemAccess()) {
-                const std::string cache = std::string{Eden::kDataDir} + "/cache/radv";
-                const std::string before = Eden::AppFile("radv-shader-cache");
-                (void)mkdir((std::string{Eden::kDataDir} + "/cache").c_str(), 0777);
-                if (!Eden::DirectoryExists(cache) && Eden::DirectoryExists(before) &&
-                    std::rename(before.c_str(), cache.c_str()) != 0)
-                    Eden::Report("cache", "The driver's shader cache could not move to the data folder; it starts empty");
-                (void)mkdir(cache.c_str(), 0777);
-                setenv("MESA_SHADER_CACHE_DIR", cache.c_str(), 1);
-                // Mesa caps its cache at 1 GiB, shared by every game, and past that each new entry
-                // drops an older one: with a large game (13,000 pipelines) among them, every start
-                // could drop part of what it compiled the time before (#170). An environment that
-                // sets a size keeps it.
-                setenv("MESA_SHADER_CACHE_MAX_SIZE", "4G", 0);
-            }
-            // Where the driver keeps compiled shaders between starts. Without a folder it can write,
-            // every start compiles all of a game's pipelines again (minutes for a large game). The
-            // driver no longer turns the cache off for differing ids (tools/patch-radv-disk-cache.py).
-            {
-                const char* folder = std::getenv("MESA_SHADER_CACHE_DIR");
-                std::string line = folder ? folder : "none: no access to the data folder, so shaders are compiled at every start";
-                if (folder) {
-                    const std::string probe = std::string{folder} + "/.write-check";
-                    FILE* file = std::fopen(probe.c_str(), "wb");
-                    line += file ? ", writable" : ", NOT writable: shaders are compiled at every start";
-                    if (file) {
-                        std::fclose(file);
-                        (void)std::remove(probe.c_str());
-                    }
-                }
-                Eden::Report("driver shader cache", line.c_str());
-            }
-        }
+        PrepareDataDirectories();
+        const auto last_crash = RotateLogs();
+        if (!StartLogging(last_crash)) return 2;
+        InstallFailureHandlers();
+        PrepareGameDirectories();
+        ConfigureRadvCache();
         // Whether Eden's large tables can be sparse on this console (src/memory_pages.cpp),
         // decided now: every session's log says it, with or without a game.
         (void)Common::SparseTablesAvailable();
@@ -450,37 +821,7 @@ int main(int argc, char** argv) {
         const std::string user_dir = Eden::UserDir();
 #ifdef EDEN_PS5_OPENGL
         const auto native_shader_cache = std::filesystem::path{user_dir} / "cache/native-opengl";
-        if (setenv("PS5_GLTHREAD", "1", 1) != 0)
-            throw std::runtime_error("Cannot configure GL worker");
-#if defined(EDEN_DEV_PROFILE) && !defined(EDEN_DEV_VULKAN)
-        Eden::Performance::BeginPcSampling();
-        // A driver rebuild already invalidates these compiler records. Drop its
-        // obsolete slots so repeated development builds fit the 256 MiB sandbox.
-        std::string cached_runtime;
-        std::ifstream(native_shader_cache / "development-runtime") >> cached_runtime;
-        if (cached_runtime != EDEN_DEV_GL_VERSION) {
-            std::filesystem::create_directories(native_shader_cache);
-            std::error_code directory_error;
-            size_t removed = 0;
-            for (const auto& entry : Eden::ReadNativeDirectory(native_shader_cache, directory_error)) {
-                const auto name = entry.path().filename().string();
-                const auto dot = name.find(".bin");
-                if ((dot == 3 || dot == 4) &&
-                    name.find_first_not_of("0123456789abcdef", 0) == dot)
-                    removed += std::filesystem::remove(entry.path());
-            }
-            if (directory_error) throw std::system_error(directory_error, "Read native compiler cache");
-            std::ofstream(native_shader_cache / "development-runtime") << EDEN_DEV_GL_VERSION;
-            std::printf("EDEN_DEV_CACHE removed_obsolete_files=%zu\n", size_t(removed));
-        }
-        for (unsigned i = 0; i < 8; ++i)
-            std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} /
-                                    ("pass-" + std::to_string(i) + ".ppm"));
-#endif
-        std::error_code cache_error;
-        std::filesystem::create_directories(native_shader_cache, cache_error);
-        if (!cache_error && setenv("PS5_SHADER_CACHE_DIR", native_shader_cache.c_str(), 1) != 0)
-            throw std::runtime_error("Cannot configure native shader cache");
+        ConfigureOpenGLCache(native_shader_cache);
 #endif
         std::string launch_error;
         // The previous run crashed: the launcher says where its report is.
@@ -539,23 +880,16 @@ int main(int argc, char** argv) {
         for (;;) {
         Eden::StopLimit::End();  // whatever game ran before is gone
 #ifdef EDEN_PS5_OPENGL
-        std::error_code trim_error;
-        const auto cache_entries = Eden::ReadNativeDirectory(native_shader_cache, trim_error);
-        if (!trim_error) {
-            const auto removed = Eden::TrimShaderCache(cache_entries);
-            if (removed) Eden::Report("cache", "Removed old shader cache records to reserve writable storage");
-        }
+        TrimOpenGLCache(native_shader_cache);
 #endif
         std::string selected_game;
         Eden::Crash::SetSession("launcher", false);
-#ifdef PS5_NATIVE
         // A Vulkan session at 120 Hz handed the output back at 60 Hz as it closed; the launcher
         // opens it once the display has had time to follow (display_refresh.h).
         if (Eden::Display::settle.exchange(false)) {
             Eden::Report("display", "Back to 60 Hz after a 120 Hz session");
             std::this_thread::sleep_for(std::chrono::seconds(Eden::Display::kSettleSeconds));
         }
-#endif
 #ifdef EDEN_DEV_VULKAN
         if (check_backend_recovery && !recovery_opengl && !launch_error.empty()) {
             recovery_opengl = true;
@@ -575,40 +909,18 @@ int main(int argc, char** argv) {
             Eden::Report("exit", "Forwarded game ended");
             return 0;
         } else {
-        guest_fault_retries = 0;
-        forwarded_session = false;
+            guest_fault_retries = 0;
+            forwarded_session = false;
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
-        if (std::exchange(autoboot_pending, false)) {
-        // Match the title ID in the file name, else in the ROM's own metadata; the game files
-        // folder first, then the pre-1.000.020 assets folder that still holds other test titles.
-        const auto development_title = std::strtoull(development_id.c_str(), nullptr, 16);
-        for (const std::string& folder : {Eden::AssetsPath("roms"), std::string{"/data/assets/roms"}}) {
-            std::error_code rom_error;
-            for (const auto& entry : Eden::ReadNativeDirectory(folder, rom_error)) {
-                const auto filename = entry.path().filename().string();
-                const auto extension = entry.path().extension();
-                if (extension != ".nsp" && extension != ".xci" && extension != ".nsz" && extension != ".xcz")
-                    continue;
-                const auto path = folder + "/" + filename;
-                if (filename.find(development_id) != std::string::npos ||
-                    eden_game_title_id(path.c_str()) == development_title) {
-                    selected_game = path;
-                    break;
-                }
-            }
-            if (!selected_game.empty()) break;
-        }
-        if (selected_game.empty())
-            throw std::runtime_error("Development ROM not found");
-        } else {
-            Eden::BootTrace::Line("opening the launcher");
-            selected_game = SelectProsperoEdenGame(rooms, launch_error);
-        }
-#else
-        Eden::BootTrace::Line("opening the launcher");
-        selected_game = SelectProsperoEdenGame(rooms, launch_error);
+            if (std::exchange(autoboot_pending, false)) {
+                selected_game = FindDevelopmentGame(development_id);
+            } else
 #endif
-        Eden::BootTrace::Line("launcher closed: %s", selected_game.empty() ? "no game (quit)" : "a game was chosen");
+            {
+                Eden::BootTrace::Line("opening the launcher");
+                selected_game = SelectProsperoEdenGame(rooms, launch_error);
+            }
+            Eden::BootTrace::Line("launcher closed: %s", selected_game.empty() ? "no game (quit)" : "a game was chosen");
         }
         if (selected_game.empty()) {
             Eden::Report("exit", "Launcher closed");
@@ -649,23 +961,21 @@ int main(int argc, char** argv) {
         else setenv("PS5VK_CAPTURE_SCANOUT", "1", 1);
         std::printf("EDEN_VULKAN_MEASUREMENT quiet=%d captures=%d\n",
                     performance_run, !performance_run);
+#endif
         const auto game_video = Eden::LoadGameSettings(eden_game_title_id(selected_game.c_str()));
-        const auto backend = automatic_launch ?
-            (recovery_opengl ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan) :
-            game_video.renderer >= 0 ?
-            (game_video.renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan) :
-            Eden::LoadPreferences().backend;
-#else
-        // Library > Game settings take precedence over Settings > Video.
-        const auto game_video = Eden::LoadGameSettings(eden_game_title_id(selected_game.c_str()));
-        const auto backend = game_video.renderer >= 0 ?
-            (game_video.renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan) :
-            Eden::LoadPreferences().backend;
-#ifdef EDEN_PS5_VULKAN
+        const auto backend = [&] {
+#ifdef EDEN_DEV_VULKAN
+            if (automatic_launch)
+                return recovery_opengl ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
+#endif
+            // Library > Game settings take precedence over Settings > Video.
+            if (game_video.renderer < 0) return Eden::LoadPreferences().backend;
+            return game_video.renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
+        }();
+#if defined(EDEN_PS5_VULKAN) && !defined(EDEN_DEV_VULKAN)
         // The user-facing diagnostics option controls Eden logs, not synchronous
         // driver traces for every draw. Keep those in explicit development probes.
         setenv("PS5VK_QUIET_LOG", "1", 1);
-#endif
 #endif
 #ifndef EDEN_PS5_VULKAN
         if (backend == Eden::GraphicsBackend::Vulkan)
@@ -676,11 +986,7 @@ int main(int argc, char** argv) {
         if (!game) throw std::runtime_error("Selected ROM is no longer available");
         const char* guest = selected_game.c_str();
         // The audio and the renderer read this game's own settings (Library > Game settings).
-#ifdef PS5_NATIVE
-        const uint64_t game_title = game ? eden_game_title_id(guest) : 0;
-#else
-        const uint64_t game_title = 0;
-#endif
+        const uint64_t game_title = eden_game_title_id(guest);
         Eden::session_title.store(game_title);
         // The loading screen shows the game's cover: the one the launcher keeps of it, found by
         // the file's name in the game files folder (loading_art.h).
@@ -690,15 +996,13 @@ int main(int argc, char** argv) {
                 selected_game.rfind(roms, 0) == 0 ? selected_game.substr(roms.size()) :
                                                     std::filesystem::path(selected_game).filename().string()));
         }
-        const unsigned cycles = game ? 1 : 3;
+        constexpr unsigned cycles = 1;
         const bool devices = EDEN_DEVICE_FRONTEND;
-        if (game) {
-            for (const char* capture : {"game-frame.ppm", "scanout.ppm", "game-hud.ppm", "game-hud-steady.ppm",
-                                        "game-hud-late.ppm"})
-                std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} / capture);
-            // Firmware and keys stay in the user-provided read-only assets tree.
-            std::puts("EDEN_GAME_ASSETS_READY");
-        }
+        for (const char* capture : {"game-frame.ppm", "scanout.ppm", "game-hud.ppm", "game-hud-steady.ppm",
+                                    "game-hud-late.ppm"})
+            std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} / capture);
+        // Firmware and keys stay in the user-provided read-only assets tree.
+        std::puts("EDEN_GAME_ASSETS_READY");
         constexpr bool cpu_pressure = false;
         constexpr bool shutdown_sweep = false;
 #else
@@ -838,15 +1142,22 @@ int main(int argc, char** argv) {
         {
             std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
             for (std::string entry; dev_settings >> entry;) {
+                if (ApplyDevelopmentFlag(entry)) continue;
+                const auto separator = entry.find('=');
+                const auto value_start = separator == std::string::npos ? entry.size() : separator + 1;
+                const char* value = entry.c_str() + value_start;
+                const bool digit_0_to_3 = entry.size() == value_start + 1 && *value >= '0' && *value <= '3';
                 if (entry == "dma_accuracy=unsafe") {
                     Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
-                } else if (entry == "cram=off" || entry == "cram_scan=off" || entry == "cram_dedup=on" ||
-                           entry == "cram_fine=on") {
+                } else if (entry == "cram=off") {
                     // The guest's memory as a service (src/guest_memory_service.inc).
-                    if (entry == "cram=off") dev_cram_on = false;
-                    if (entry == "cram_scan=off") dev_cram_scan = false;
-                    if (entry == "cram_dedup=on") dev_cram_dedup = true;
-                    if (entry == "cram_fine=on") dev_cram_fine = true;
+                    dev_cram_on = false;
+                } else if (entry == "cram_scan=off") {
+                    dev_cram_scan = false;
+                } else if (entry == "cram_dedup=on") {
+                    dev_cram_dedup = true;
+                } else if (entry == "cram_fine=on") {
+                    dev_cram_fine = true;
                 } else if (entry == "placement=off") {
                     Eden::Performance::SetSecondaryPlacement(false);
                 } else if (entry == "fastmem=off" || entry == "fastmem=on") {
@@ -857,100 +1168,40 @@ int main(int argc, char** argv) {
                 } else if (entry == "fastmem_sites=off") {
                     // Window and reserved register kept, every access on the page-table path.
                     Eden::Fastmem::RequestSites(false);
-                } else if (entry == "jit_table=off") {
-                    // The JIT reads Eden's packed page table instead of the direct one
-                    // (headless/jit-page-table.cmake). Read when the first page table is sized.
-                    Common::PageTable::direct_tables_requested = false;
-                } else if (entry == "jit_table_check=on") {
-                    // Every 30 s compare the direct table with Eden's entries (EDEN_JIT_TABLE check).
-                    jit_table_check = true;
-                } else if (entry == "cpu_write_detail=on") {
-                    // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
-                    Eden::Performance::cpu_write_detail = true;
                 } else if (entry.starts_with("cpu_write_ahead=")) {
                     // Buffer pages after a tracked write marked CPU-modified with it (performance.h).
-                    Eden::Performance::cpu_write_ahead = static_cast<unsigned>(std::min(256UL, std::strtoul(entry.c_str() + 16, nullptr, 10)));
+                    Eden::Performance::cpu_write_ahead =
+                        static_cast<unsigned>(std::min(256UL, std::strtoul(value, nullptr, 10)));
                 } else if (entry.starts_with("cache_spin=")) {
                     // try_lock retries before a guest core sleeps on a GPU cache lock (0 = upstream).
-                    Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(entry.c_str() + 11, nullptr, 10));
-                } else if (entry == "cpu_write_defer=off") {
-                    // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
-                    Eden::Performance::cpu_write_defer = false;
-                } else if (entry == "cpu_read_skip=on") {
-                    // Guest reads skip the download check while the GPU thread holds the texture cache lock.
-                    Eden::Performance::cpu_read_skip = true;
-                } else if (entry == "gc_dirty=upstream") {
-                    // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
-                    Eden::Performance::gc_keep_dirty = false;
-                } else if (entry == "tex_partial=off") {
-                    // Whole-image uploads after every guest write, as upstream (texture_partial.h).
-                    Eden::Performance::tex_partial = false;
-                } else if (entry == "tex_partial_check=on") {
-                    Eden::Performance::tex_partial_check = true;
+                    Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
                 } else if (entry.starts_with("tex_partial_kb=")) {
-                    Eden::Performance::tex_partial_min = std::strtoull(entry.c_str() + 15, nullptr, 10) << 10;
-                } else if (entry == "gc_scan=upstream") {
-                    // Eden's rule: the collector's budget counts visits, not evictions.
-                    Eden::Performance::gc_count_visits = true;
+                    Eden::Performance::tex_partial_min = std::strtoull(value, nullptr, 10) << 10;
                 } else if (entry == "dma_batch=off") {
                     // One engine call per GPU command word, as upstream (performance.h dma_batch).
                     Eden::Performance::dma_batch = false;
                     std::printf("EDEN_DEV_DMA_BATCH 0\n");
                 } else if (entry.starts_with("dispatch_draws=")) {
                     // Draws between Vulkan worker hand-offs: a power of two from 8 (upstream) to 512.
-                    const unsigned long draws = std::strtoul(entry.c_str() + 15, nullptr, 10);
+                    const unsigned long draws = std::strtoul(value, nullptr, 10);
                     if (draws >= 8 && draws <= 512 && (draws & (draws - 1)) == 0)
                         Eden::Performance::dispatch_mask = static_cast<unsigned>(draws - 1);
                 } else if (entry.starts_with("compose_delay_us=")) {
                     // Guest vsync signalled first, composition N us later (VI conductor; 0 = upstream).
-                    Eden::Performance::compose_delay_us = std::stoi(entry.substr(17));
+                    Eden::Performance::compose_delay_us = std::stoi(entry.substr(value_start));
                 } else if (entry.starts_with("idle_spin_us=")) {
                     // Guest cores spin this long on their interrupt flag before sleeping (W1).
-                    Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(13)) * 50);
+                    Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)) * 50);
                 } else if (entry.starts_with("kspin=")) {
                     // PAUSE iterations a guest kernel spin lock retries before blocking (performance.h).
-                    Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(6)));
-                } else if (entry.starts_with("pc_core=") && entry.size() == 9 && entry[8] >= '0' && entry[8] <= '3') {
+                    Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)));
+                } else if (entry.starts_with("pc_core=") && digit_0_to_3) {
                     // Host PC samples from this guest core instead of core 0 (with --pc-sample).
-                    Eden::Performance::pc_sample_core = static_cast<unsigned>(entry[8] - '0');
-                } else if (entry == "pc_fast=on") {
-                    Eden::Performance::pc_fast = true;
-                } else if (entry == "capture=early") {
-                    Eden::Performance::capture_early = true;
-                } else if (entry == "jit_dups=on") {
-                    // Which cores compiled each A64 block, and when (EDEN_PERF_DUPLICATES).
-                    Eden::Performance::jit_duplicate_tracking = true;
-                } else if (entry == "applets=firmware") {
-                    // Eden's default library applets: several run from the firmware as guest programs.
-                    Eden::Performance::firmware_applets = true;
+                    Eden::Performance::pc_sample_core = static_cast<unsigned>(*value - '0');
                 } else if (entry == "jit_list=on" || entry == "jit_list=off") {
                     // The saved block list (jit_list.h), whatever the settings file says.
                     Eden::JitList::enabled = entry.ends_with("on");
                     dev_block_list = true;
-                } else if (entry == "jit_page_reuse=off") {
-                    // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
-                    eden_page_reuse = false;
-                } else if (entry == "jit_plain_ordered_reads=off") {
-                    // Ordered and exclusive reads are a locked RMW again, as upstream (headless/CMakeLists.txt).
-                    eden_plain_ordered_reads = false;
-                } else if (entry == "jit_fcmp_adc=off") {
-                    // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_fcmp_adc = false;
-                } else if (entry == "jit_light_dmb=off") {
-                    // Every DMB is an mfence again, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_light_dmb = false;
-                } else if (entry == "jit_checkbit_flags=off") {
-                    // CBZ/TBZ-style terminals reload their condition from the stack, as upstream (headless/dynarmic/fast_paths.cmake).
-                    eden_checkbit_flags = false;
-                } else if (entry == "jit_r13=off") {
-                    // The JIT allocator skips R13 in every block, as upstream (headless/dynarmic/reg_alloc.cmake).
-                    eden_alloc_r13 = false;
-                } else if (entry == "jit_free_moves=off") {
-                    // Registers moved out of the way go to the stack, as upstream (headless/dynarmic/reg_alloc.cmake).
-                    eden_free_moves = false;
-                } else if (entry == "jit_shared=off") {
-                    // Every guest core keeps its own compiled blocks (headless/dynarmic/jit_group.h).
-                    eden_jit_shared = false;
                 } else if (entry == "cpu_accuracy=unsafe") {
                     // Dynarmic's unsafe FP shortcuts on top of Auto (reduced-error estimates, inaccurate NaN).
                     Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
@@ -959,57 +1210,24 @@ int main(int argc, char** argv) {
                 } else if (entry == "large_pages=off" || entry == "sparse_tables=off" || entry == "heap=whole") {
                     // Read directly by the page allocator (src/memory_pages.cpp) before this parse:
                     // 16 KiB pages only; Eden's large tables dense; the heap's 3 GiB taken at start.
-                } else if (entry == "stop_hang=on") {
-                    dev_stop_hang = true;
-                } else if (entry == "load_hang=on") {
-                    dev_load_hang = true;
-                } else if (entry == "graphics_usage=driver") {
-                    // The caches' "memory in use" as the driver counts it (performance.h).
-                    Eden::Performance::graphics_usage_from_pool = false;
                 } else if (entry == "gpu_accuracy=low") {
                     // Nothing calls UpdateGPUAccuracy() here; set the live value too.
                     Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
                     Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
-                } else if (entry == "null_descriptor=off") {
-                    Eden::DevVulkan::disable_null_descriptor = true;
-                } else if (entry == "descriptor_buffer=off") {
-                    Eden::DevVulkan::disable_descriptor_buffer = true;
-                } else if (entry == "robustness2=on") {
-                    Eden::DevVulkan::robustness2 = true;
                 } else if (entry == "vertex_input_dynamic=off" || entry == "vertex_input_dynamic=on") {
                     dev_vertex_input = entry.ends_with("on") ? 1 : 0;
-                } else if (entry == "static_vi=off") {
-                    Eden::DevVulkan::static_vertex_input = false;
-                } else if (entry == "pipeline_trace=on") {
-                    Eden::DevVulkan::trace_pipelines = true;
                 } else if (entry.starts_with("radv_debug=")) {
                     // Read by RADV at instance creation, which happens after this parse.
-                    setenv("RADV_DEBUG", entry.c_str() + 11, 1);
-                } else if (entry.starts_with("env=") && entry.find('=', 4) != std::string::npos) {
+                    setenv("RADV_DEBUG", value, 1);
+                } else if (entry.starts_with("env=") && entry.find('=', value_start) != std::string::npos) {
                     // Other driver switches read at device creation, e.g. env=RADV_PS5_BORDER_REBIND=1.
-                    const auto split = entry.find('=', 4);
-                    setenv(entry.substr(4, split - 4).c_str(), entry.c_str() + split + 1, 1);
-                } else if (entry == "sparse=off") {
-                    Eden::DevVulkan::disable_sparse = true;
-                } else if (entry == "multirange=off") {
-                    Eden::DevVulkan::disable_multi_range = true;
-                } else if (entry == "custom_border=off") {
-                    Eden::DevVulkan::disable_custom_border = true;
-                } else if (entry == "custom_border=on") {
-                    Eden::DevVulkan::disable_custom_border = false;
+                    const auto split = entry.find('=', value_start);
+                    setenv(entry.substr(value_start, split - value_start).c_str(), entry.c_str() + split + 1, 1);
                 } else if (entry == "vram=aggressive") {
                     // Eden's own larger integrated-GPU budget (6 GiB instead of 4 GiB), the default.
                     Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Aggressive);
                 } else if (entry == "vram=conservative") {
                     Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Conservative);
-                } else if (entry == "conditional_rendering=off") {
-                    Eden::DevVulkan::disable_conditional_rendering = true;
-                } else if (entry == "conditional_rendering=on") {
-                    Eden::DevVulkan::disable_conditional_rendering = false;
-                } else if (entry == "gpu_time=on") {
-                    Eden::DevVulkan::gpu_time = true;
-                } else if (entry == "submit_sync=on") {
-                    Eden::DevVulkan::sync_submissions = true;
                 } else if (entry == "astc=cpu") {
                     Settings::values.accelerate_astc.SetValue(Settings::AstcDecodeMode::Cpu);
                 } else if (entry == "log=render") {
@@ -1021,34 +1239,30 @@ int main(int argc, char** argv) {
                     // Individual guest GPU submissions/dispatches from START to END ms after now.
                     const auto colon = entry.find(':');
                     const long long now = Eden::Performance::NowNs();
-                    Eden::Performance::boot_trace_begin = now + std::stoll(entry.substr(11, colon - 11)) * 1000000;
+                    Eden::Performance::boot_trace_begin =
+                        now + std::stoll(entry.substr(value_start, colon - value_start)) * 1000000;
                     Eden::Performance::boot_trace_end = now + std::stoll(entry.substr(colon + 1)) * 1000000;
                 } else if (entry == "hcr=eden" || entry == "hcr=exact" || entry == "hcr=cpu") {
                     Eden::DevVulkan::hcr_mode = entry == "hcr=eden" ? 0 : entry == "hcr=exact" ? 1 : 2;
-                } else if (entry == "compute_barriers=off") {
-                    Eden::DevVulkan::compute_barriers = false;
                 } else if (entry == "gpu_clock=normal" || entry == "gpu_clock=boost" || entry == "gpu_clock=overclock") {
                     // Guest-visible GPU timestamp scale (Eden's fast_gpu_time; Boost is the default).
                     Settings::values.gpu_clock.SetValue(entry.ends_with("normal") ? Settings::GpuClock::Normal :
                         entry.ends_with("boost") ? Settings::GpuClock::Boost : Settings::GpuClock::Overclock);
                 } else if (entry.starts_with("rom=")) {
                     // Development title override, applied when the title is selected.
-                } else if (entry == "fs_callers=on") {
-                    Eden::Performance::trace_fs_callers = true;
                 } else if (entry.starts_with("log_filter=")) {
                     // Any Eden log filter for crash probes, '+' for spaces,
                     // e.g. log_filter=*:Info+Service:Debug+Service.HID:Info.
-                    std::string text = entry.substr(11);
+                    std::string text = entry.substr(value_start);
                     std::replace(text.begin(), text.end(), '+', ' ');
                     Common::Log::Filter filter;
                     filter.ParseFilterString(text);
                     Common::Log::SetGlobalFilter(filter);
                 } else if (Eden::Watch::Parse(entry)) {
                     // Write watch / code dump on the main module, armed after load (watch.h).
-                } else if (entry.starts_with("dyna_state=") && entry.size() == 12 &&
-                           entry[11] >= '0' && entry[11] <= '3') {
+                } else if (entry.starts_with("dyna_state=") && digit_0_to_3) {
                     Settings::values.dyna_state.SetValue(
-                        static_cast<Settings::ExtendedDynamicState>(entry[11] - '0'));
+                        static_cast<Settings::ExtendedDynamicState>(*value - '0'));
                 } else {
                     std::printf("EDEN_DEV_SETTINGS unknown=%s\n", entry.c_str());
                 }
@@ -1091,171 +1305,10 @@ int main(int argc, char** argv) {
         bool session_speed_limited = true;
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
         {
-            // Settings > Video: internal resolution and the filter scaling it to the output.
-            static constexpr Settings::ResolutionSetup resolutions[] = {
-                Settings::ResolutionSetup::Res1_2X, Settings::ResolutionSetup::Res3_4X, Settings::ResolutionSetup::Res1X,
-                Settings::ResolutionSetup::Res3_2X, Settings::ResolutionSetup::Res2X, Settings::ResolutionSetup::Res3X,
-                Settings::ResolutionSetup::Res4X};
-            static_assert(std::size(resolutions) == std::size(Eden::kResolutionKeys));
-            static constexpr Settings::ScalingFilter filters[] = {
-                Settings::ScalingFilter::Bilinear, Settings::ScalingFilter::Fsr, Settings::ScalingFilter::Bicubic,
-                Settings::ScalingFilter::NearestNeighbor};
             // Settings > Video, with what the game does differently (Library > Game settings > Video).
             const auto video = Eden::PreferencesFor(eden_game_title_id(guest));
-            const int resolution = video.resolution;
-            const int filter = video.upscaling_filter;
-            Settings::values.resolution_setup.SetValue(resolutions[resolution]);
-            // ASTC textures are kept as BC3 unless Settings > Video > ASTC textures, or the game's
-            // own choice, says full quality. The console's GPU has no ASTC, so Eden holds
-            // such a texture decoded, at four bytes a pixel; BC3 takes one. A large open-world game
-            // has two texture arrays of 121 layers in that format: 816 MiB decoded, 204 MiB as BC3.
-            // At 2x, where every render target also has a copy four times its size, that was the
-            // memory a session ran out of within a minute of play, and with BC3 it did not; the GPU
-            // thread's time for a frame was the same either way (26.0 and 25.6 to 26.7 ms). At 1x
-            // it took longer and ended the same way: seventeen minutes into a session one of those
-            // arrays was refused by the allocator and then by the driver. So at every resolution.
-            // Full quality is for a game whose textures show what BC3 loses and that has the
-            // memory to spare.
-            const bool astc_full = video.astc_textures == 1;
-            Settings::values.astc_recompression.SetValue(astc_full ? Settings::AstcRecompression::Uncompressed
-                                                                   : Settings::AstcRecompression::Bc3);
-            // Kept as BC3, a texture is decoded and compressed on the CPU, and Eden does that inside
-            // the draw that first uses it, with both GPU caches locked: 130 to 290 ms for a draw
-            // where a frame's 4,000 draws take 18 together, three seconds for a texture array of
-            // 121 layers. New scenery brought several such frames in a row (41 in a session of
-            // five minutes), the drops to 10 or 15 frames a second. On another thread (Eden's own
-            // asynchronous mode) the texture shows a moment later and no frame waits for it: 6
-            // such frames in the same play. A light screen (loading, a menu) still converts in
-            // place, so nothing is drawn there before it is ready (headless/astc_policy.h, which the
-            // Vulkan texture cache asks; the OpenGL one has no such rule and keeps converting in
-            // place). At full quality nothing is compressed, and the GPU decodes the texture.
-            Settings::values.accelerate_astc.SetValue(!astc_full && backend == Eden::GraphicsBackend::Vulkan
-                                                          ? Settings::AstcDecodeMode::CpuAsynchronous
-                                                          : Settings::AstcDecodeMode::Gpu);
-            Settings::values.scaling_filter.SetValue(filters[filter]);
-            Settings::UpdateRescalingInfo();
-            // Settings > Video > Post-processing, or the game's own: one of Eden's ReShade FX presets
-            // (the bundled ones and the .fxp files in post_presets), applied by Eden's own preset code
-            // before the renderer reads the chain. Every session starts with none: one app run starts
-            // many games. The pass is drawn by the Vulkan renderer only.
-            Settings::values.post_shader_enabled.SetValue(false);
-            Settings::values.post_shader_chain.SetValue(std::string{});
-            Settings::values.post_shader_preset.SetValue(std::string{});
-            // A game in its own folder in roms/ (issue 168) brings its update, DLC, mods, cheats
-            // and its own post-processing (reshade_folder.h): its presets and effects are read
-            // again when the folder is another than the last game's.
-            Eden::Mods::SessionGameFolder().clear();
-            if (guest) {
-                const std::string roms = Eden::AssetsPath("roms/");
-                const std::string_view path{guest};
-                if (path.starts_with(roms))
-                    if (const auto slash = path.find('/', roms.size()); slash != std::string_view::npos)
-                        Eden::Mods::SessionGameFolder() = std::string{path.substr(0, slash)};
-            }
-            if (Eden::Reshade::SetGameFolder(Eden::Mods::SessionGameFolder())) {
-                VideoCore::ReloadFxPresetCatalog();
-                VideoCore::ReloadFxCatalog();
-            }
-            if (!video.post_processing.empty()) {
-                std::string line = "Post-processing: " + video.post_processing;
-                if (backend != Eden::GraphicsBackend::Vulkan) {
-                    line += " (off: it needs the Vulkan renderer)";
-                } else if (VideoCore::ApplyFxPreset(video.post_processing)) {
-                    Settings::values.post_shader_enabled.SetValue(true);
-                } else {
-                    line += " (off: no preset of that name)";
-                }
-                Eden::Report("launch", line.c_str());
-            }
-            // Frame generation: common setup for both methods (LSFG and MihawkGen).
-            // The target rate and multiplier control the pacer regardless of which method
-            // generates the frames. framegen.txt overrides them; Vulkan only.
-            {
-                const auto at = [](int index, auto count) {
-                    return std::clamp(index, 0, static_cast<int>(count) - 1);
-                };
-                const int target_index =
-                    at(video.frame_gen_target, std::size(Eden::kFrameGenTargetHz));
-                const int multiplier_index =
-                    at(video.frame_gen_multiplier, std::size(Eden::kFrameGenMultiplierValue));
-                int target = Eden::kFrameGenTargetHz[target_index];
-                int multiplier = Eden::kFrameGenMultiplierValue[multiplier_index];
-                int override_rate = -1;
-                int override_multiplier = -1;
-                std::ifstream frame_gen_file(Eden::AppFile("framegen.txt"));
-                (void)(frame_gen_file >> override_rate);
-                (void)(frame_gen_file >> override_multiplier);
-                if (override_rate > 0) target = override_rate;
-                if (override_multiplier >= 2) multiplier = override_multiplier;
-                const bool wants_framegen = (override_rate >= 0 || override_multiplier >= 0 || video.frame_gen) &&
-                                    video.backend == Eden::GraphicsBackend::Vulkan;
-#ifdef EDEN_PS5_FRAMEGEN
-                const bool use_lsfg = wants_framegen && video.frame_gen_method == 0;
-                Settings::values.frame_gen.SetValue(use_lsfg);
-                Settings::values.frame_gen_target_rate.SetValue(
-                    use_lsfg ? static_cast<unsigned>(std::min(target, 240)) : 0u);
-                Settings::values.frame_gen_multiplier.SetValue(
-                    static_cast<unsigned>(std::clamp(multiplier, 2, 4)));
-                if (use_lsfg)
-                {
-                    const auto folder = Common::FS::GetEdenPath(Common::FS::EdenPath::LosslessDir);
-                    const auto status =
-                        static_cast<unsigned>(VideoCore::FrameGen::GetInstalledLosslessStatus());
-                    constexpr const char* kLosslessStates[] = {
-                        "ok",         "Lossless.dll not installed", "Lossless.dll unreadable",
-                        "not a PE",   "no LSFG shaders in it",      "shader translation failed",
-                        "shader cache unusable"};
-                    Eden::Report("launch",
-                                 ("Frame generation: " +
-                                  std::string(target > 0 ? std::to_string(target) + " Hz target"
-                                                         : std::to_string(multiplier) + "x multiplier") +
-                                  "; " + folder.string() +
-                                  ": " + (status < std::size(kLosslessStates) ? kLosslessStates[status]
-                                                                             : "unknown") +
-                                  "; null descriptors " +
-                                  (Eden::DevVulkan::disable_null_descriptor ? "off" : "on"))
-                                     .c_str());
-                }
-#endif
-#ifdef EDEN_PS5_MIHAWKGEN
-                const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
-                Eden::MihawkGenBridge::active.store(use_mihawkgen);
-                if (use_mihawkgen) {
-                    Eden::MihawkGenBridge::weights_path =
-                        Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")
-                            ? Eden::UserDir() + "/mihawkgen/network.fgw"
-                            : Eden::AppDir() + "/mihawkgen/network.fgw";
-                    Eden::MihawkGenBridge::target_rate.store(target);
-                    Eden::MihawkGenBridge::multiplier.store(multiplier);
-                    Settings::values.frame_gen.SetValue(true);
-                    Settings::values.frame_gen_target_rate.SetValue(
-                        static_cast<unsigned>(std::min(target, 240)));
-                    Settings::values.frame_gen_multiplier.SetValue(
-                        static_cast<unsigned>(std::clamp(multiplier, 2, 4)));
-                }
-                Eden::Report("launch",
-                             (std::string("MihawkGen frame generation: ") +
-                              (use_mihawkgen ? "active" : "inactive") + "; weights " +
-                              (Eden::FileExists(Eden::MihawkGenBridge::weights_path)
-                                   ? "found" : "not found") +
-                              " at " + Eden::MihawkGenBridge::weights_path).c_str());
-#endif
-            }
-            // The output's refresh rate while the game runs (display_refresh.h): the renderer asks
-            // for it as it opens the output.
-            const int refresh = video.refresh;
-            Eden::Display::requested_hz.store(Eden::kRefreshHz[refresh]);
-            Eden::Display::output_millihertz.store(0);
-            setenv(Eden::Display::kVulkanSwitch, refresh ? "1" : "0", 1);
-            Eden::Display::game_millihertz.store(60000);
-            Eden::Display::skipped_frames.store(0);
-            // The size of the picture the session puts out (Settings > Video > Output resolution).
-            Eden::Display::output_width.store(Eden::kOutputWidth[video.output]);
-            Eden::Display::output_height.store(Eden::kOutputHeight[video.output]);
-            Eden::Report("launch", (std::string("Resolution ") + Eden::kResolutionKeys[resolution] + ", " +
-                                    Eden::kUpscalingFilterLabels[filter] + ", output " +
-                                    Eden::kOutputKeys[video.output] + ", " + Eden::kRefreshKeys[refresh] +
-                                    " Hz, ASTC textures " + (astc_full ? "decoded" : "as BC3")).c_str());
+            ApplyVideoSettings(guest, video, backend);
+
             // Speed against accuracy ("performance" in the settings file, settings_store.h): each
             // one is off unless chosen there, for every game or for this one. The levels start
             // every session at their exact values (above), so one that is not chosen is off.
@@ -1331,34 +1384,7 @@ int main(int argc, char** argv) {
                                     (Settings::values.use_speed_limit.GetValue() ?
                                          std::to_string(Settings::values.speed_limit.GetValue()) + "%" :
                                          std::string{"unlimited"})).c_str());
-            // What a crash report says was running.
-            char title_id[20];
-            std::snprintf(title_id, sizeof(title_id), "%016llx",
-                          static_cast<unsigned long long>(eden_game_title_id(guest)));
-            // The game's mods, minus those switched off in the launcher (Library > Game settings >
-            // Mods and Cheats): Eden's patch manager skips the names in this list. The game's Mods
-            // and Cheats switches add theirs (mods.h).
-            const u64 title = eden_game_title_id(guest);
-            // The game's own folder (Mods::SessionGameFolder) was found with its post-processing.
-            const auto all_mods = Eden::Mods::List(
-                {Eden::AssetsPath("mods"), Eden::AssetsPath("cheats"), Eden::Mods::SessionGameFolder()}, title);
-            // Of a mod that lists several cheats, only the ones chosen there run (cheats.h).
-            const bool cheats_enabled = Eden::LoadCheatsEnabled(title);
-            const auto cheats_on = cheats_enabled ? Eden::LoadChosenCheats(title) : std::vector<std::string>{};
-            auto switched = Eden::Mods::Switches(all_mods, Eden::LoadDisabledMods(title), cheats_on,
-                                                 Eden::LoadCheatsOff(title), Eden::LoadModsEnabled(title),
-                                                 cheats_enabled);
-            Eden::Cheats::Off() = std::move(switched.cheats_off);
-            const auto& mods_off = switched.mods_off;
-            const std::string mods = Eden::Mods::Summary(all_mods, mods_off, cheats_on);
-            Settings::values.disabled_addons[title] = mods_off;
-            Eden::Report("launch", ("Mods: " + mods).c_str());
-            Eden::Crash::SetSession("game " + std::filesystem::path(guest).filename().string() + " (" + title_id +
-                                    "), " + Eden::BackendName(backend) + ", resolution " +
-                                    Eden::kResolutionKeys[resolution] + ", " + Eden::kUpscalingFilterLabels[filter] +
-                                    ", output " + Eden::kOutputKeys[video.output] + ", " +
-                                    Eden::kRefreshKeys[refresh] + " Hz, mods: " + mods,
-                                    true);
+            ConfigureModsAndCrashReport(guest, video, backend);
         }
 #endif
         Settings::values.sink_id = Settings::AudioEngine::Null;

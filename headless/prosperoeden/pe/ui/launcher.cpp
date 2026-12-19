@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/launch_commit.hpp"
 
 #include <algorithm>
@@ -19,11 +20,6 @@ namespace
 constexpr float kUpdateNoticeSeconds = 10.0f;
 // The update dialog's full height (update.cpp).
 constexpr float kUpdatePanelHeight = 688.0f;
-} // namespace
-
-namespace
-{
-
 constexpr Rect kScreen{0.0f, 0.0f, 1920.0f, 1080.0f};
 
 } // namespace
@@ -107,15 +103,22 @@ void Launcher::open(Screen screen, bool forward)
     cue(forward ? Cue::open : Cue::back);
 }
 
-void Launcher::open_modal(Modal modal)
+void Launcher::open_modal(Modal modal, int selected)
 {
     modal_ = modal_shown_ = modal;
-    option_ = 0;
-    option_cursor_.snap(dialog_row_top(modal, 0));
+    option_ = selected;
+    const auto layout = dialog_layout(modal);
+    if (layout.visible > 0)
+    {
+        dialog_list_.visible = layout.visible;
+        dialog_list_.pitch = layout.pitch;
+        dialog_list_.reset(dialog_rows(modal), selected);
+    }
+    option_cursor_.snap(dialog_row_top(modal, selected));
     message_.clear();
     popup_.clear();
     // Switches show their state at once; they only animate when changed.
-    const std::array<bool, 8> states = switch_states(modal);
+    const auto states = switch_states(modal);
     for (std::size_t i = 0; i < states.size(); ++i)
         switches_[i].snap(states[i] ? 1.0f : 0.0f);
     cue(Cue::modal_open);
@@ -128,9 +131,12 @@ std::array<bool, 8> Launcher::switch_states(Modal modal) const
     case Modal::video:
         return {prefs_.hud, false, false};
     case Modal::performance:
-        return {prefs_.block_list,  prefs_.async_shaders,     prefs_.fast_gpu, prefs_.unsafe_cpu,
-                prefs_.unsafe_dma,  prefs_.reactive_flushing, prefs_.skip_invalidation,
-                prefs_.compact_memory};
+    {
+        std::array<bool, std::size(kPerformanceFields)> states{};
+        for (std::size_t i = 0; i < states.size(); ++i)
+            states[i] = prefs_.*kPerformanceFields[i];
+        return states;
+    }
     case Modal::audio:
         return {prefs_.mute, false, false};
     case Modal::controls:
@@ -239,8 +245,6 @@ void Launcher::press(Key key)
         return press_game_options(key);
     if (modal_ == Modal::mapping)
         return press_mapping(key);
-    if (modal_ == Modal::menu_mapping)
-        return press_menu_mapping(key);
     if (modal_ == Modal::shortcuts)
         return press_shortcuts(key);
     if (modal_ == Modal::hud)
@@ -279,7 +283,7 @@ void Launcher::press(Key key)
     case Screen::home:
         return press_home(key);
     case Screen::library:
-        return press_library(key);
+        return press_game_grid(key);
     case Screen::multiplayer:
         return press_multiplayer(key);
     case Screen::settings:
@@ -408,23 +412,17 @@ void Launcher::update(float dt)
     grid_x_.update(dt, t.cursor_spring);
     grid_y_.update(dt, t.cursor_spring);
     pane_.target = modal_ == Modal::game_options || modal_ == Modal::mods || modal_ == Modal::cheats ||
-                           (modal_ == Modal::mapping && mapping_for_game_) ? 1.0f : 0.0f;
+                           (modal_ == Modal::mapping && mapping_target_ == MappingTarget::game) ? 1.0f : 0.0f;
     pane_.update(dt, 18.0f);
     settings_.update(dt);
     files_.update(dt);
     language_.update(dt);
-    video_rows_.update(dt);
-    performance_rows_.update(dt);
-    controls_rows_.update(dt);
-    accent_rows_.update(dt);
-    wallpaper_rows_.update(dt);
-    menu_language_rows_.update(dt);
+    dialog_list_.update(dt);
     game_rows_.update(dt);
     mod_rows_.update(dt);
     cheat_rows_.update(dt);
     option_rows_.update(dt);
     mapping_rows_.update(dt);
-    menu_mapping_rows_.update(dt);
     room_rows_.update(dt);
     hud_rows_.update(dt);
     profile_rows_.update(dt);
@@ -448,7 +446,7 @@ void Launcher::update(float dt)
     if (modal_ != Modal::none)
         option_cursor_.target = dialog_row_top(modal_, option_);
     option_cursor_.update(dt, t.cursor_spring);
-    const std::array<bool, 8> states = switch_states(modal_shown_);
+    const auto states = switch_states(modal_shown_);
     for (std::size_t i = 0; i < states.size(); ++i)
     {
         switches_[i].target = states[i] ? 1.0f : 0.0f;
@@ -540,30 +538,7 @@ void Launcher::draw_screen(Canvas &c, Screen screen)
     {
         draw_home(c);
         if (screen == Screen::home)
-        {
-            draw_library(c);
-            return;
-        }
-        {
-            switch (screen)
-            {
-            case Screen::library:
-                return draw_library(c);
-            case Screen::multiplayer:
-                return draw_multiplayer(c);
-            case Screen::settings:
-                return draw_settings(c);
-            case Screen::files:
-                return draw_files(c);
-            case Screen::language:
-                return draw_language(c);
-            case Screen::about:
-                return draw_about(c);
-            default:
-                break;
-            }
-        }
-        return;
+            return draw_library(c);
     }
     switch (screen)
     {
@@ -788,7 +763,7 @@ void Launcher::draw(gfx::DrawList &list)
     // A game's settings are a page of their own over the Library, beside the rail; its button
     // mapping is a dialog over that page.
     const float opened = tween::clamp01(modal_open_.value);
-    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_for_game_;
+    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_target_ == MappingTarget::game;
     const bool page = modal_shown_ == Modal::game || modal_shown_ == Modal::mods || modal_shown_ == Modal::cheats ||
                       modal_shown_ == Modal::game_options || mapping_of_game;
     if (page)
@@ -803,8 +778,6 @@ void Launcher::draw(gfx::DrawList &list)
         list.rounded_rect(kScreen, 0.0f, th().scrim.with_alpha(0.72f * opened));
         if (modal_shown_ == Modal::mapping)
             draw_mapping(c, opened);
-        else if (modal_shown_ == Modal::menu_mapping)
-            draw_menu_mapping(c, opened);
         else if (modal_shown_ == Modal::shortcuts)
             draw_shortcuts(c, opened);
         else if (modal_shown_ == Modal::hud)

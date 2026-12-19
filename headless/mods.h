@@ -29,10 +29,7 @@
 // has a switch of its own per game; Switches() turns both into what Eden is told.
 #pragma once
 #include <algorithm>
-#include <cctype>
-#include <cinttypes>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -43,6 +40,7 @@
 #include <vector>
 
 #include "cheats.h"
+#include "file_names.h"
 #include "patch_library.h"
 #if defined(__PROSPERO__)
 #include "native_directory.h"
@@ -50,6 +48,8 @@
 
 namespace Eden::Mods {
 namespace fs = std::filesystem;
+using FileNames::Lower;
+using FileNames::TitleName;
 
 // The mod the cheats/ folders make (roms/<game>/cheats/ and cheats/<title ID>/).
 inline constexpr std::string_view kCheatsFolder = "Cheats folder";
@@ -86,18 +86,6 @@ struct Mod {
 
 // A mod of cheats alone: the Cheats list has it, not the Mods list.
 inline bool CheatsOnly(const Mod& mod) { return mod.kinds == kCheats; }
-
-inline std::string Lower(std::string_view text) {
-    std::string result(text);
-    for (char& c : result) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return result;
-}
-
-inline std::string TitleName(uint64_t title_id) {
-    char name[17];
-    std::snprintf(name, sizeof(name), "%016" PRIX64, title_id);
-    return name;
-}
 
 inline std::vector<fs::directory_entry> ListFolder(const fs::path& folder) {
     std::error_code error;

@@ -89,8 +89,7 @@ class Launcher
         game,
         mods,         // a game's mods, opened from its settings
         game_options, // one category of a game's own settings, opened from its settings
-        mapping,      // the button mapping: Settings > Controls', or a game's own
-        menu_mapping, // the menu's own buttons: Settings > Controls > Menu keybinds
+        mapping,      // button mapping for all games, one game or the menu
         shortcuts,    // the fixed in-game shortcuts: Settings > Controls > In-game shortcuts
         hud,          // the overlay's options: Settings > Video > Overlay options
         profiles,     // who is playing: Settings > Profiles
@@ -126,7 +125,7 @@ class Launcher
         cues_.push_back(value);
     }
     void open(Screen screen, bool forward);
-    void open_modal(Modal modal);
+    void open_modal(Modal modal, int selected = 0);
     void close_modal();
     void say(const std::string &text, bool warning = false);
     // Starts a game: its save data is synced first when the profile syncs it (save_sync.cpp).
@@ -218,7 +217,10 @@ class Launcher
     // A refresh rate setting as the player reads it: 0 is "60 Hz", 1 is "120 Hz".
     static std::string hertz(int refresh);
     void enter_library();
-    void press_library(Key key);
+    // The library grid is also shown on the minimal home screen.
+    void press_game_grid(Key key);
+    void open_game_settings(Game &game, bool from_home);
+    void report_game_save(bool saved);
     void draw_library(Canvas &c);
     void refresh_selected_game();
     void press_game(Key key);
@@ -249,6 +251,7 @@ class Launcher
     // The RNG seed is typed on the system keyboard: opens it, and takes its answer when it closes.
     void edit_seed();
     void update_game_options();
+    bool save_game_settings(const GameSettings &next);
     // A category's rows in the game page's middle part; active: the focus is on them.
     void draw_option_pane(Canvas &c, const Rect &pane, int category, bool active);
     // What the focused setting of a category does, where there is something to say.
@@ -266,19 +269,35 @@ class Launcher
     void open_profiles();
     void press_profiles(Key key);
     void draw_profiles(Canvas &c, float open);
-    void open_mapping(bool for_game);
+
+    // ---- button mapping (game_options.cpp) ----
+    enum class MappingTarget { all_games, game, menu };
+    void open_mapping(MappingTarget target);
     void press_mapping(Key key);
     void draw_mapping(Canvas &c, float open);
-    // The menu's own buttons, opened from Settings > Controls > Menu keybinds (game_options.cpp).
-    void open_menu_mapping();
-    void press_menu_mapping(Key key);
-    void draw_menu_mapping(Canvas &c, float open);
 
     // ---- settings and its dialogs (settings.cpp) ----
+    enum ControlRow : int
+    {
+        kControlVibration,
+        kControlStrength,
+        kControlMapping,
+        kControlMenuKeys,
+        kControlShortcuts,
+        kControlRows,
+    };
     void press_settings(Key key);
     void draw_settings(Canvas &c);
     void press_dialog(Key key);
     void draw_dialog(Canvas &c, Modal modal, float open);
+    struct DialogLayout
+    {
+        float top;
+        float pitch;
+        float height;
+        int visible = 0; // zero for a dialog whose rows all fit without scrolling
+    };
+    static DialogLayout dialog_layout(Modal modal);
     int dialog_rows(Modal modal) const;
     float dialog_row_top(Modal modal, int row) const;
     // The fixed in-game shortcuts, opened from Settings > Controls > In-game shortcuts
@@ -520,13 +539,8 @@ class Launcher
     int option_ = 0;
     tween::Spring option_cursor_; // highlight position in pixels
     std::array<tween::Spring, 8> switches_{};
-    ListView video_rows_; // the Video dialog's rows (more than it shows)
-    ListView hud_rows_;   // the overlay's options (Modal::hud, more than it shows)
-    ListView performance_rows_; // the Performance dialog's rows (more than it shows)
-    ListView controls_rows_;    // the Controls dialog's rows (more than it shows)
-    ListView accent_rows_;      // the Colour dialog's rows (more than it shows)
-    ListView wallpaper_rows_;   // the Wallpaper dialog's rows (more than it shows)
-    ListView menu_language_rows_; // the Menu language dialog's rows (more than it shows)
+    ListView dialog_list_; // the current scrolling settings dialog, reset when opened
+    ListView hud_rows_;    // nested under Video, which keeps its position
     // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
     std::size_t menu_language_generation_ = 0;
     // A scan was running when the language changed: scan again once it is done, so the Library's
@@ -554,9 +568,8 @@ class Launcher
     ListView option_rows_;          // its rows
     std::atomic<bool> seed_edit_stop_{false};
     std::future<std::optional<std::int64_t>> seed_edit_;  // the keyboard, while it is open
-    bool mapping_for_game_ = false; // the mapping dialog edits the game's own mapping
+    MappingTarget mapping_target_ = MappingTarget::all_games;
     ListView mapping_rows_;
-    ListView menu_mapping_rows_; // the menu keybinds dialog's rows
     ListView room_rows_;         // Multiplayer > Public rooms: the rooms (room_row_ - 1 is the one chosen)
     std::vector<Profile> profiles_; // the people who play on this console
     std::string playing_;           // the one games start as

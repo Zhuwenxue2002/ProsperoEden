@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pe/ui/runtime_launcher.hpp"
 #include "pe/ui/runtime_models.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/runtime_catalog.hpp"
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
@@ -14,6 +15,7 @@ extern "C" {
 #include "lauxlib.h"
 #include "lualib.h"
 }
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
@@ -29,15 +31,17 @@ extern "C" {
 namespace pe::ui {
 using Json = nlohmann::json;
 namespace {
+using launcher_updates::kApiMajor;
+using launcher_updates::kApiMinor;
+using launcher_updates::kHostContract;
+constexpr std::size_t kImageBytes = 96 * 1024 * 1024;
 constexpr std::size_t kScriptBytes = 2 * 1024 * 1024;
+constexpr std::size_t kStateBytes = 128 * 1024;
 constexpr std::size_t kVmBytes = 16 * 1024 * 1024;
 constexpr int kInstructions = 300000;
+constexpr int kHookInterval = 1000;
 const std::set<std::string> kCapabilities{"draw.atlas.v1", "actions.launch.v1", "audio.named-events.v1", "loading.scene.v1", "state.v1", "updates.launcher-packs.v1", "updates.launcher-packs.view.v1"};
-bool identifier(std::string_view text) {
-    return !text.empty() && text.size() <= 48 && std::all_of(text.begin(), text.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-    });
-}
+
 std::string pack_path(const std::string& root, const std::string& relative) {
     return runtime_fs::resource_path(root, relative);
 }
@@ -55,7 +59,7 @@ bool mkdirs(const std::string& path) {
 }
 bool write_json(const std::string& path, const Json& value) {
     const auto text = value.dump(2);
-    if (text.size() > 131072) return false;
+    if (text.size() > kStateBytes) return false;
     if (!mkdirs(path.substr(0, path.find_last_of('/')))) return false;
     const auto tmp = path + ".tmp";
     std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
@@ -125,15 +129,36 @@ Rect rect(const Json& p) { return {p.value("x",0.0f),p.value("y",0.0f),p.value("
 
 struct RuntimeLauncher::Impl {
     struct Pack {
-        Impl* host{}; std::string id, folder; Json manifest, state = Json::object();
-        lua_State* lua{}; int module = LUA_NOREF, instructions{}; std::size_t memory{}; bool live{};
+        Impl* host{};
+        std::string id, folder;
+        Json manifest, state = Json::object();
+        lua_State* lua{};
+        int module = LUA_NOREF, instructions{};
+        std::size_t memory{};
+        bool live{};
         std::map<std::string, std::uint32_t> textures;
         gfx::Font font; std::uint32_t font_texture{};
         std::map<std::string, std::unique_ptr<audio::DecodedWav>> recordings;
         std::map<std::string, audio::Clip> clips;
         std::unique_ptr<RuntimeLoadingScene> loading;
         std::uint64_t audio_fence{};
-        ~Pack() { if (host) { for(const auto& [id,texture]:textures) host->batch.delete_texture(texture); host->batch.delete_texture(font_texture); } if (lua) { lua_sethook(lua, nullptr, 0, 0); lua_close(lua); } }
+
+        void release_textures() {
+            for (auto& [name, texture] : textures) {
+                host->batch.delete_texture(texture);
+                texture = 0;
+            }
+            host->batch.delete_texture(font_texture);
+            font_texture = 0;
+        }
+
+        ~Pack() {
+            if (host) release_textures();
+            if (lua) {
+                lua_sethook(lua, nullptr, 0, 0);
+                lua_close(lua);
+            }
+        }
     };
     #include "pe/ui/runtime_update_view.inc"
     std::unique_ptr<launcher_updates::Manager> pack_updates;
@@ -166,6 +191,10 @@ struct RuntimeLauncher::Impl {
         if(recovery.value("phase","")=="failed") last_error="Launcher recovery: "+recovery.value("error","");
     }
     ~Impl() { stop = true; if (directory.valid()) directory.wait(); if (keyboard.valid()) keyboard.wait(); release_textures(); }
+    std::string state_path(const std::string& id) const {
+        return data_root + "/config/launcher-state/" + id + ".json";
+    }
+
     std::string current_profile() { const auto list=services.profiles(); for (int i=0;i<static_cast<int>(list.size());++i) if (list[i].playing) return services.profile_key(i); return {}; }
     Game& game(const Json& p) {
         const std::string file = p.value("game", "");
@@ -178,7 +207,7 @@ struct RuntimeLauncher::Impl {
         std::string details;
         try {
             for (const auto& id : runtime_fs::entries(root)) {
-                if (id=="builtin" || !identifier(id) || installed.size() >= 64) continue;
+                if (!launcher_updates::valid_id(id) || installed.size() >= 64) continue;
                 try {
                     const auto folder = root + "/" + id;
                     runtime_fs::check(folder, runtime_fs::Kind::directory);
@@ -206,8 +235,13 @@ struct RuntimeLauncher::Impl {
     }
     static void hook(lua_State* lua, lua_Debug*) {
         auto* p = *static_cast<Pack**>(lua_getextraspace(lua));
-        if ((p->instructions -= 1000) <= 0) luaL_error(lua, "Launcher callback exceeded its instruction budget");
+        if ((p->instructions -= kHookInterval) <= 0) luaL_error(lua, "Launcher callback exceeded its instruction budget");
     }
+    static void begin_script(Pack& p) {
+        p.instructions = kInstructions;
+        lua_sethook(p.lua, hook, LUA_MASKCOUNT, kHookInterval);
+    }
+
     struct Invocation { Pack* pack; const char* method; const Json* argument; bool required; };
     static int invoke_callback(lua_State* lua) {
         const auto* call=static_cast<Invocation*>(lua_touserdata(lua,1));
@@ -223,12 +257,17 @@ struct RuntimeLauncher::Impl {
     bool call(Pack& p, const char* method, const Json& argument = Json::object(), bool required = false) {
         const int base = lua_gettop(p.lua);
         Invocation invocation{&p,method,&argument,required};
-        p.instructions = kInstructions; lua_sethook(p.lua, hook, LUA_MASKCOUNT, 1000);
+        begin_script(p);
         // Argument/table allocation is also protected against VM memory exhaustion.
         lua_pushcfunction(p.lua,invoke_callback);lua_pushlightuserdata(p.lua,&invocation);
-        const int rc = lua_pcall(p.lua, 1, 0, 0); lua_sethook(p.lua, nullptr, 0, 0);
-        if (rc != LUA_OK) { const char* error = lua_tostring(p.lua, -1); last_error = error ? error : "Launcher callback failed"; lua_settop(p.lua, base); return false; }
-        lua_settop(p.lua, base); return true;
+        const int rc = lua_pcall(p.lua, 1, 0, 0);
+        lua_sethook(p.lua, nullptr, 0, 0);
+        if (rc != LUA_OK) {
+            const char* error = lua_tostring(p.lua, -1);
+            last_error = error ? error : "Launcher callback failed";
+        }
+        lua_settop(p.lua, base);
+        return rc == LUA_OK;
     }
     static int bridge(lua_State* lua) {
         auto* p = static_cast<Pack*>(lua_touserdata(lua, lua_upvalueindex(1)));
@@ -245,92 +284,207 @@ struct RuntimeLauncher::Impl {
         push_json(lua, result); return 1;
     }
     void register_api(Pack& p) {
-        luaL_requiref(p.lua, "_G", luaopen_base, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "math", luaopen_math, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "table", luaopen_table, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "string", luaopen_string, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "utf8", luaopen_utf8, 1); lua_pop(p.lua, 1);
-        for (const char* unsafe : {"load","loadfile","dofile","pcall","xpcall","collectgarbage","print","setmetatable"}) { lua_pushnil(p.lua); lua_setglobal(p.lua, unsafe); }
+        const luaL_Reg libraries[] = {
+            {"_G", luaopen_base}, {"math", luaopen_math}, {"table", luaopen_table},
+            {"string", luaopen_string}, {"utf8", luaopen_utf8},
+        };
+        for (const auto& library : libraries) {
+            luaL_requiref(p.lua, library.name, library.func, 1);
+            lua_pop(p.lua, 1);
+        }
+        for (const char* unsafe : {"load", "loadfile", "dofile", "pcall", "xpcall", "collectgarbage", "print", "setmetatable"}) {
+            lua_pushnil(p.lua);
+            lua_setglobal(p.lua, unsafe);
+        }
         lua_newtable(p.lua);
-        for (int op = 0; op < 3; ++op) { lua_pushlightuserdata(p.lua, &p); lua_pushinteger(p.lua, op); lua_pushcclosure(p.lua, bridge, 2); lua_setfield(p.lua, -2, op == 0 ? "query" : op == 1 ? "action" : "draw"); }
+        int operation = 0;
+        for (const char* name : {"query", "action", "draw"}) {
+            lua_pushlightuserdata(p.lua, &p);
+            lua_pushinteger(p.lua, operation++);
+            lua_pushcclosure(p.lua, bridge, 2);
+            lua_setfield(p.lua, -2, name);
+        }
         lua_setglobal(p.lua, "host");
     }
     void release_textures() {
-        const auto release = [&](Pack& p) { for (auto& [id, texture] : p.textures) { batch.delete_texture(texture); texture = 0; } batch.delete_texture(p.font_texture); p.font_texture = 0; };
-        if (pack) release(*pack);
-        if(retained_update_view) release(*retained_update_view);
-        for (auto& p : retired) release(*p);
+        if (pack) pack->release_textures();
+        if (retained_update_view) retained_update_view->release_textures();
+        for (auto& p : retired) p->release_textures();
     }
+
+    void shutdown_pack() {
+        call(*pack, "shutdown");
+        write_json(state_path(pack->id), pack->state);
+    }
+
     void load_textures(Pack& p) {
         std::size_t decoded = 0;
-        for (auto it = p.manifest.at("assets").begin(); it != p.manifest.at("assets").end(); ++it) {
+        const auto& assets = p.manifest.at("assets");
+        for (auto it = assets.begin(); it != assets.end(); ++it) {
             if (p.textures.size() >= 32) throw std::runtime_error("Too many pack images");
             const auto path = pack_path(p.folder, it.value().get<std::string>());
-            const auto image = load_runtime_image(path,4096,8192,96*1024*1024-decoded);
-            decoded += image.rgba.size(); if (decoded > 96 * 1024 * 1024) throw std::runtime_error("Launcher images exceed resource budget");
+            const auto image = load_runtime_image(path, 4096, 8192, kImageBytes - decoded);
+            decoded += image.rgba.size();
+            if (decoded > kImageBytes) throw std::runtime_error("Launcher images exceed resource budget");
             const auto texture = batch.create_texture(image.width, image.height, image.rgba.data());
             if (!texture) throw std::runtime_error("Launcher texture upload failed");
             p.textures[it.key()] = texture;
         }
-        p.font_texture = batch.create_font_texture(p.font); if (!p.font_texture) throw std::runtime_error("Launcher font upload failed");
+        p.font_texture = batch.create_font_texture(p.font);
+        if (!p.font_texture) throw std::runtime_error("Launcher font upload failed");
     }
+
+    void load_sounds(Pack& p) {
+        const auto folder = p.manifest.value("sounds", std::string{});
+        if (folder.empty()) return;
+        const auto sounds = pack_path(p.folder, folder);
+        if (sounds.empty()) return;
+        std::size_t pcm = 0;
+        for (const auto& name : runtime_fs::entries(sounds)) {
+            if (!name.ends_with(".wav") || p.recordings.size() >= 128) continue;
+            std::string bytes;
+            if (!pe::read_file(pack_path(p.folder, folder + "/" + name), &bytes, 4 * 1024 * 1024)) continue;
+            auto wav = std::make_unique<audio::DecodedWav>(audio::decode_wav(bytes));
+            if (!wav->ok()) continue;
+            pcm += wav->samples.size() * sizeof(float);
+            if (pcm > 32 * 1024 * 1024) throw std::runtime_error("Launcher audio exceeds budget");
+            const auto cue = name.substr(0, name.size() - 4);
+            p.clips[cue] = {wav->samples.data(), wav->samples.size() / 2};
+            p.recordings[cue] = std::move(wav);
+        }
+    }
+
+    void load_script(Pack& p) {
+        p.lua = lua_newstate(allocate, &p);
+        if (!p.lua) throw std::runtime_error("Cannot create launcher runtime");
+        *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p;
+        register_api(p);
+        std::string script;
+        if (!pe::read_file(pack_path(p.folder, p.manifest.at("entry")), &script, kScriptBytes))
+            throw std::runtime_error("Cannot read launcher script");
+        begin_script(p);
+        const int loaded = luaL_loadbufferx(p.lua, script.data(), script.size(), "launcher", "t");
+        if (loaded != LUA_OK || lua_pcall(p.lua, 0, 1, 0) != LUA_OK || !lua_istable(p.lua, -1)) {
+            const auto* error = lua_tostring(p.lua, -1);
+            throw std::runtime_error(error ? error : "Launcher must return its callback table");
+        }
+        lua_sethook(p.lua, nullptr, 0, 0);
+        p.module = luaL_ref(p.lua, LUA_REGISTRYINDEX);
+        if (!call(p, "init", {{"state", p.state}, {"first_start", first_start},
+                              {"api_major", kApiMajor}, {"api_minor", kApiMinor}}, true))
+            throw std::runtime_error(last_error);
+    }
+
+    std::unique_ptr<Pack> load_pack(const std::string& id) {
+        auto candidate = std::make_unique<Pack>();
+        auto& p = *candidate;
+        p.host = this;
+        p.id = id;
+        p.folder = data_root + "/launchers/" + id;
+        runtime_fs::check(data_root + "/launchers", runtime_fs::Kind::directory);
+        runtime_fs::check(p.folder, runtime_fs::Kind::directory);
+        p.manifest = read_json(pack_path(p.folder, "manifest.json"));
+        const auto& manifest = p.manifest;
+        if (manifest.at("id") != id || manifest.at("schema") != 1 || manifest.at("api").at("major") != kApiMajor ||
+            manifest.at("api").value("min_minor", 0) < 0 || manifest.at("api").value("min_minor", 0) > kApiMinor ||
+            manifest.value("host_contract", "") != kHostContract)
+            throw std::runtime_error("Launcher API is incompatible");
+        for (const auto& capability : manifest.value("required_capabilities", Json::array()))
+            if (!kCapabilities.contains(capability.get<std::string>()))
+                throw std::runtime_error("Required launcher capability is unavailable");
+
+        std::string blob;
+        if (!pe::read_file(pack_path(p.folder, manifest.at("font")), &blob, 16 * 1024 * 1024) || !p.font.load(blob))
+            throw std::runtime_error("Invalid launcher font");
+        if (configure_font) configure_font(p.font);
+        try {
+            p.state = read_json(state_path(id), kStateBytes);
+        } catch (...) {
+            // A missing or unreadable state file leaves the pack at its initial state.
+        }
+        if (!p.state.is_object()) p.state = Json::object();
+        load_textures(p);
+        if (manifest.contains("loading_scene")) {
+            const auto model = read_json(pack_path(p.folder, manifest.at("loading_scene")));
+            p.loading = std::make_unique<RuntimeLoadingScene>(prepare_loading_scene(model, [&](const std::string& name) {
+                return pack_path(p.folder, name);
+            }));
+        }
+        load_sounds(p);
+        load_script(p);
+        return candidate;
+    }
+
+    static bool update_finished(UpdatePhase phase) {
+        return phase == UpdatePhase::failed || phase == UpdatePhase::cancelled;
+    }
+
     bool select(const std::string& id, bool save = true) {
-        if(save && updates_page) { last_error="Close launcher updates before changing launchers";return false; }
-        if(save && pack_updates->busy() && pack_updates->status("").value("phase","")=="checking") pack_updates->cancel();
-        else if(save && pack_updates->busy()) { last_error="Finish the launcher update before changing launchers"; return false; }
-        if (launch.value("stage", "idle") != "idle" || exit_update) { last_error = "Finish the pending operation before changing launchers"; return false; }
-        const auto updating=services.update_status().phase;
-        if(save && updating!=UpdatePhase::idle && updating!=UpdatePhase::failed && updating!=UpdatePhase::cancelled) { last_error="Finish or cancel the update before switching launchers";return false; }
-        if(save && (updating==UpdatePhase::failed || updating==UpdatePhase::cancelled)) services.finish_update();
-        if (id != "builtin" && !identifier(id)) return false;
-        if(retired.size()>=8) { last_error="Audio output is not releasing the previous launcher"; return false; }
+        if (save && updates_page) {
+            last_error = "Close launcher updates before changing launchers";
+            return false;
+        }
+        if (save && pack_updates->busy() && pack_updates->status("").value("phase", "") == "checking") {
+            pack_updates->cancel();
+        } else if (save && pack_updates->busy()) {
+            last_error = "Finish the launcher update before changing launchers";
+            return false;
+        }
+        if (launch.value("stage", "idle") != "idle" || exit_update) {
+            last_error = "Finish the pending operation before changing launchers";
+            return false;
+        }
+        const auto updating = services.update_status().phase;
+        if (save && updating != UpdatePhase::idle && !update_finished(updating)) {
+            last_error = "Finish or cancel the update before switching launchers";
+            return false;
+        }
+        if (save && update_finished(updating)) services.finish_update();
+        if (id != "builtin" && !launcher_updates::valid_id(id)) return false;
+        if (retired.size() >= 8) {
+            last_error = "Audio output is not releasing the previous launcher";
+            return false;
+        }
         try {
             query_cache.clear();
             std::unique_ptr<Pack> candidate;
-            if (id != "builtin") {
-                candidate = std::make_unique<Pack>(); auto& p = *candidate; p.host = this; p.id = id; p.folder = data_root + "/launchers/" + id;
-                runtime_fs::check(data_root + "/launchers", runtime_fs::Kind::directory);
-                runtime_fs::check(p.folder, runtime_fs::Kind::directory);
-                p.manifest = read_json(pack_path(p.folder,"manifest.json"));
-                if (p.manifest.at("id") != id || p.manifest.at("schema") != 1 || p.manifest.at("api").at("major") != 1 || (p.manifest.at("api").value("min_minor",0) < 0 || p.manifest.at("api").value("min_minor",0) > 1) || p.manifest.value("host_contract","")!="launcher-v1.0") throw std::runtime_error("Launcher API is incompatible");
-                for (const auto& capability : p.manifest.value("required_capabilities", Json::array())) if (!kCapabilities.contains(capability.get<std::string>())) throw std::runtime_error("Required launcher capability is unavailable");
-                std::string blob; if (!pe::read_file(pack_path(p.folder,p.manifest.at("font")), &blob, 16 * 1024 * 1024) || !p.font.load(blob)) throw std::runtime_error("Invalid launcher font");
-                if(configure_font) configure_font(p.font);
-                try { p.state = read_json(data_root + "/config/launcher-state/" + id + ".json",131072); } catch (...) {}
-                if(!p.state.is_object()) p.state=Json::object();
-                load_textures(p);
-                if(p.manifest.contains("loading_scene")) {
-                    const auto model=read_json(pack_path(p.folder,p.manifest.at("loading_scene")));
-                    p.loading=std::make_unique<RuntimeLoadingScene>(prepare_loading_scene(model,[&](const std::string& name){return pack_path(p.folder,name);}));
-                }
-                const auto sound_name=p.manifest.value("sounds",std::string{});
-                const auto sounds = sound_name.empty()?std::string{}:pack_path(p.folder,sound_name); std::size_t pcm = 0;
-                if (!sounds.empty()) {
-                    for (const auto& name : runtime_fs::entries(sounds)) {
-                        if (name.size() < 4 || !name.ends_with(".wav") || p.recordings.size() >= 128) continue;
-                        std::string bytes; if (!pe::read_file(pack_path(p.folder,p.manifest.at("sounds").get<std::string>()+"/"+name), &bytes, 4 * 1024 * 1024)) continue;
-                        auto wav = std::make_unique<audio::DecodedWav>(audio::decode_wav(bytes)); if (!wav->ok()) continue;
-                        pcm += wav->samples.size()*sizeof(float); if (pcm > 32 * 1024 * 1024) throw std::runtime_error("Launcher audio exceeds budget");
-                        const auto cue = name.substr(0,name.size()-4); p.clips[cue] = {wav->samples.data(),wav->samples.size()/2}; p.recordings[cue] = std::move(wav);
-                    }
-                }
-                p.lua = lua_newstate(allocate,&p); if (!p.lua) throw std::runtime_error("Cannot create launcher runtime");
-                *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p; register_api(p);
-                std::string script; if (!pe::read_file(pack_path(p.folder,p.manifest.at("entry")), &script, kScriptBytes)) throw std::runtime_error("Cannot read launcher script");
-                p.instructions = kInstructions; lua_sethook(p.lua,hook,LUA_MASKCOUNT,1000);
-                const int loaded = luaL_loadbufferx(p.lua,script.data(),script.size(),"launcher","t");
-                if (loaded != LUA_OK || lua_pcall(p.lua,0,1,0) != LUA_OK || !lua_istable(p.lua,-1)) throw std::runtime_error(lua_tostring(p.lua,-1) ? lua_tostring(p.lua,-1) : "Launcher must return its callback table");
-                lua_sethook(p.lua,nullptr,0,0); p.module = luaL_ref(p.lua,LUA_REGISTRYINDEX);
-                if (!call(p,"init",{{"state",p.state},{"first_start",first_start},{"api_major",1},{"api_minor",1}},true)) throw std::runtime_error(last_error);
+            if (id != "builtin") candidate = load_pack(id);
+            if (save && !write_json(data_root + "/config/launcher.json", {{"schema", 1}, {"selected", id}}))
+                throw std::runtime_error("Could not save launcher selection");
+
+            if (pack) {
+                shutdown_pack();
+                release_textures();
+                pack->audio_fence = mixer ? mixer->stop_all_fenced() : 0;
+                retired.push_back(std::move(pack));
             }
-            if (save && !write_json(data_root + "/config/launcher.json",{{"schema",1},{"selected",id}})) throw std::runtime_error("Could not save launcher selection");
-            if (pack) { call(*pack,"shutdown"); write_json(data_root+"/config/launcher-state/"+pack->id+".json",pack->state); release_textures(); pack->audio_fence=mixer?mixer->stop_all_fenced():0; retired.push_back(std::move(pack)); }
-            builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
-            if (pack) { pack->live = true; if(catalog.empty()) refresh(); } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
-            if(save) { last_error.clear(); auto_checked=false; }
-            std::fprintf(stderr,"PE_LAUNCHER_SELECTED id=%s\n",id.c_str()); return true;
-        } catch (const std::exception& error) { last_error = error.what(); std::fprintf(stderr,"PE_LAUNCHER_REJECTED id=%s reason=%s\n",id.c_str(),last_error.c_str()); return false; }
+            builtin.reset();
+            pack = std::move(candidate);
+            active = id;
+            picker = false;
+            next_id.clear();
+            if (pack) {
+                pack->live = true;
+                if (catalog.empty()) refresh();
+            } else {
+                catalog.release_cached_views();
+                use_theme(services.preferences().theme);
+                builtin = std::make_unique<Launcher>(services, covers, fonts, first_start);
+                if (offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>());
+            }
+            if (save) {
+                last_error.clear();
+                auto_checked = false;
+            }
+            std::fprintf(stderr, "PE_LAUNCHER_SELECTED id=%s\n", id.c_str());
+            return true;
+        } catch (const std::exception& error) {
+            last_error = error.what();
+            std::fprintf(stderr, "PE_LAUNCHER_REJECTED id=%s reason=%s\n", id.c_str(), last_error.c_str());
+            return false;
+        }
     }
+
     void fallback() {
         // Preserve the saved selection for later repair; do not repeatedly reload it this session.
         stop=true;
@@ -339,175 +493,470 @@ struct RuntimeLauncher::Impl {
         launch = {{"stage","idle"}}; next_id.clear(); select("builtin",false);
     }
     const Json& query_cached(Pack& p, const std::string& name, const Json& args) {
-        if(name=="library") return catalog.snapshot(scan.valid());
-        if(name=="translate" || name=="state" || name=="measure" || name=="status" || name=="launchers" || name=="launcher_updates") {
-            query_result=query(p,name,args); return query_result;
+        if (name == "library") return catalog.snapshot(scan.valid());
+        if (name == "translate" || name == "state" || name == "measure" || name == "status" ||
+            name == "launchers" || name == "launcher_updates") {
+            query_result = query(p, name, args);
+            return query_result;
         }
-        const auto key=name+":"+args.dump();
-        const auto it=query_cache.find(key);
-        if(it!=query_cache.end() && time-it->second.first<0.25f) return it->second.second;
-        Json result=query(p,name,args);
-        if(query_cache.size()>=128) query_cache.clear();
-        return query_cache.insert_or_assign(key, std::make_pair(time,std::move(result))).first->second.second;
+        const auto key = name + ":" + args.dump();
+        const auto it = query_cache.find(key);
+        if (it != query_cache.end() && time - it->second.first < 0.25f) return it->second.second;
+        Json result = query(p, name, args);
+        if (query_cache.size() >= 128) query_cache.clear();
+        return query_cache.insert_or_assign(key, std::make_pair(time, std::move(result))).first->second.second;
     }
+
+    Json setting_choices() {
+        const auto numbers = [](const auto& values) {
+            return std::vector<int>(std::begin(values), std::end(values));
+        };
+        return {{"resolution", services.resolution_labels()}, {"resolution_keys", services.resolution_keys()},
+                {"filter", services.filter_labels()}, {"astc", services.astc_labels()},
+                {"post_processing", services.post_processing_labels()}, {"language", services.language_labels()},
+                {"frame_gen_state", services.frame_gen_state()}, {"speed_limit", numbers(kSpeedLimitPercents)},
+                {"slow_speed", numbers(kSlowSpeedPercents)}, {"turbo_speed", numbers(kTurboSpeedPercents)}};
+    }
+
+    Json runtime_status() {
+        const auto room = services.room_status();
+        return {{"clock", services.clock()}, {"controllers", services.controllers()}, {"version", services.version()},
+                {"room", {{"phase", static_cast<int>(room.phase)}, {"error", room.error},
+                          {"name", room.room}, {"members", room.members}}},
+                {"launch", launch}, {"update", offer}, {"update_status", services.update_status()},
+                {"save_sync", services.save_sync()}, {"keyboard", keyboard_status}};
+    }
+
+    Json game_files(const Json& args) {
+        const std::string path = args.value("path", services.files_folder());
+        std::vector<std::string> folders;
+        const bool ok = services.folders(path, &folders);
+        return {{"path", path}, {"folders", folders}, {"ok", ok}, {"info", services.folder_info(path)},
+                {"current", services.files_folder()}, {"saved", services.saved_files_folder()},
+                {"default", services.default_files_folder()}, {"access", services.filesystem_access()}};
+    }
+
+    Json public_rooms() const {
+        Json rows = Json::array();
+        for (const auto& room : room_directory.rooms)
+            rows.push_back({{"name", room.name}, {"game", room.game}, {"address", room.address}, {"port", room.port},
+                            {"players", room.players}, {"capacity", room.capacity}, {"password", room.password},
+                            {"compatible", room.compatible}});
+        return {{"rooms", rows}, {"error", room_directory.error}, {"refreshing", directory.valid()}};
+    }
+
     Json query(Pack& p, const std::string& name, const Json& args) {
         if (name == "launcher_updates") return pack_updates->status(p.id);
-        if (name == "runtime") return {{"api_major",1},{"api_minor",1},{"host_contract","launcher-v1.0"},{"capabilities",kCapabilities}};
+        if (name == "runtime")
+            return {{"api_major", kApiMajor}, {"api_minor", kApiMinor}, {"host_contract", kHostContract}, {"capabilities", kCapabilities}};
         if (name == "state") return p.state;
         if (name == "home") return services.home();
-        if (name == "profiles") { Json list=services.profiles(); for(std::size_t i=0;i<list.size();++i) list[i]["handle"]=services.profile_key(static_cast<int>(i)); return list; }
+        if (name == "profiles") {
+            Json list = services.profiles();
+            for (std::size_t i = 0; i < list.size(); ++i) list[i]["handle"] = services.profile_key(static_cast<int>(i));
+            return list;
+        }
         if (name == "preferences") return cached_preferences;
-        if (name == "choices") return {{"resolution",services.resolution_labels()},{"resolution_keys",services.resolution_keys()},{"filter",services.filter_labels()},{"astc",services.astc_labels()},{"post_processing",services.post_processing_labels()},{"language",services.language_labels()},{"frame_gen_state",services.frame_gen_state()},{"speed_limit",std::vector<int>(std::begin(kSpeedLimitPercents),std::end(kSpeedLimitPercents))},{"slow_speed",std::vector<int>(std::begin(kSlowSpeedPercents),std::end(kSlowSpeedPercents))},{"turbo_speed",std::vector<int>(std::begin(kTurboSpeedPercents),std::end(kTurboSpeedPercents))}};
-        if (name == "game_settings") { const auto& g=game(args); Json result=services.game_settings(g.title_id); result["docked"]=services.docked(g.title_id); return result; }
-        if (name == "status") { const auto room = services.room_status(); return {{"clock",services.clock()},{"controllers",services.controllers()},{"version",services.version()},{"room",{{"phase",static_cast<int>(room.phase)},{"error",room.error},{"name",room.room},{"members",room.members}}},{"launch",launch},{"update",offer},{"update_status",services.update_status()},{"save_sync",services.save_sync()},{"keyboard",keyboard_status}}; }
-        if (name == "game_files") { const std::string path=args.value("path",services.files_folder()); std::vector<std::string> folders; const bool ok=services.folders(path,&folders); return {{"path",path},{"folders",folders},{"ok",ok},{"info",services.folder_info(path)},{"current",services.files_folder()},{"saved",services.saved_files_folder()},{"default",services.default_files_folder()},{"access",services.filesystem_access()}}; }
-        if (name == "mods") { const auto& g=game(args); return {{"mods",services.mods(g.title_id)},{"enabled",services.mods_enabled(g.title_id)},{"folder",services.mods_folder(g.title_id)}}; }
-        if (name == "cheats") { const auto& g=game(args); return {{"cheats",services.cheats(g.title_id)},{"enabled",services.cheats_enabled(g.title_id)},{"folder",services.cheats_folder(g.title_id)}}; }
+        if (name == "choices") return setting_choices();
+        if (name == "game_settings") {
+            const auto& g = game(args);
+            Json result = services.game_settings(g.title_id);
+            result["docked"] = services.docked(g.title_id);
+            return result;
+        }
+        if (name == "status") return runtime_status();
+        if (name == "game_files") return game_files(args);
+        if (name == "mods") {
+            const auto& g = game(args);
+            return {{"mods", services.mods(g.title_id)}, {"enabled", services.mods_enabled(g.title_id)},
+                    {"folder", services.mods_folder(g.title_id)}};
+        }
+        if (name == "cheats") {
+            const auto& g = game(args);
+            return {{"cheats", services.cheats(g.title_id)}, {"enabled", services.cheats_enabled(g.title_id)},
+                    {"folder", services.cheats_folder(g.title_id)}};
+        }
         if (name == "sources") return services.sources();
         if (name == "downloads") return services.downloads();
         if (name == "save_sync") return services.save_sync();
         if (name == "save_sync_setup") return services.save_sync_setup();
         if (name == "pair_servers") return services.pair_servers();
         if (name == "pairing") return services.pairing();
-        if (name == "room_form") { const auto r=services.room_connection(); return {{"host",r.host},{"port",r.port},{"nickname",r.nickname}}; }
-        if (name == "public_rooms") { Json rows=Json::array(); for (const auto& r:room_directory.rooms) rows.push_back({{"name",r.name},{"game",r.game},{"address",r.address},{"port",r.port},{"players",r.players},{"capacity",r.capacity},{"password",r.password},{"compatible",r.compatible}}); return {{"rooms",rows},{"error",room_directory.error},{"refreshing",directory.valid()}}; }
-        if (name == "setup") return {{"details",services.setup_details()},{"save_transfer",services.save_transfer_available()}};
-        if (name == "launchers") { discover(); Json all={{{"id","builtin"},{"name","Built-in launcher"}}}; for (const auto& row:installed) all.push_back(row); return {{"installed",all},{"active",active},{"error",last_error.empty()?discovery_error:last_error}}; }
-        if (name == "translate") return std::string{tr(args.value("text","").c_str())};
-        if (name == "measure") return p.font.measure(args.value("text",""),args.value("size",24.0f));
+        if (name == "room_form") {
+            const auto room = services.room_connection();
+            return {{"host", room.host}, {"port", room.port}, {"nickname", room.nickname}};
+        }
+        if (name == "public_rooms") return public_rooms();
+        if (name == "setup") return {{"details", services.setup_details()}, {"save_transfer", services.save_transfer_available()}};
+        if (name == "launchers") {
+            discover();
+            Json all = {{{"id", "builtin"}, {"name", "Built-in launcher"}}};
+            for (const auto& row : installed) all.push_back(row);
+            return {{"installed", all}, {"active", active}, {"error", last_error.empty() ? discovery_error : last_error}};
+        }
+        if (name == "translate") return std::string{tr(args.value("text", "").c_str())};
+        if (name == "measure") return p.font.measure(args.value("text", ""), args.value("size", 24.0f));
         throw std::runtime_error("Unknown launcher query");
     }
+
+    void validate_preferences(const Preferences& v) {
+        if (v.volume < 0 || v.volume > 100 || v.menu_volume < 0 || v.menu_volume > 100 ||
+            v.renderer < 0 || v.renderer > 1 || v.output < 0 || v.output >= static_cast<int>(std::size(kOutputs)) ||
+            v.resolution < 0 || v.resolution >= static_cast<int>(services.resolution_labels().size()) ||
+            v.filter < 0 || v.filter >= static_cast<int>(services.filter_labels().size()) ||
+            v.astc < 0 || v.astc > 1 ||
+            v.language < 0 || v.language >= static_cast<int>(services.language_labels().size()) ||
+            v.refresh < 0 || v.refresh > 1 ||
+            (v.vibration_strength != 25 && v.vibration_strength != 50 &&
+             v.vibration_strength != 75 && v.vibration_strength != 100) ||
+            v.hud_size < 0 || v.hud_size >= static_cast<int>(std::size(kHudSizeNames)) ||
+            v.hud_corner < 0 || v.hud_corner >= static_cast<int>(std::size(kHudCornerNames)) ||
+            v.frame_gen_method < 0 || v.frame_gen_method >= static_cast<int>(std::size(kFrameGenMethodNames)) ||
+            v.frame_gen_target < 0 || v.frame_gen_target >= static_cast<int>(std::size(kFrameGenTargetNames)) ||
+            v.frame_gen_multiplier < 0 || v.frame_gen_multiplier >= static_cast<int>(std::size(kFrameGenMultiplierNames)))
+            throw std::runtime_error("Preference is out of range");
+        if (!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
+        if (v.post_processing < 0 || v.post_processing >= static_cast<int>(services.post_processing_labels().size()))
+            throw std::runtime_error("Invalid post-processing");
+        if (v.speed_limit < 0 || v.speed_limit >= static_cast<int>(std::size(kSpeedLimitPercents)))
+            throw std::runtime_error("Invalid speed limit");
+        if (v.slow_speed < 0 || v.slow_speed >= static_cast<int>(std::size(kSlowSpeedPercents)))
+            throw std::runtime_error("Invalid slow speed");
+        if (v.turbo_speed < 0 || v.turbo_speed >= static_cast<int>(std::size(kTurboSpeedPercents)))
+            throw std::runtime_error("Invalid turbo speed");
+        if (!Eden::ValidMapping(v.mapping)) throw std::runtime_error("Invalid controller mapping");
+        if (!Eden::ValidMenuBinding(v.menu_bind)) throw std::runtime_error("Invalid menu mapping");
+    }
+
+    bool set_preferences(const Json& args) {
+        const auto before = services.preferences();
+        Json values = before;
+        if (args.contains("menu_bind")) {
+            const auto& binding = args.at("menu_bind");
+            if (!binding.is_array() || binding.size() != kMenuActions ||
+                !std::all_of(binding.begin(), binding.end(), [](const Json& button) {
+                    return button.is_number_integer();
+                }))
+                throw std::runtime_error("Invalid menu mapping");
+        }
+        for (auto it = args.begin(); it != args.end(); ++it) {
+            auto field = values.find(it.key());
+            if (field == values.end() || field->is_boolean() != it->is_boolean() ||
+                field->is_array() != it->is_array())
+                throw std::runtime_error("Invalid preference field/type");
+            *field = it.value();
+        }
+
+        // Preserve native fields added after this API contract was defined. A pack's own
+        // text has its own language, so it cannot change the language of the native menu.
+        auto v = before;
+        from_json(values, v);
+        v.menu_language = before.menu_language;
+        validate_preferences(v);
+        if (!services.set_preferences(v)) return false;
+        cached_preferences = v;
+        if (v.vibration_strength != before.vibration_strength && v.vibration)
+            services.vibration_pulse(v.vibration_strength);
+        return true;
+    }
+
+    bool set_game_settings(const Json& args) {
+        const auto& g = game(args);
+        auto settings = services.game_settings(g.title_id);
+        Json values = settings;
+        const auto& patch = args.at("patch");
+        for (auto it = patch.begin(); it != patch.end(); ++it) {
+            auto field = values.find(it.key());
+            if (field == values.end()) throw std::runtime_error("Unknown game setting");
+            *field = it.value();
+        }
+        from_json(values, settings);
+        return services.set_game_settings(g.title_id, settings);
+    }
+
+    bool choose_profile(const Json& args) {
+        if (launch.value("stage", "idle") != "idle") throw std::runtime_error("A game launch is pending");
+        int index = args.value("index", -1);
+        const auto profiles = services.profiles();
+        if (args.contains("handle")) {
+            index = -1;
+            for (int i = 0; i < static_cast<int>(profiles.size()); ++i)
+                if (services.profile_key(i) == args.at("handle").get<std::string>()) index = i;
+        }
+        if (index < 0 || index >= static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
+        if (services.room_status().phase != Eden::Multiplayer::Phase::Idle) {
+            services.leave_room();
+            throw std::runtime_error("Leaving the room. Select the profile again when disconnected.");
+        }
+        if (!services.choose_profile(index)) return false;
+        cached_preferences = services.preferences();
+        return true;
+    }
+
+    bool join_room(const Json& args, bool from_directory) {
+        Eden::Multiplayer::Connection connection;
+        if (from_directory) {
+            const int index = args.at("index");
+            if (index < 0 || index >= static_cast<int>(room_directory.rooms.size()))
+                throw std::runtime_error("Public room no longer exists");
+            const auto& room = room_directory.rooms[index];
+            if (!room.compatible) throw std::runtime_error("The room protocol is incompatible");
+            connection.host = room.address;
+            connection.port = room.port;
+        } else {
+            connection.host = args.at("host");
+            const int port = args.value("port", 24872);
+            if (port < 1 || port > 65535 || connection.host.size() > 240)
+                throw std::runtime_error("Invalid room address");
+            connection.port = static_cast<std::uint16_t>(port);
+        }
+        connection.nickname = args.value("nickname", "Player");
+        connection.password = args.value("password", "");
+        services.remember_room(connection, !from_directory);
+        return from_directory ? services.connect_public_room(connection) : services.connect_room(connection);
+    }
+
+    void open_keyboard(const Json& args, bool seed) {
+        if (keyboard.valid()) throw std::runtime_error("Keyboard is already open");
+        const auto start = [this](auto read) {
+            keyboard_status = {{"ready", false}};
+            stop = false;
+            keyboard = std::async(std::launch::async, std::move(read));
+        };
+        if (seed) {
+            const auto& g = game(args);
+            const auto initial = services.game_settings(g.title_id).rng_seed;
+            start([this, initial]() -> std::optional<std::string> {
+                const auto answer = services.ask_seed(initial, stop);
+                if (!answer) return std::nullopt;
+                return std::to_string(*answer);
+            });
+        } else {
+            const int field = args.value("field", 0);
+            if (field < 0 || field > 3) throw std::runtime_error("Invalid keyboard field");
+            const auto initial = args.value("text", "");
+            start([this, field, initial] { return services.room_text(field, initial, stop); });
+        }
+    }
+
+    void answer_save_sync(const Json& args) {
+        const auto choice = args.at("choice").get<std::string>();
+        const auto status = services.save_sync();
+        if (status.stage == SaveSyncStage::conflict) {
+            if (choice == "console") return services.choose_save_data(SaveChoice::console);
+            if (choice == "server") return services.choose_save_data(SaveChoice::server);
+            if (choice == "neither") return services.choose_save_data(SaveChoice::neither);
+        }
+        if (status.stage == SaveSyncStage::failed && !launch_file.empty() &&
+            (choice == "retry" || choice == "play_anyway")) {
+            services.end_save_sync();
+            if (choice == "retry") {
+                services.start_save_sync(launch_file, true);
+                sync_started = true;
+            } else {
+                launch["stage"] = "ready";
+            }
+            return;
+        }
+        throw std::runtime_error("Unavailable save-sync answer");
+    }
+
+    bool launcher_update_action(Pack& p, const std::string& name, const Json& args) {
+        if (name == "launcher_updates.open" || name == "launcher_updates.install" || name == "launcher_updates.rollback") {
+            const auto view = args.value("view", std::string{});
+            if (!view.empty() && view != "launcher") throw std::runtime_error("Unknown updater view");
+            if (!update_available()) throw std::runtime_error("Finish the pending operation first");
+            open_updates(p.id);
+            rollback_confirmation = name == "launcher_updates.rollback";
+            custom_update_view = name == "launcher_updates.open" && view == "launcher" && has_update_view(p);
+            updater_first = true;
+            updater_dirty = true;
+            if (custom_update_view) std::fprintf(stderr, "PE_LAUNCHER_UPDATE_VIEW id=%s\n", p.id.c_str());
+        } else if (name == "launcher_updates.download") {
+            if (!updater_context || !updater_input_context || p.id != updates_id || !updates_page ||
+                commit_started || pack_updates->busy() || !update_available())
+                throw std::runtime_error("Launcher update is not ready");
+            const auto status = pack_updates->status(p.id);
+            if (!args.value("confirmed", false) || status.value("phase", std::string{}) != "available" ||
+                args.value("version", std::string{}) != status.at("release").at("version").get<std::string>())
+                throw std::runtime_error("Confirm the offered launcher version");
+            return pack_updates->download();
+        } else if (name == "launcher_updates.close") {
+            if (!updater_context || !updater_input_context || commit_started || pack_updates->replacing())
+                throw std::runtime_error("Launcher update is installing");
+            updater_close = true;
+            if (pack_updates->busy() || pack_updates->status(p.id).value("phase", std::string{}) == "ready")
+                pack_updates->cancel();
+        } else if (name == "launcher_updates.check") {
+            if (!update_available()) throw std::runtime_error("Finish the pending operation first");
+            return pack_updates->check(p.id);
+        } else if (name == "launcher_updates.cancel") {
+            pack_updates->cancel();
+        } else {
+            throw std::runtime_error("Unknown launcher action");
+        }
+        return true;
+    }
+
+    void request_launch(const Json& args) {
+        const auto& g = game(args);
+        if (g.remote || !launch_available(services, g.file) || launch.value("stage", "idle") != "idle")
+            throw std::runtime_error("Game cannot start now");
+        launch_file = g.file;
+        launch_profile = current_profile();
+        sync_started = false;
+        launch = {{"stage", services.save_sync_wanted(g.file) ? "syncing" : "ready"},
+                  {"game", g.file}, {"title", g.name}};
+    }
+
+    void finish_launch() {
+        if (launch.value("stage", "idle") != "ready" || launch_profile != current_profile())
+            throw std::runtime_error("Launch is not ready");
+        selected = commit_launch(services, launch_file);
+        if (selected.empty()) throw std::runtime_error("Game or room state changed before launch");
+        launch["stage"] = "committed";
+    }
+
+    void play_sound(Pack& p, const Json& args) {
+        char suffix[8]{};
+        std::snprintf(suffix, sizeof(suffix), "_%02d", std::clamp(args.value("variation", 1), 1, 8));
+        const auto cue = args.at("event").get<std::string>() + suffix;
+        const auto it = p.clips.find(cue);
+        if (!mixer || it == p.clips.end()) return;
+        audio::PlayParams params;
+        params.bus = audio::Bus::ui;
+        params.pitch = std::clamp(args.value("pitch", 1.0f), 0.5f, 2.0f);
+        params.gain = std::clamp(args.value("gain", 1.0f), 0.0f, 1.0f);
+        mixer->play_clip(&it->second, params);
+    }
+
     Json action(Pack& p, const std::string& name, const Json& args) {
-        bool ok=true; std::string message;
         if ((name.starts_with("update.") || name.starts_with("launch.")) && (pack_updates->busy() || commit_started)) {
-            if(!commit_started && pack_updates->status("").value("phase","")=="checking") pack_updates->cancel();
+            if (!commit_started && pack_updates->status("").value("phase", "") == "checking") pack_updates->cancel();
             else throw std::runtime_error("Finish or cancel the launcher update first");
         }
-        if(name!="sound" && name!="state.save") query_cache.clear();
-        if (name == "state.save") { if (!args.is_object() || args.dump().size()>131072) throw std::runtime_error("Invalid UI state"); p.state=args; ok=write_json(data_root+"/config/launcher-state/"+p.id+".json",p.state); }
-        else if (name == "launcher.select") { const auto id=args.at("id").get<std::string>(); if (id!="builtin" && !identifier(id)) throw std::runtime_error("Invalid launcher ID"); next_id=id; }
-        else if (name == "launcher.picker") { discover(); picker=true; picker_row=0; }
-        else if (name == "library.refresh") refresh();
-        else if (name == "profile.choose") {
-            if (launch.value("stage","idle")!="idle") throw std::runtime_error("A game launch is pending");
-            int index=args.value("index",-1); const auto profiles=services.profiles(); if(args.contains("handle")) { index=-1; for(int i=0;i<static_cast<int>(profiles.size());++i) if(services.profile_key(i)==args.at("handle").get<std::string>()) index=i; } if (index<0 || index>=static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
-            if (services.room_status().phase!=Eden::Multiplayer::Phase::Idle) { services.leave_room(); throw std::runtime_error("Leaving the room. Select the profile again when disconnected."); }
-            ok=services.choose_profile(index); if(ok) cached_preferences=services.preferences();
-        }
-        else if (name == "profile.add") return {{"ok",true},{"index",services.add_profile()}};
-        else if (name == "profile.rename" || name == "profile.remove") {
-            const int index=args.at("index");
-            if(index<0 || index>=static_cast<int>(services.profiles().size()) || launch.value("stage","idle")!="idle")
+        if (name != "sound" && name != "state.save") query_cache.clear();
+
+        bool ok = true;
+        std::string message;
+        if (name == "state.save") {
+            if (!args.is_object() || args.dump().size() > kStateBytes) throw std::runtime_error("Invalid UI state");
+            p.state = args;
+            ok = write_json(state_path(p.id), p.state);
+        } else if (name == "launcher.select") {
+            const auto id = args.at("id").get<std::string>();
+            if (id != "builtin" && !launcher_updates::valid_id(id)) throw std::runtime_error("Invalid launcher ID");
+            next_id = id;
+        } else if (name == "launcher.picker") {
+            discover();
+            picker = true;
+            picker_row = 0;
+        } else if (name == "library.refresh") {
+            refresh();
+        } else if (name == "profile.choose") {
+            ok = choose_profile(args);
+        } else if (name == "profile.add") {
+            return {{"ok", true}, {"index", services.add_profile()}};
+        } else if (name == "profile.rename" || name == "profile.remove") {
+            const int index = args.at("index");
+            if (index < 0 || index >= static_cast<int>(services.profiles().size()) || launch.value("stage", "idle") != "idle")
                 throw std::runtime_error("Invalid or busy profile");
-            ok=name=="profile.rename"?services.rename_profile(index,args.value("step",1)):services.remove_profile(index);
-        }
-        else if (name == "preferences.set") {
-            const auto before=services.preferences(); Json values=before;
-            if(args.contains("menu_bind")) {
-                const auto& binding=args.at("menu_bind");
-                if(!binding.is_array() || binding.size()!=kMenuActions ||
-                   !std::all_of(binding.begin(),binding.end(),[](const Json& button){return button.is_number_integer();}))
-                    throw std::runtime_error("Invalid menu mapping");
+            ok = name == "profile.rename" ? services.rename_profile(index, args.value("step", 1)) : services.remove_profile(index);
+        } else if (name == "preferences.set") {
+            ok = set_preferences(args);
+        } else if (name == "game_settings.set") {
+            ok = set_game_settings(args);
+        } else if (name == "game.docked") {
+            const auto& g = game(args);
+            ok = services.set_docked(g.title_id, args.at("value"));
+        } else if (name == "game_files.set") {
+            ok = services.set_files_folder(args.at("path"));
+        } else if (name == "mods.enabled") {
+            const auto& g = game(args);
+            ok = services.set_mods_enabled(g.title_id, args.at("value"));
+        } else if (name == "mod.enabled") {
+            const auto& g = game(args);
+            ok = services.set_mod_enabled(g.title_id, args.at("name"), args.at("value"));
+        } else if (name == "cheat.enabled") {
+            const auto& g = game(args);
+            ok = services.set_cheat_enabled(g.title_id, args.at("mod"), args.at("name"), args.at("value"));
+        } else if (name == "cheats.enabled") {
+            const auto& g = game(args);
+            ok = services.set_cheats_enabled(g.title_id, args.at("value"));
+        } else if (name == "mods.folder") {
+            const auto& g = game(args);
+            ok = services.make_mods_folder(g.title_id);
+        } else if (name == "save.import" || name == "save.export") {
+            const auto& g = game(args);
+            ok = name == "save.import" ? services.save_import(g.title_id, &message) : services.save_export(g.title_id, &message);
+        } else if (name == "sources.refresh") {
+            services.refresh_sources();
+        } else if (name == "download.start") {
+            const auto& g = game(args);
+            const int source = args.value("source", 0);
+            if (source < 0 || source >= static_cast<int>(g.sources.size()))
+                throw std::runtime_error("Invalid download source");
+            ok = services.download(g, source, args.value("first", false));
+        } else if (name == "download.cancel") {
+            ok = services.cancel_download(args.at("key"));
+        } else if (name == "game.delete") {
+            const auto& g = game(args);
+            if (!args.value("confirmed", false)) throw std::runtime_error("Confirmation required");
+            ok = services.delete_game(g, &message);
+            refresh();
+        } else if (name == "room.refresh") {
+            if (!directory.valid()) {
+                stop = false;
+                directory = std::async(std::launch::async, [this] { return services.public_rooms(stop); });
             }
-            for (auto it=args.begin();it!=args.end();++it) { if (!values.contains(it.key()) || (values[it.key()].is_boolean()!=it.value().is_boolean()) || (values[it.key()].is_array()!=it.value().is_array())) throw std::runtime_error("Invalid preference field/type"); values[it.key()]=it.value(); }
-            // Preserve native fields added after this API contract was defined.
-            auto v=before;from_json(values,v);
-            // Not part of the pack contract: a pack's own text has its own language.
-            v.menu_language=before.menu_language;
-            if (v.volume<0 || v.volume>100 || v.menu_volume<0 || v.menu_volume>100 || v.renderer<0 || v.renderer>1 || v.output<0 || v.output>2 || v.resolution<0 || v.resolution>=static_cast<int>(services.resolution_labels().size()) || v.filter<0 || v.filter>=static_cast<int>(services.filter_labels().size()) || v.astc<0 || v.astc>1 || v.language<0 || v.language>=static_cast<int>(services.language_labels().size()) || v.refresh<0 || v.refresh>1 || (v.vibration_strength!=25 && v.vibration_strength!=50 && v.vibration_strength!=75 && v.vibration_strength!=100) || v.hud_size<0 || v.hud_size>2 || v.hud_corner<0 || v.hud_corner>3 || v.frame_gen_method<0 || v.frame_gen_method>1 || v.frame_gen_target<0 || v.frame_gen_target>5 || v.frame_gen_multiplier<0 || v.frame_gen_multiplier>2) throw std::runtime_error("Preference is out of range");
-            if(!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
-            if(v.post_processing<0 || v.post_processing>=static_cast<int>(services.post_processing_labels().size())) throw std::runtime_error("Invalid post-processing");
-            if(v.speed_limit<0 || v.speed_limit>=static_cast<int>(std::size(kSpeedLimitPercents))) throw std::runtime_error("Invalid speed limit");
-            if(v.slow_speed<0 || v.slow_speed>=static_cast<int>(std::size(kSlowSpeedPercents))) throw std::runtime_error("Invalid slow speed");
-            if(v.turbo_speed<0 || v.turbo_speed>=static_cast<int>(std::size(kTurboSpeedPercents))) throw std::runtime_error("Invalid turbo speed");
-            std::set<int> mapped; for(int button:v.mapping) if(button<0 || button>=kPadButtons || !mapped.insert(button).second) throw std::runtime_error("Invalid controller mapping");
-            std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
-            ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
+        } else if (name == "room.leave") {
+            services.leave_room();
+        } else if (name == "room.join_public" || name == "room.join") {
+            ok = join_room(args, name == "room.join_public");
+        } else if (name == "keyboard.cancel") {
+            stop = true;
+        } else if (name == "keyboard.seed" || name == "keyboard.open") {
+            open_keyboard(args, name == "keyboard.seed");
+        } else if (name == "sync.finish") {
+            services.end_save_sync();
+        } else if (name == "sync.cancel") {
+            services.stop_save_sync();
+        } else if (name == "sync.answer") {
+            answer_save_sync(args);
+        } else if (name == "pair.start") {
+            ok = services.start_pairing(args.at("profile"), args.at("server"));
+        } else if (name == "pair.cancel") {
+            services.cancel_pairing();
+        } else if (name == "pair.unlink") {
+            ok = services.unlink_profile(args.at("index"));
+        } else if (name.starts_with("launcher_updates.")) {
+            ok = launcher_update_action(p, name, args);
+        } else if (name == "launch.request") {
+            request_launch(args);
+        } else if (name == "launch.cancel") {
+            services.stop_save_sync();
+            launch = {{"stage", "idle"}};
+            launch_file.clear();
+        } else if (name == "launch.commit") {
+            finish_launch();
+        } else if (name == "update.start") {
+            if (!offer.value("installable", false)) throw std::runtime_error("Update is not installable");
+            ok = services.start_update();
+        } else if (name == "update.cancel") {
+            services.cancel_update();
+            services.finish_update();
+        } else if (name == "update.apply") {
+            if (services.update_status().phase != UpdatePhase::ready) throw std::runtime_error("Update is not ready");
+            ok = services.apply_update();
+            if (ok) exit_update = true;
+        } else if (name == "sound") {
+            play_sound(p, args);
+        } else {
+            throw std::runtime_error("Unknown launcher action");
         }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); }
-        else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
-        else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
-        else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }
-        else if (name == "mod.enabled") { const auto& g=game(args); ok=services.set_mod_enabled(g.title_id,args.at("name"),args.at("value")); }
-        else if (name == "cheat.enabled") { const auto& g=game(args); ok=services.set_cheat_enabled(g.title_id,args.at("mod"),args.at("name"),args.at("value")); }
-        else if (name == "cheats.enabled") { const auto& g=game(args); ok=services.set_cheats_enabled(g.title_id,args.at("value")); }
-        else if (name == "mods.folder") { const auto& g=game(args); ok=services.make_mods_folder(g.title_id); }
-        else if (name == "save.import" || name == "save.export") { const auto& g=game(args); ok=name=="save.import"?services.save_import(g.title_id,&message):services.save_export(g.title_id,&message); }
-        else if (name == "sources.refresh") services.refresh_sources();
-        else if (name == "download.start") { const auto& g=game(args); const int source=args.value("source",0); if(source<0 || source>=static_cast<int>(g.sources.size())) throw std::runtime_error("Invalid download source"); ok=services.download(g,source,args.value("first",false)); }
-        else if (name == "download.cancel") ok=services.cancel_download(args.at("key"));
-        else if (name == "game.delete") { const auto& g=game(args); if(!args.value("confirmed",false)) throw std::runtime_error("Confirmation required"); ok=services.delete_game(g,&message); refresh(); }
-        else if (name == "room.refresh") { if(!directory.valid()) { stop=false; directory=std::async(std::launch::async,[&]{return services.public_rooms(stop);}); } }
-        else if (name == "room.leave") services.leave_room();
-        else if (name == "room.join_public") {
-            const int index=args.at("index");
-            if(index<0 || index>=static_cast<int>(room_directory.rooms.size())) throw std::runtime_error("Public room no longer exists");
-            const auto& room=room_directory.rooms[index];
-            if(!room.compatible) throw std::runtime_error("The room protocol is incompatible");
-            Eden::Multiplayer::Connection r; r.host=room.address; r.port=room.port; r.nickname=args.value("nickname","Player"); r.password=args.value("password","");
-            services.remember_room(r,false); ok=services.connect_public_room(r);
-        }
-        else if (name == "keyboard.cancel") stop=true;
-        else if (name == "keyboard.seed") {
-            if(keyboard.valid()) throw std::runtime_error("Keyboard is already open");
-            const auto& g=game(args); const auto initial=services.game_settings(g.title_id).rng_seed;
-            keyboard_status={{"ready",false}}; stop=false;
-            keyboard=std::async(std::launch::async,[&,initial]()->std::optional<std::string>{
-                const auto answer=services.ask_seed(initial,stop); return answer?std::optional<std::string>{std::to_string(*answer)}:std::nullopt;
-            });
-        }
-        else if (name == "sync.finish") services.end_save_sync();
-        else if (name == "sync.cancel") services.stop_save_sync();
-        else if (name == "room.join") { Eden::Multiplayer::Connection r; r.host=args.at("host"); const int port=args.value("port",24872); if(port<1 || port>65535 || r.host.size()>240) throw std::runtime_error("Invalid room address"); r.port=static_cast<std::uint16_t>(port); r.nickname=args.value("nickname","Player"); r.password=args.value("password",""); services.remember_room(r,true); ok=services.connect_room(r); }
-        else if (name == "keyboard.open") { if(keyboard.valid()) throw std::runtime_error("Keyboard is already open"); const int field=args.value("field",0); if(field<0 || field>3) throw std::runtime_error("Invalid keyboard field"); const auto initial=args.value("text",""); keyboard_status={{"ready",false}}; stop=false; keyboard=std::async(std::launch::async,[&,field,initial]{return services.room_text(field,initial,stop);}); }
-        else if (name == "pair.start") ok=services.start_pairing(args.at("profile"),args.at("server"));
-        else if (name == "pair.cancel") services.cancel_pairing();
-        else if (name == "pair.unlink") ok=services.unlink_profile(args.at("index"));
-        else if (name == "sync.answer") {
-            const auto choice=args.at("choice").get<std::string>();const auto status=services.save_sync();
-            if((choice=="console" || choice=="server" || choice=="neither") && status.stage==SaveSyncStage::conflict)
-                services.choose_save_data(choice=="console"?SaveChoice::console:choice=="server"?SaveChoice::server:SaveChoice::neither);
-            else if(choice=="retry" && !launch_file.empty() && status.stage==SaveSyncStage::failed) { services.end_save_sync(); services.start_save_sync(launch_file,true); sync_started=true; }
-            else if(choice=="play_anyway" && !launch_file.empty() && status.stage==SaveSyncStage::failed) { services.end_save_sync(); launch["stage"]="ready"; }
-            else throw std::runtime_error("Unavailable save-sync answer");
-        }
-        else if (name == "launcher_updates.open" || name == "launcher_updates.install" || name == "launcher_updates.rollback") {
-            if(args.value("view",std::string{})!="" && args.value("view",std::string{})!="launcher") throw std::runtime_error("Unknown updater view");
-            if(!update_available()) throw std::runtime_error("Finish the pending operation first");
-            open_updates(p.id); rollback_confirmation=name=="launcher_updates.rollback";
-            custom_update_view=name=="launcher_updates.open" && args.value("view",std::string{})=="launcher" && has_update_view(p);
-            updater_first=true;updater_dirty=true;
-            if(custom_update_view) std::fprintf(stderr,"PE_LAUNCHER_UPDATE_VIEW id=%s\n",p.id.c_str());
-        }
-        else if(name=="launcher_updates.download") {
-            if(!updater_context || !updater_input_context || p.id!=updates_id || !updates_page || commit_started || pack_updates->busy() || !update_available()) throw std::runtime_error("Launcher update is not ready");
-            const auto status=pack_updates->status(p.id);
-            if(!args.value("confirmed",false) || status.value("phase",std::string{})!="available" || args.value("version",std::string{})!=status.at("release").at("version").get<std::string>()) throw std::runtime_error("Confirm the offered launcher version");
-            ok=pack_updates->download();
-        }
-        else if(name=="launcher_updates.close") {
-            if(!updater_context || !updater_input_context || commit_started || pack_updates->replacing()) throw std::runtime_error("Launcher update is installing");
-            updater_close=true;
-            if(pack_updates->busy() || pack_updates->status(p.id).value("phase",std::string{})=="ready") pack_updates->cancel();
-        }
-        else if (name == "launcher_updates.check") {
-            if(!update_available()) throw std::runtime_error("Finish the pending operation first");
-            ok=pack_updates->check(p.id);
-        }
-        else if (name == "launcher_updates.cancel") pack_updates->cancel();
-        else if (name == "launch.request") {
-            const auto& g=game(args); if(g.remote || !launch_available(services,g.file) || launch.value("stage","idle")!="idle") throw std::runtime_error("Game cannot start now");
-            launch_file=g.file; launch_profile=current_profile(); sync_started=false; launch={{"stage",services.save_sync_wanted(g.file)?"syncing":"ready"},{"game",g.file},{"title",g.name}};
-        }
-        else if (name == "launch.cancel") { services.stop_save_sync(); launch={{"stage","idle"}}; launch_file.clear(); }
-        else if (name == "launch.commit") { if(launch.value("stage","idle")!="ready" || launch_profile!=current_profile()) throw std::runtime_error("Launch is not ready"); selected=commit_launch(services,launch_file); if(selected.empty()) throw std::runtime_error("Game or room state changed before launch"); launch["stage"]="committed"; }
-        else if (name == "update.start") { if(!offer.value("installable",false)) throw std::runtime_error("Update is not installable"); ok=services.start_update(); }
-        else if (name == "update.cancel") { services.cancel_update(); services.finish_update(); }
-        else if (name == "update.apply") { if(services.update_status().phase!=UpdatePhase::ready) throw std::runtime_error("Update is not ready"); ok=services.apply_update(); if(ok) exit_update=true; }
-        else if (name == "sound") { char suffix[8]{}; std::snprintf(suffix,sizeof(suffix),"_%02d",std::clamp(args.value("variation",1),1,8)); const auto cue=args.at("event").get<std::string>()+suffix; const auto it=p.clips.find(cue); if(mixer && it!=p.clips.end()) { audio::PlayParams params; params.bus=audio::Bus::ui; params.pitch=std::clamp(args.value("pitch",1.0f),0.5f,2.0f); params.gain=std::clamp(args.value("gain",1.0f),0.0f,1.0f); mixer->play_clip(&it->second,params); } }
-        else throw std::runtime_error("Unknown launcher action");
-        return {{"ok",ok},{"message",message}};
+        return {{"ok", ok}, {"message", message}};
     }
+
     void draw_command(Pack& p, const std::string& kind, const Json& args) {
         if(!drawing || ++draw_commands>8192) throw std::runtime_error("Drawing is unavailable or exceeded its budget");
         for(auto it=args.begin();it!=args.end();++it) if(it.value().is_number()) {
@@ -543,7 +992,7 @@ struct RuntimeLauncher::Impl {
     bool update_available() {
         const auto phase=services.update_status().phase;
         return launch.value("stage","idle")=="idle" && !exit_update &&
-            (phase==UpdatePhase::idle || phase==UpdatePhase::failed || phase==UpdatePhase::cancelled) &&
+            (phase == UpdatePhase::idle || update_finished(phase)) &&
             !(builtin && builtin->done());
     }
     void open_updates(const std::string& id) {

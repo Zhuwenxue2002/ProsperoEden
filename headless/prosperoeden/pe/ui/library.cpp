@@ -264,7 +264,7 @@ void Launcher::count_mods(Game &game, const std::vector<Mod> &mods)
 std::vector<Mod> Launcher::game_mods(std::uint64_t title_id)
 {
     std::vector<Mod> mods = services_.mods(title_id);
-    mods.erase(std::remove_if(mods.begin(), mods.end(), [](const Mod &mod) { return mod.cheats_only; }), mods.end());
+    std::erase_if(mods, [](const Mod &mod) { return mod.cheats_only; });
     return mods;
 }
 
@@ -381,23 +381,64 @@ void Launcher::read_selected_details()
     selected_session_ = session_line(own, selected_docked_);
 }
 
-void Launcher::press_library(Key key)
+void Launcher::report_game_save(bool saved)
 {
+    say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
+        !saved);
+    cue(saved ? Cue::toggle : Cue::error);
+}
+
+void Launcher::open_game_settings(Game &game, bool from_home)
+{
+    if (game.remote || game.title_id == 0)
+    {
+        // Only the Library shows a message. The minimal home grid plays the error cue alone.
+        if (screen_ == Screen::library)
+            say(game.remote ? tr("Download the game to change its settings.") :
+                              tr("This game's settings cannot be saved (no title ID)."), true);
+        cue(Cue::error);
+        return;
+    }
+    game_settings_ = services_.game_settings(game.title_id);
+    game_docked_ = selected_docked_;
+    game_from_home_ = from_home;
+    import_source_ = services_.save_transfer_available() ?
+                         services_.save_import_source(game.title_id) : SaveSource::none;
+    import_armed_ = false;
+    delete_armed_ = false;
+    read_mods(game);
+    open_modal(Modal::game);
+    pane_.snap(0.0f);
+    game_rows_.visible = 11;
+    game_rows_.pitch = game_kind_pitch();
+    game_rows_.reset(dialog_rows(Modal::game), 0);
+}
+
+void Launcher::press_game_grid(Key key)
+{
+    const bool home = screen_ == Screen::home;
     const int count = static_cast<int>(games_.size());
-    const Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+    Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
     const auto go = [&](int next)
     {
-        if (!library_.select(next))
-            return;
-        message_.clear();
+        if (home)
+            library_.selected = next;
+        else
+        {
+            if (!library_.select(next))
+                return;
+            message_.clear();
+        }
         refresh_selected_game();
-        mode_.snap(selected_docked_ ? 0.0f : 1.0f);
+        if (!home)
+            mode_.snap(selected_docked_ ? 0.0f : 1.0f);
         cue(Cue::focus);
     };
     switch (key)
     {
     case Key::circle:
-        go_section(0);
+        if (!home)
+            go_section(0);
         return;
     case Key::up:
     case Key::down:
@@ -414,7 +455,13 @@ void Launcher::press_library(Key key)
     }
     case Key::left:
         if (count == 0 || library_.selected % kColumns == 0)
-            return focus_rail();
+        {
+            if (!home)
+                return focus_rail();
+            home_on_grid_ = false;
+            cue(Cue::focus);
+            return;
+        }
         go(library_.selected - 1);
         return;
     case Key::right:
@@ -423,70 +470,35 @@ void Launcher::press_library(Key key)
         return;
     case Key::square:
     {
-        // A game on download sources: into the download queue, or out of it.
-        if (game != nullptr && game->remote)
-        {
-            queue_remote(*game);
+        if (!game)
             return;
-        }
-        // The Mods switch: all of the game's mods on or off at once. Their own switches (Game
-        // settings > Mods) keep their state behind it.
-        if (game == nullptr || game->title_id == 0 || game->mods == 0)
-        {
-            if (game != nullptr)
-                cue(Cue::error);
-            return;
-        }
-        Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
-        const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
+        if (game->remote)
+            return queue_remote(*game);
+        // The Mods switch leaves the individual mods' switches untouched.
+        if (game->title_id == 0 || game->mods == 0)
+            return cue(Cue::error);
+        const bool saved = services_.set_mods_enabled(game->title_id, !game->mods_enabled);
         if (saved)
-            count_mods(chosen, game_mods(chosen.title_id));
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+            count_mods(*game, game_mods(game->title_id));
+        report_game_save(saved);
         return;
     }
     case Key::triangle:
-        if (game == nullptr)
-            return;
-        if (game->remote)
-        {
-            say(tr("Download the game to change its settings."), true);
-            cue(Cue::error);
-            return;
-        }
-        if (game->title_id == 0)
-        {
-            say(tr("This game's settings cannot be saved (no title ID)."), true);
-            cue(Cue::error);
-            return;
-        }
-        game_settings_ = services_.game_settings(game->title_id);
-        game_docked_ = selected_docked_;
-        game_from_home_ = false;
-        import_source_ = services_.save_transfer_available() ?
-                             services_.save_import_source(game->title_id) : SaveSource::none;
-        import_armed_ = false;
-        delete_armed_ = false;
-        read_mods(games_[static_cast<std::size_t>(library_.selected)]);
-        open_modal(Modal::game);
-        pane_.snap(0.0f);
-        game_rows_.visible = 11;
-        game_rows_.pitch = game_kind_pitch();
-        game_rows_.reset(dialog_rows(Modal::game), 0);
+        if (game)
+            open_game_settings(*game, home);
         return;
     case Key::cross:
-        if (game == nullptr || !home_.setup_ready)
+        if (!game || !home_.setup_ready)
+            return cue(Cue::error);
+        if (home)
         {
-            cue(Cue::error);
-            return;
+            press_ = 1.0f;
+            if (game->remote)
+                return queue_remote(*game);
+            return launch(game->file, game->name, game->cover);
         }
         if (game->remote)
-        {
-            play_remote(*game);
-            return;
-        }
+            return play_remote(*game);
         launch_from_ = {layout::kLeft + static_cast<float>(library_.selected % kColumns) * kCellPitchX,
                         kGridTop + static_cast<float>(library_.selected / kColumns) * kCellPitchY - grid_rows_.scroll(),
                         kCover, kCover};
@@ -983,9 +995,7 @@ void Launcher::press_game(Key key)
     const bool saved = services_.set_docked(game.title_id, !game_docked_);
     if (saved)
         game_docked_ = !game_docked_;
-    say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
-        !saved);
-    cue(saved ? Cue::toggle : Cue::error);
+    report_game_save(saved);
 }
 
 int Launcher::game_changes() const
@@ -1482,10 +1492,7 @@ void Launcher::press_mods(Key key)
         if (saved)
             mod.enabled = enabled;
         count_mods(game, mods_);
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+        report_game_save(saved);
         return;
     }
     default:
@@ -1540,10 +1547,7 @@ void Launcher::press_cheats(Key key)
         const int rows = cheats_.empty() ? 0 : 1 + static_cast<int>(cheats_.size());
         if (cheat_rows_.count != rows)
             cheat_rows_.reset(rows, 0);
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+        report_game_save(saved);
         return;
     }
     default:
