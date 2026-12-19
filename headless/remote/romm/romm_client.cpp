@@ -2,6 +2,7 @@
 // A RomM server as its backends talk to it; see romm_client.h.
 #include "romm_client.h"
 
+#include "file_names.h"
 #include "remote/http.h"
 #include "remote/json_fields.h"
 
@@ -14,6 +15,7 @@ namespace Eden::Remote::Romm {
 namespace {
 
 using Json = nlohmann::json;
+using FileNames::Lower;
 using JsonFields::Number;
 using JsonFields::Text;
 
@@ -30,11 +32,6 @@ constexpr std::pair<const char*, const char*> kProviders[] = {
     {"ra_id", "retroachievements"}, {"sgdb_id", "steamgriddb"},    {"hltb_id", "howlongtobeat"},
     {"flashpoint_id", "flashpoint"}, {"libretro_id", "libretro"},
 };
-
-std::string Lower(std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
 
 bool Flag(const Json& object, const char* key) {
     const auto found = object.find(key);

@@ -5,6 +5,7 @@
 
 #include "backends.h"
 #include "file_io.h"
+#include "file_names.h"
 #include "ftp.h"
 #include "json_fields.h"
 #include "stream_check.h"
@@ -41,6 +42,7 @@ namespace Eden::Remote {
 namespace {
 
 using Json = nlohmann::json;
+using FileNames::Lower;
 using JsonFields::Text;
 using Clock = std::chrono::steady_clock;
 
@@ -120,11 +122,6 @@ Shared& State_() {
 }
 
 void Log(const std::string& line) { std::fprintf(stderr, "[remote] %s\n", line.c_str()); }
-
-std::string Lower(std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
 
 // A file the console can use: an NSP or XCI with a plain name.
 bool GameFileName(const std::string& name) {
@@ -992,11 +989,7 @@ bool SameAsLocal(const Game& game, std::uint64_t title_id, const std::string& no
     // downloaded before game folders, or copied to roms/ without a folder, is its file name alone.
     const bool loose = game.file.find('/') == std::string::npos || file.find('/') == std::string::npos;
     if (loose ? Lower(BaseName(game.file)) == Lower(BaseName(file)) : Lower(game.file) == Lower(file)) return true;
-    if (!game.title_id.empty() && title_id != 0) {
-        char id[17];
-        std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(title_id));
-        return game.title_id == id;
-    }
+    if (!game.title_id.empty() && title_id != 0) return game.title_id == FileNames::TitleName(title_id);
     if (game.identified) {
         const std::string& normal = game.normal_name;
         if (!normal.empty() && normal == normal_name) return true;

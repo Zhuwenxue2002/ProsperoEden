@@ -2,6 +2,7 @@
 #include "nacp_names.h"
 #include "metadata_bridge.h"
 #include "assets_dir.h"
+#include "file_names.h"
 #include "diagnostics.h"
 #include "profiles.h"
 #include "ryujinx_saves.h"
@@ -759,11 +760,7 @@ SaveSource FindSaveSource(uint64_t title_id) {
     if (!source.saves.empty()) source.kind = EDEN_SAVE_RYUJINX;
     return source;
 }
-std::string TitleName(uint64_t title_id) {
-    char title[17];
-    std::snprintf(title, sizeof(title), "%016llX", static_cast<unsigned long long>(title_id));
-    return title;
-}
+using Eden::FileNames::TitleName;
 std::string TimeStamp() {
     char stamp[32] = "now";
     const std::time_t now = std::time(nullptr);

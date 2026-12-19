@@ -2,6 +2,8 @@
 // A downloaded game file checked while it streams by; see stream_check.h.
 #include "stream_check.h"
 
+#include "file_names.h"
+
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -10,6 +12,8 @@
 
 namespace Eden::Remote {
 namespace {
+
+using FileNames::Lower;
 
 // The first bytes kept, for headers asked for only once the bytes before them were read.
 constexpr std::size_t kPrefix = 1u << 20;
@@ -37,11 +41,6 @@ std::uint32_t U32(const std::uint8_t* at) {
 }
 
 std::uint64_t U64(const std::uint8_t* at) { return U32(at) | static_cast<std::uint64_t>(U32(at + 4)) << 32; }
-
-std::string Lower(std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
 
 // The SHA-256 half an NCA is named after ("<32 hex digits>.nca"); false for other names (its
 // contents list, ".cnmt.nca", has a longer one).

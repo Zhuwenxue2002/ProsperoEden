@@ -5,9 +5,9 @@
 #include "pe/ui/launcher.hpp"
 #include "pe/ui/setting_choices.hpp"
 #include "pe/ui/menu_languages.hpp"
+#include "../../../file_names.h"
 
 #include <algorithm>
-#include <cctype>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -174,19 +174,12 @@ std::string short_path(const std::string &path, std::size_t limit)
 // name under them (docs/WALLPAPERS.md).
 constexpr int kWallpaperRowsShown = 4;
 
-// A file the Wallpaper dialog lists: an image pe/gfx/image.cpp reads, with a name
-// settings_store.h's ValidWallpaperName would save.
+// Only offer names the settings can store and formats the image loader supports.
 bool WallpaperImage(const std::string &name)
 {
-    const std::size_t dot = name.find_last_of('.');
-    if (dot == std::string::npos || dot == 0 || dot + 1 == name.size() || name.size() > 128)
+    if (!Eden::ValidWallpaperName(name) || name.find_last_of('.') == 0)
         return false;
-    for (unsigned char c : name)
-        if (c < 32 || c == 127 || c == '/' || c == '\\')
-            return false;
-    std::string extension = name.substr(dot);
-    for (char &c : extension)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto extension = Eden::FileNames::Extension(name);
     return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp" ||
            extension == ".gif" || extension == ".tga" || extension == ".dds";
 }

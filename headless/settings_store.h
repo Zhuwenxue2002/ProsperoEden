@@ -42,12 +42,12 @@
 // text files of earlier versions (settings.txt, last-game.txt, recent-games.txt, assets-dir.txt,
 // game-<title>-mode.txt) are read once into the JSON file and left in place.
 #pragma once
+#include "file_names.h"
 #include "hud.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -184,35 +184,6 @@ struct Preferences {
     std::string menu_language;
 };
 
-// A game's file as the Library names it: its path in the game files folder's roms/, either its
-// name ("Game.nsp") or a game folder and its name ("Game/Game.nsp", the game's update and DLC
-// beside it). Readable characters, one folder at most, never a hidden folder, "." or "..". The
-// extensions are the containers Eden loads: NSP and XCI, and the block-compressed NSZ and XCZ.
-inline bool ValidRomPath(std::string_view name) {
-    if (name.size() < 5 || name.size() > 511) return false;
-    for (unsigned char c : name)
-        if (c < 32 || c == 127 || c == '\\') return false;
-    if (const auto slash = name.find('/'); slash != std::string_view::npos) {
-        if (slash == 0 || name[0] == '.' || name.find('/', slash + 1) != std::string_view::npos) return false;
-        if (slash > 255 || name.size() - slash - 1 < 5 || name.size() - slash - 1 > 255) return false;
-    } else if (name.size() > 255) {
-        return false;
-    }
-    std::string extension(name.substr(name.size() - 4));
-    for (char& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return extension == ".nsp" || extension == ".xci" || extension == ".nsz" || extension == ".xcz";
-}
-
-// A wallpaper's file name: the name alone (the image lives in the wallpapers folder), readable
-// characters, at most 128 bytes. Empty means no wallpaper; "." and ".." are never a file.
-inline bool ValidWallpaperName(std::string_view name) {
-    if (name.empty()) return true;
-    if (name.size() > 128 || name == "." || name == "..") return false;
-    for (unsigned char c : name)
-        if (c < 32 || c == 127 || c == '/' || c == '\\') return false;
-    return true;
-}
-
 // Settings > Appearance > Menu language: the tag of the catalog the launcher's own text is read
 // from ("zh-Hans", "pt-BR"), or empty for the language the console is set to. Only the shape is
 // checked here: a tag this build has no catalog for follows the console (pe/ui/menu_languages.hpp).
@@ -275,9 +246,7 @@ inline bool WriteWhole(const Json& document, const std::string& file) {
 }
 
 inline std::string TitleKey(uint64_t title_id) {
-    char key[17];
-    std::snprintf(key, sizeof(key), "%016" PRIX64, title_id);
-    return key;
+    return FileNames::TitleName(title_id);
 }
 
 // The earlier text files, when they are still in the settings folder.

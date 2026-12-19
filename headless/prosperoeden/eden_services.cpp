@@ -4,6 +4,7 @@
 #include "assets_dir.h"
 #include "crash_report.h"
 #include "diagnostics.h"
+#include "file_names.h"
 #include "multiplayer_logging.h"
 import network;
 #include "metadata_bridge.h"
@@ -156,12 +157,8 @@ std::vector<std::string> ListEntries(const std::string& path, bool folders, bool
         }
     }
     close(fd);
-    const auto lower = [](std::string text) {
-        for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return text;
-    };
-    std::sort(names.begin(), names.end(), [&](const std::string& a, const std::string& b) {
-        return lower(a) < lower(b);
+    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+        return Eden::FileNames::Lower(a) < Eden::FileNames::Lower(b);
     });
     return names;
 }
@@ -175,12 +172,19 @@ int CountFiles(const std::string& directory, std::initializer_list<const char*> 
     bool ok = false;
     int count = 0;
     for (const auto& name : ListEntries(directory, false, ok)) {
-        std::string lower = name;
-        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const auto lower = Eden::FileNames::Lower(name);
         for (const char* extension : extensions)
             if (lower.size() > std::strlen(extension) && lower.ends_with(extension)) { ++count; break; }
     }
     return ok ? count : -1;
+}
+
+std::string GameFormat(const std::string& file) {
+    if (file.size() <= 4) return {};
+    std::string format = file.substr(file.size() - 3);
+    std::transform(format.begin(), format.end(), format.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return format;
 }
 
 // A title from the file's name: without its extension and the tags dumps carry
@@ -321,12 +325,6 @@ bool AddOnInGameFolder(const std::string& path) {
 // Library cannot read (a solid-compressed NSZ/XCZ) is left out here too, so the installed count
 // says the same number the Library lists. Called with the metadata reader held.
 std::vector<std::string> GameFiles() {
-    const auto rom = [](const std::string& name) {
-        std::string lower = name;
-        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return lower.ends_with(".nsp") || lower.ends_with(".xci") || lower.ends_with(".nsz") ||
-               lower.ends_with(".xcz");
-    };
     const std::string roms = Eden::AssetsPath("roms");
     const std::string keys = Eden::AssetsPath("keys");
     const auto supported = [&](const std::string& file) {
@@ -335,13 +333,13 @@ std::vector<std::string> GameFiles() {
     std::vector<std::string> files;
     bool ok = false;
     for (const std::string& name : ListEntries(roms, false, ok))
-        if (rom(name) && Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
+        if (Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
     for (const std::string& folder : ListEntries(roms, true, ok)) {
         if (folder.empty() || folder[0] == '.') continue;
         bool listed = false;
         for (const std::string& name : ListEntries(JoinPath(roms, folder), false, listed)) {
             const std::string file = folder + "/" + name;
-            if (rom(name) && Eden::ValidRomPath(file) && supported(file) &&
+            if (Eden::ValidRomPath(file) && supported(file) &&
                 !AddOnInGameFolder(JoinPath(roms, file)))
                 files.push_back(file);
         }
@@ -857,9 +855,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         return sources;
     };
     for (const std::string& file : files) {
-        std::string format = file.substr(file.size() - 3);
-        std::transform(format.begin(), format.end(), format.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        const std::string format = GameFormat(file);
         const std::string path = Eden::AssetsPath("roms/" + file);
         struct stat info {};
         if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
@@ -934,9 +930,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         const Eden::Remote::Game& entry = titles[i].games.front();
         pe::ui::Game game;
         game.name = entry.name.empty() ? CleanTitle(entry.file) : entry.name;
-        game.format = entry.file.size() > 4 ? entry.file.substr(entry.file.size() - 3) : std::string{};
-        std::transform(game.format.begin(), game.format.end(), game.format.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        game.format = GameFormat(entry.file);
         game.size = entry.size > 0 ? SizeLabel(static_cast<double>(entry.size)) : std::string{"-"};
         game.file = entry.file;
         // The first source's cover, or another one's when it has none.
@@ -1380,8 +1374,7 @@ bool EdenServices::save_import(std::uint64_t title_id, std::string* message) {
         *message = backup[0] ? tr("Imported. The save it replaced was backed up.") : tr("Imported.");
         return true;
     case EDEN_SAVE_NOTHING: {
-        char title[17]{};
-        std::snprintf(title, sizeof(title), "%016llX", static_cast<unsigned long long>(title_id));
+        const auto title = Eden::FileNames::TitleName(title_id);
         *message = fill(tr("To import, copy a Ryujinx folder to ryujinx/ or a save to save-import/{0}/, next to roms/."),
                         {title});
         return false;

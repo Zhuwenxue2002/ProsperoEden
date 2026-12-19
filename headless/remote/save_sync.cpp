@@ -2,6 +2,7 @@
 // A game's save data kept in step with a profile's save store; see save_sync.h.
 #include "save_sync.h"
 
+#include "file_names.h"
 #include "remote/backends.h"
 #include "remote/file_io.h"
 #include "remote/json_fields.h"
@@ -171,9 +172,7 @@ bool Replace(const std::string& zip, const SyncPlaces& places, const std::string
 } // namespace
 
 std::string TitleFolder(std::uint64_t title_id) {
-    char text[17];
-    std::snprintf(text, sizeof(text), "%016llX", static_cast<unsigned long long>(title_id));
-    return text;
+    return FileNames::TitleName(title_id);
 }
 
 SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings, const SyncGame& game,

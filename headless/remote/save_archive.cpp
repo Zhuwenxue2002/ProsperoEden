@@ -2,12 +2,13 @@
 // A game's save data as one file; see save_archive.h.
 #include "save_archive.h"
 
+#include "file_names.h"
+
 #include "miniz.h"
 
 #include <openssl/evp.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -268,16 +269,13 @@ bool Unpack(const std::string& path, const std::string& folder, const std::strin
     if (!reader.ForEach(collect, error)) return false;
     // The title's folder as the only thing at its top: its contents are the save data. A zip
     // whose save data is one folder of the game's own (no title folder) keeps it.
-    const auto lower = [](std::string text) {
-        for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return text;
-    };
+    using FileNames::Lower;
     std::string top;
     bool one_top = !items.empty() && !root.empty();
     for (const Item& item : items) {
         const std::string first = item.place.substr(0, item.place.find('/'));
         const bool inside = item.place.find('/') != std::string::npos || item.folder;
-        if (!inside || lower(first) != lower(root)) {
+        if (!inside || Lower(first) != Lower(root)) {
             one_top = false;
             break;
         }
