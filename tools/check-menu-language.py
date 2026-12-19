@@ -39,9 +39,10 @@ def main():
     if '"/launcher/menu_language"' not in store or "std::string menu_language;" not in store:
         problems.append("settings_store.h does not carry menu_language")
     services = (LAUNCHER / "eden_services.cpp").read_text(encoding="utf-8")
+    settings_service = (LAUNCHER / "eden_settings.cpp").read_text(encoding="utf-8")
     for statement in ("menu_language_index(saved.menu_language)", "menu_language_tag(preferences.menu_language)"):
-        if statement not in services:
-            problems.append(f"eden_services.cpp does not map {statement}")
+        if statement not in settings_service:
+            problems.append(f"eden_settings.cpp does not map {statement}")
     # A scan translates on its own thread: it must keep the catalog it started with.
     if "const pe::CatalogSnapshot text;" not in services:
         problems.append("eden_services.cpp lets a scan translate from the catalog the menu can reload")

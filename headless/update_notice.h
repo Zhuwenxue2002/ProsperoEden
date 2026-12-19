@@ -30,7 +30,7 @@ struct Offer {
 // nothing (yet) to tell.
 bool Take(Offer* offer);
 
-// In the order of pe::ui::UpdatePhase (eden_services.cpp converts one to the other by number).
+// In the order of pe::ui::UpdatePhase (eden_platform.cpp converts one to the other by number).
 enum class Phase { idle, starting, downloading, unpacking, ready, applying, cancelled, failed };
 struct Progress {
     Phase phase = Phase::idle;
