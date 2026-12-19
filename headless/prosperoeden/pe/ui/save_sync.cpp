@@ -11,7 +11,6 @@
 #include <cmath>
 #include <ctime>
 #include <string>
-#include <vector>
 
 namespace pe::ui
 {
@@ -51,193 +50,190 @@ std::string when(std::int64_t seconds)
     return text;
 }
 
-// The answers the dialog offers: to a conflict, to a failure before the game starts, and to a
-// server too old for the save sync (confirmed, before the game or after it).
-enum class Answer : std::uint8_t
-{
-    keep_console,
-    take_server,
-    change_nothing,
-    play_anyway,
-    try_again,
-    back,
-    understood,
-};
+} // namespace
 
-std::vector<Answer> answers(const SaveSync &sync, bool launching)
+bool SaveSyncDialog::prepare(const std::string &file, const std::string &name, const std::string &art)
 {
-    if (sync.stage == SaveSyncStage::conflict)
-        return {Answer::keep_console, Answer::take_server, Answer::change_nothing};
-    if (sync.stage == SaveSyncStage::failed && sync.too_old)
-        return launching ? std::vector<Answer>{Answer::play_anyway, Answer::back} : std::vector<Answer>{Answer::understood};
-    if (sync.stage == SaveSyncStage::failed && launching)
-        return {Answer::play_anyway, Answer::try_again, Answer::back};
+    if (!launch.prepare(file))
+        return false;
+    title = name;
+    cover = art;
+    launching = true;
+    elapsed = 0.0f;
+    wait_ = 1.0f; // poll in the current frame
+    return true;
+}
+
+bool SaveSyncDialog::due(float dt)
+{
+    elapsed += dt;
+    timer.update(dt);
+    wait_ += dt;
+    if (wait_ < kPollSeconds)
+        return false;
+    wait_ = 0.0f;
+    return true;
+}
+
+std::span<const SyncAnswer> SaveSyncDialog::answers() const
+{
+    static constexpr SyncAnswer conflict[]{SyncAnswer::keep_console, SyncAnswer::take_server, SyncAnswer::change_nothing};
+    static constexpr SyncAnswer failed[]{SyncAnswer::play_anyway, SyncAnswer::try_again, SyncAnswer::back};
+    static constexpr SyncAnswer incompatible[]{SyncAnswer::play_anyway, SyncAnswer::back};
+    static constexpr SyncAnswer acknowledge[]{SyncAnswer::understood};
+
+    if (status.stage == SaveSyncStage::conflict)
+        return conflict;
+    if (status.stage != SaveSyncStage::failed)
+        return {};
+    if (status.too_old)
+    {
+        if (launching)
+            return incompatible;
+        return acknowledge;
+    }
+    if (launching)
+        return failed;
     return {};
 }
 
-bool asks(const SaveSync &sync, bool launching)
+bool SaveSyncDialog::refresh_rows(SaveSyncStage previous)
 {
-    return !answers(sync, launching).empty();
+    const int count = static_cast<int>(answers().size());
+    if (count == 0 || (status.stage == previous && rows.count == count))
+        return false;
+    rows.visible = 3;
+    rows.pitch = kRowPitch;
+    rows.wrap = false;
+    rows.reset(count, 0);
+    return true;
 }
 
-} // namespace
+void SaveSyncDialog::show_notice()
+{
+    notice = status;
+    timer.left = kNoticeSeconds;
+}
+
+void Launcher::show_sync_question()
+{
+    sync_.launching = false;
+    dialogs_.show(Modal::save_sync);
+    message_.clear();
+    cue(Cue::modal_open);
+}
+
+void Launcher::finish_sync_launch()
+{
+    sync_.launching = false;
+    dialogs_.close();
+    start_game(sync_.launch.file(), sync_.title, sync_.cover);
+}
 
 void Launcher::poll_save_sync(float dt)
 {
-    sync_time_ += dt;
-    sync_timer_.update(dt);
-
-    save_sync_wait_ += dt;
-    if (save_sync_wait_ < kPollSeconds)
+    if (!sync_.due(dt))
         return;
-    save_sync_wait_ = 0.0f;
-    const SaveSync was = save_sync_;
-    save_sync_ = services_.save_sync();
+    SaveSync &status = sync_.status;
+    const SaveSyncStage previous = status.stage;
+    status = services_.save_sync();
+    const auto can_ask = [this] {
+        return dialogs_.active() == Modal::none && selected_game_.empty() && !nav_.transition.running;
+    };
+    const auto acknowledge = [&] {
+        services_.end_save_sync();
+        status = services_.save_sync();
+    };
 
-    // The end of a sync after a game: a notice, unless nothing changed. A server too old for the
-    // save sync is a dialog instead, to be confirmed.
-    if (!save_sync_.before && save_sync_.stage == SaveSyncStage::failed && save_sync_.too_old)
+    // A server too old for post-game sync needs confirmation. If a new game is already
+    // waiting, its own sync will ask, so show only a notice now.
+    if (!status.before && status.stage == SaveSyncStage::failed && status.too_old)
     {
-        if (dialogs_.active() == Modal::none && selected_game_.empty() && !nav_.transition.running)
+        if (can_ask())
+            show_sync_question();
+        else if (sync_.launching)
         {
-            sync_launch_ = false;
-            dialogs_.show(Modal::save_sync);
-            message_.clear();
-            cue(Cue::modal_open);
-        }
-        else if (sync_launch_)
-        {
-            // Another game is about to start: a notice, as other ends of a sync after a game (the
-            // game's own sync meets the same server and says it in its dialog).
-            sync_notice_ = save_sync_;
-            sync_timer_.left = kNoticeSeconds;
+            sync_.show_notice();
             cue(Cue::error);
-            services_.end_save_sync();
-            save_sync_ = services_.save_sync();
+            acknowledge();
         }
     }
-    // A sync before a game the player went back from, once it stopped.
-    else if (save_sync_.before && !sync_launch_ &&
-             (save_sync_.stage == SaveSyncStage::done || save_sync_.stage == SaveSyncStage::failed))
+    else if (status.stage == SaveSyncStage::done || status.stage == SaveSyncStage::failed)
     {
-        services_.end_save_sync();
-        save_sync_ = services_.save_sync();
-    }
-    else if (!save_sync_.before &&
-             (save_sync_.stage == SaveSyncStage::done || save_sync_.stage == SaveSyncStage::failed))
-    {
-        if (save_sync_.stage == SaveSyncStage::failed || save_sync_.outcome != SaveSyncOutcome::same)
+        if (!status.before)
         {
-            sync_notice_ = save_sync_;
-            sync_timer_.left = kNoticeSeconds;
-            cue(save_sync_.stage == SaveSyncStage::failed ? Cue::error : Cue::notify);
+            if (status.stage == SaveSyncStage::failed || status.outcome != SaveSyncOutcome::same)
+            {
+                sync_.show_notice();
+                cue(status.stage == SaveSyncStage::failed ? Cue::error : Cue::notify);
+            }
+            acknowledge();
+            if (dialogs_.active() == Modal::save_sync && !sync_.launching)
+                close_modal();
         }
-        services_.end_save_sync();
-        save_sync_ = services_.save_sync();
-        if (dialogs_.active() == Modal::save_sync && !sync_launch_)
-            close_modal();
+        else if (!sync_.launching)
+        {
+            // The player backed out while a before-game sync was still stopping.
+            acknowledge();
+        }
     }
 
-    if (sync_launch_ && dialogs_.active() == Modal::save_sync)
+    if (sync_.launching && dialogs_.active() == Modal::save_sync)
     {
-        // The game's own sync, once the one after the last game (it may be the same game) is over.
-        if (!sync_started_ && !(save_sync_.stage == SaveSyncStage::working || save_sync_.stage == SaveSyncStage::conflict))
+        if (sync_.launch.advance(status))
         {
-            services_.start_save_sync(sync_file_, true);
-            sync_started_ = true;
-            save_sync_ = services_.save_sync();
-        }
-        if (sync_started_ && save_sync_.before && save_sync_.stage == SaveSyncStage::done)
-        {
-            services_.end_save_sync();
-            save_sync_ = services_.save_sync();
-            sync_launch_ = false;
-            dialogs_.close();
-            start_game(sync_file_, sync_title_, sync_cover_);
-            return;
+            status = services_.save_sync();
+            return finish_sync_launch();
         }
     }
-    // A conflict after a game asks once the menu is free.
-    else if (save_sync_.stage == SaveSyncStage::conflict && dialogs_.active() == Modal::none && selected_game_.empty() &&
-             !nav_.transition.running)
-    {
-        sync_launch_ = false;
-        dialogs_.show(Modal::save_sync);
-        message_.clear();
-        cue(Cue::modal_open);
-    }
-    // A question: its answers, the first in focus.
-    const int count = static_cast<int>(answers(save_sync_, sync_launch_).size());
-    if (count > 0 && (save_sync_.stage != was.stage || sync_rows_.count != count))
-    {
-        sync_rows_.visible = 3;
-        sync_rows_.pitch = kRowPitch;
-        sync_rows_.wrap = false;
-        sync_rows_.reset(count, 0);
+    else if (status.stage == SaveSyncStage::conflict && can_ask())
+        show_sync_question();
+
+    if (sync_.refresh_rows(previous))
         cue(Cue::notify);
-    }
 }
 
 void Launcher::press_save_sync(Key key)
 {
-    // While it works: wait, or go back without the game (the sync stops, nothing more changes).
-    const std::vector<Answer> offered = answers(save_sync_, sync_launch_);
+    const auto offered = sync_.answers();
     if (offered.empty())
     {
-        if (key == Key::circle && sync_launch_)
+        if (key == Key::circle && sync_.launching)
         {
-            services_.stop_save_sync();
-            sync_launch_ = false;
+            sync_.launch.cancel();
+            sync_.launching = false;
             cue(Cue::back);
             close_modal();
         }
         return;
     }
-    switch (key)
+
+    if (key == Key::up || key == Key::down)
     {
-    case Key::up:
-    case Key::down:
-        if (sync_rows_.move(key == Key::down ? 1 : -1))
+        if (sync_.rows.move(key == Key::down ? 1 : -1))
             cue(Cue::focus);
         return;
-    case Key::circle:
-    case Key::cross:
+    }
+    if (key != Key::circle && key != Key::cross)
+        return;
+
+    // Circle takes the last answer (change nothing, back or understood).
+    const int last = static_cast<int>(offered.size()) - 1;
+    const int row = key == Key::circle ? last : std::clamp(sync_.rows.selected, 0, last);
+    cue(key == Key::circle ? Cue::back : Cue::select);
+    const SyncAnswer answer = offered[static_cast<std::size_t>(row)];
+    switch (sync_.launch.answer(sync_.status.stage, answer, &sync_.status))
     {
-        // Circle: the last answer (change nothing, back, understood).
-        const int row = key == Key::circle ? static_cast<int>(offered.size()) - 1 :
-                                             std::clamp(sync_rows_.selected, 0, static_cast<int>(offered.size()) - 1);
-        const Answer answer = offered[static_cast<std::size_t>(row)];
-        cue(key == Key::circle ? Cue::back : Cue::select);
-        if (answer == Answer::keep_console || answer == Answer::take_server || answer == Answer::change_nothing)
-        {
-            services_.choose_save_data(answer == Answer::keep_console ? SaveChoice::console :
-                                       answer == Answer::take_server  ? SaveChoice::server :
-                                                                        SaveChoice::neither);
-            save_sync_.stage = SaveSyncStage::working; // until the next look says otherwise
-            sync_time_ = 0.0f;
-            return;
-        }
-        services_.end_save_sync();
-        save_sync_ = services_.save_sync();
-        if (answer == Answer::try_again)
-        {
-            services_.start_save_sync(sync_file_, true);
-            save_sync_ = services_.save_sync();
-            sync_time_ = 0.0f;
-            return;
-        }
-        const bool launching = sync_launch_;
-        sync_launch_ = false;
-        if (answer == Answer::play_anyway && launching)
-        {
-            dialogs_.close();
-            start_game(sync_file_, sync_title_, sync_cover_);
-            return;
-        }
+    case LaunchSync::Result::waiting:
+        sync_.elapsed = 0.0f;
+        return;
+    case LaunchSync::Result::ready:
+        return finish_sync_launch();
+    case LaunchSync::Result::dismissed:
+        sync_.launching = false;
         close_modal();
         return;
-    }
-    default:
+    case LaunchSync::Result::unavailable:
         return;
     }
 }
@@ -248,30 +244,31 @@ void Launcher::draw_save_sync(Canvas &c, float open)
     list.push_opacity(open);
     list.push_transform(1.0f - 0.04f * (1.0f - open) * motion(), kCenterX, 540.0f, 0.0f,
                         (1.0f - open) * 30.0f * motion());
-    const std::string &game = save_sync_.game.empty() ? sync_title_ : save_sync_.game;
+    const std::string &game = sync_.status.game.empty() ? sync_.title : sync_.status.game;
     const auto centred = [&](std::string_view value, float top, float line, float size, Color color)
     { text_shrink(c, value, kCenterX, baseline(top, line, size), size, color, kPanel.w - 96.0f, Align::center); };
 
-    if (!asks(save_sync_, sync_launch_))
+    const auto offered = sync_.answers();
+    if (offered.empty())
     {
         // It works: the game's cover in a turning ring.
         glass(c, kPanel, 28.0f, th().panel.with_alpha(0.97f), th().accent.with_alpha(0.38f), 1.8f);
         list.circle(kCenterX, kRingY, kRingRadius - kRingWidth, th().base.with_alpha(0.55f));
         list.ring(kCenterX, kRingY, kRingRadius, kRingWidth, th().panel_edge.with_alpha(0.22f));
-        arc(list, kCenterX, kRingY, kRingRadius, kRingWidth, sync_time_ * 4.2f,
-            kPi * (0.55f + 0.45f * std::sin(sync_time_ * 2.1f)), th().accent);
+        arc(list, kCenterX, kRingY, kRingRadius, kRingWidth, sync_.elapsed * 4.2f,
+            kPi * (0.55f + 0.45f * std::sin(sync_.elapsed * 2.1f)), th().accent);
         const float art = (kRingRadius - kRingWidth) * 2.0f * 0.70710678f;
-        if (sync_launch_)
-            cover(c, sync_cover_, {kCenterX - art * 0.5f, kRingY - art * 0.5f, art, art}, 12.0f);
+        if (sync_.launching)
+            cover(c, sync_.cover, {kCenterX - art * 0.5f, kRingY - art * 0.5f, art, art}, 12.0f);
         centred(game, 506.0f, 46.0f, th().size_heading, th().title);
-        centred(save_sync_.before || sync_launch_ ? tr("Syncing save data") : tr("Backing up save data"), 560.0f,
+        centred(sync_.status.before || sync_.launching ? tr("Syncing save data") : tr("Backing up save data"), 560.0f,
                 32.0f, th().size_text, th().value);
-        if (!save_sync_.profile.empty())
-            centred(fill(tr("Profile {0}"), {save_sync_.profile}), 606.0f, 28.0f, th().size_small, th().meta);
-        centred(sync_launch_ ? tr("The game starts when its save data is in step.") :
+        if (!sync_.status.profile.empty())
+            centred(fill(tr("Profile {0}"), {sync_.status.profile}), 606.0f, 28.0f, th().size_small, th().meta);
+        centred(sync_.launching ? tr("The game starts when its save data is in step.") :
                                tr("Your save data is checked against the server's."),
                 706.0f, 30.0f, th().size_small, th().copy);
-        if (sync_launch_)
+        if (sync_.launching)
         {
             static constexpr Hint kWaiting[] = {{Pad::circle, TR("Back")}};
             draw_menu_hints(c, kWaiting, 1, kPanel.x + 52.0f, kPanel.y + kPanel.h - 54.0f, th().copy, kPanel.w - 104.0f);
@@ -282,68 +279,67 @@ void Launcher::draw_save_sync(Canvas &c, float open)
     }
 
     glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
-    const bool conflict = save_sync_.stage == SaveSyncStage::conflict;
-    const bool too_old = !conflict && save_sync_.too_old;
+    const bool conflict = sync_.status.stage == SaveSyncStage::conflict;
+    const bool too_old = !conflict && sync_.status.too_old;
     text_shrink(c, conflict ? tr("Save data changed on both sides") :
                    too_old  ? tr("Server too old for save sync") :
                               tr("Save data not synced"),
                 592.0f, baseline(218.0f, 62.0f, th().size_display), th().size_display, th().title, 736.0f);
-    text_fit(c, save_sync_.profile.empty() ? game : fill(tr("{0} · Profile {1}"), {game, save_sync_.profile}), 592.0f,
+    text_fit(c, sync_.status.profile.empty() ? game : fill(tr("{0} · Profile {1}"), {game, sync_.status.profile}), 592.0f,
              baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
     notice_block(c,
                  conflict ? std::string{tr("This console and the server both have save data the other does not know. "
                                            "Which one should stay? The other is kept as a backup.")} :
                  too_old  ? fill(tr("The server runs RomM {0}; the save sync needs RomM {1} or newer. Update the "
                                     "server: until then no save data is synced with it."),
-                                 {save_sync_.server_version, save_sync_.needed_version}) :
-                            save_sync_.error,
+                                 {sync_.status.server_version, sync_.status.needed_version}) :
+                            sync_.status.error,
                  592.0f, baseline(332.0f, 32.0f, th().size_small), th().size_small, 32.0f,
                  conflict ? th().copy : th().warning, 736.0f, 3, false);
 
     // The answers.
-    const std::vector<Answer> offered = answers(save_sync_, sync_launch_);
-    const std::string console = when(save_sync_.console_time);
-    std::string server = when(save_sync_.server_time);
-    if (!save_sync_.server_device.empty())
-        server = server.empty() ? save_sync_.server_device : fill(tr("{0} on {1}"), {server, save_sync_.server_device});
+    const std::string console = when(sync_.status.console_time);
+    std::string server = when(sync_.status.server_time);
+    if (!sync_.status.server_device.empty())
+        server = server.empty() ? sync_.status.server_device : fill(tr("{0} on {1}"), {server, sync_.status.server_device});
     const auto row_top = [&](int row) { return kRowsTop + static_cast<float>(row) * kRowPitch; };
     for (std::size_t row = 0; row < offered.size(); ++row)
         plate_rest(c, row_plate(), {592.0f, row_top(static_cast<int>(row)), 736.0f, kRowHeight});
-    plate_focus(c, row_plate(), {592.0f, kRowsTop + sync_rows_.cursor(), 736.0f, kRowHeight}, 1.0f);
+    plate_focus(c, row_plate(), {592.0f, kRowsTop + sync_.rows.cursor(), 736.0f, kRowHeight}, 1.0f);
     for (std::size_t row = 0; row < offered.size(); ++row)
     {
         std::string title;
         std::string note;
         switch (offered[row])
         {
-        case Answer::keep_console:
+        case SyncAnswer::keep_console:
             title = tr("Keep this console's");
             note = console.empty() ? tr("It goes to the server.") : fill(tr("Saved {0}. It goes to the server."), {console});
             break;
-        case Answer::take_server:
+        case SyncAnswer::take_server:
             title = tr("Take the server's");
             note = server.empty() ? tr("It replaces this console's.") : fill(tr("Saved {0}. It replaces this console's."), {server});
             break;
-        case Answer::change_nothing:
+        case SyncAnswer::change_nothing:
             title = tr("Change nothing");
-            note = sync_launch_ && save_sync_.before ? tr("Play with this console's; you are asked again next time.") :
+            note = sync_.launching && sync_.status.before ? tr("Play with this console's; you are asked again next time.") :
                                   tr("You are asked again next time.");
             break;
-        case Answer::play_anyway:
+        case SyncAnswer::play_anyway:
             title = tr("Play anyway");
             note = tr("With this console's save data; it is synced after the game.");
             if (too_old)
                 note = tr("With this console's save data; it is not synced.");
             break;
-        case Answer::try_again:
+        case SyncAnswer::try_again:
             title = tr("Try again");
             note = tr("Sync the save data once more.");
             break;
-        case Answer::back:
+        case SyncAnswer::back:
             title = tr("Back");
             note = tr("The game does not start.");
             break;
-        case Answer::understood:
+        case SyncAnswer::understood:
             title = tr("Understood");
             note = tr("You are told again at the next sync.");
             break;
@@ -368,16 +364,16 @@ void Launcher::draw_save_sync(Canvas &c, float open)
 
 void Launcher::draw_save_sync_notice(Canvas &c)
 {
-    const float shown = tween::clamp01(sync_timer_.slide.value);
+    const float shown = tween::clamp01(sync_.timer.slide.value);
     if (shown <= 0.01f)
         return;
     gfx::DrawList &list = c.list;
     // Top right, as the update notice; under it when that shows too.
     const float top = release_.notice.slide.value > 0.01f ? 164.0f : 44.0f;
     const Rect panel{1352.0f, top, 520.0f, 108.0f};
-    const bool failed = sync_notice_.stage == SaveSyncStage::failed;
-    const bool fine = !failed && (sync_notice_.outcome == SaveSyncOutcome::uploaded ||
-                                  sync_notice_.outcome == SaveSyncOutcome::downloaded);
+    const bool failed = sync_.notice.stage == SaveSyncStage::failed;
+    const bool fine = !failed && (sync_.notice.outcome == SaveSyncOutcome::uploaded ||
+                                  sync_.notice.outcome == SaveSyncOutcome::downloaded);
     const Color accent = fine ? th().accent : th().warning;
     list.push_opacity(shown);
     list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - shown) * 72.0f * motion(), 0.0f);
@@ -385,26 +381,26 @@ void Launcher::draw_save_sync_notice(Canvas &c)
     // A mark at the left: a disc with an arrow up (to the server) or down (from it).
     const float cx = panel.x + 48.0f;
     const float cy = panel.y + 50.0f;
-    const float tip = sync_notice_.outcome == SaveSyncOutcome::downloaded ? 1.0f : -1.0f;
+    const float tip = sync_.notice.outcome == SaveSyncOutcome::downloaded ? 1.0f : -1.0f;
     list.circle(cx, cy, 20.0f, accent.with_alpha(0.22f));
     list.line(cx, cy - 9.0f * tip, cx, cy + 9.0f * tip, 2.6f, accent);
     list.line(cx - 8.0f, cy + 2.0f * tip, cx, cy + 10.0f * tip, 2.6f, accent);
     list.line(cx + 8.0f, cy + 2.0f * tip, cx, cy + 10.0f * tip, 2.6f, accent);
     std::string title;
-    std::string line = sync_notice_.game;
+    std::string line = sync_.notice.game;
     if (failed)
     {
         title = tr("Save data not backed up");
         line = tr("It is tried again when the menu opens next.");
     }
-    else if (sync_notice_.outcome == SaveSyncOutcome::uploaded)
+    else if (sync_.notice.outcome == SaveSyncOutcome::uploaded)
         title = tr("Save data backed up");
-    else if (sync_notice_.outcome == SaveSyncOutcome::downloaded)
+    else if (sync_.notice.outcome == SaveSyncOutcome::downloaded)
         title = tr("Save data from the server");
-    else if (sync_notice_.outcome == SaveSyncOutcome::no_game)
+    else if (sync_.notice.outcome == SaveSyncOutcome::no_game)
     {
         title = tr("Save data not backed up");
-        line = fill(tr("The server does not have {0}."), {sync_notice_.game});
+        line = fill(tr("The server does not have {0}."), {sync_.notice.game});
     }
     else
         title = tr("Save data left as it was");
@@ -412,7 +408,7 @@ void Launcher::draw_save_sync_notice(Canvas &c)
                 th().title, panel.w - 112.0f);
     text_shrink(c, line, panel.x + 88.0f, baseline(panel.y + 54.0f, 30.0f, th().size_small), th().size_small, th().copy,
                 panel.w - 112.0f);
-    const float left = tween::clamp01(sync_timer_.left / kNoticeSeconds);
+    const float left = tween::clamp01(sync_.timer.left / kNoticeSeconds);
     list.rounded_rect({panel.x + 20.0f, panel.y + panel.h - 12.0f, (panel.w - 40.0f) * left, 3.0f}, 1.5f,
                       accent.with_alpha(0.8f));
     list.pop_transform();

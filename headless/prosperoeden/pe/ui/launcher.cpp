@@ -131,15 +131,8 @@ void Launcher::launch(const std::string &file, const std::string &title, const s
         return;
     }
     // Its save data first, when the profile keeps it on a server.
-    if (services_.save_sync_wanted(file))
+    if (sync_.prepare(file, title, cover))
     {
-        sync_file_ = file;
-        sync_title_ = title;
-        sync_cover_ = cover;
-        sync_launch_ = true;
-        sync_started_ = false;
-        sync_time_ = 0.0f;
-        save_sync_wait_ = 1.0f; // looked at in this frame's update
         dialogs_.show(Modal::save_sync);
         message_.clear();
         cue(Cue::modal_open);
@@ -156,7 +149,12 @@ void Launcher::start_game(const std::string &file, const std::string &title, con
         return;
     }
     selected_game_ = commit_launch(services_, file);
-    if (selected_game_.empty()) { say(tr("Game cannot start now."), true); cue(Cue::error); return; }
+    if (selected_game_.empty())
+    {
+        say(tr("Game cannot start now."), true);
+        cue(Cue::error);
+        return;
+    }
     launch_title_ = title;
     launch_cover_ = cover;
     launch_.start(th().launch_seconds);
@@ -333,7 +331,7 @@ void Launcher::update(float dt)
     users_.rows.update(dt);
     remote_.rows.update(dt);
     remote_.choices.update(dt);
-    sync_rows_.update(dt);
+    sync_.rows.update(dt);
     pair_.rows.update(dt);
     if (!library_.details_read && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
         library_.detail.value > 0.5f)

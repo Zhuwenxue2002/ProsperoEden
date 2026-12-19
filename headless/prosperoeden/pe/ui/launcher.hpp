@@ -9,6 +9,7 @@
 #include "pe/ui/multiplayer_page.hpp"
 #include "pe/ui/navigation.hpp"
 #include "pe/ui/network_pages.hpp"
+#include "pe/ui/save_sync_dialog.hpp"
 #include "pe/ui/services.hpp"
 #include "pe/ui/settings_pages.hpp"
 #include "pe/ui/update_dialog.hpp"
@@ -287,6 +288,8 @@ class Launcher
     // ---- save sync (save_sync.cpp) ----
     // Looks at the sync a few times a second: the game starts once its save data is in step, a
     // conflict opens the dialog, and the end of a sync after a game shows at the top right.
+    void show_sync_question();
+    void finish_sync_launch();
     void poll_save_sync(float dt);
     void press_save_sync(Key key);
     void draw_save_sync(Canvas &c, float open);
@@ -367,18 +370,7 @@ class Launcher
     DownloadsPage remote_{services_};
     PairingPage pair_{services_};
 
-    // save sync
-    SaveSync save_sync_;            // as last looked at
-    float save_sync_wait_ = 0.0f;
-    std::string sync_file_;         // the game that starts once its save data is in step
-    std::string sync_title_;
-    std::string sync_cover_;
-    bool sync_launch_ = false;      // the dialog is for a game about to start
-    bool sync_started_ = false;     // its sync was asked for (after the one before it ended)
-    ListView sync_rows_;            // the answers to a conflict or a failure
-    float sync_time_ = 0.0f;
-    SaveSync sync_notice_;          // what the notice at the top right says
-    NoticeTimer sync_timer_;
+    SaveSyncDialog sync_{services_};
 };
 
 } // namespace pe::ui

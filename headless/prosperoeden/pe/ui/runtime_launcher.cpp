@@ -7,6 +7,7 @@
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
 #include "pe/ui/launch_commit.hpp"
+#include "pe/ui/launch_sync.hpp"
 #include "pe/audio/wav.hpp"
 #include "pe/core/file.hpp"
 #include "pe/core/log.hpp"
@@ -26,6 +27,8 @@ extern "C" {
 #include <limits>
 #include <map>
 #include <set>
+#include <string_view>
+#include <utility>
 #include <sys/stat.h>
 
 namespace pe::ui {
@@ -179,7 +182,9 @@ struct RuntimeLauncher::Impl {
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
-    std::string launch_file, launch_profile; bool sync_started{}, first_start{}, picker{}, exit_update{};
+    LaunchSync launch_sync{services};
+    std::string launch_profile;
+    bool first_start{}, picker{}, exit_update{};
     int picker_row{}, draw_commands{}; float time{}, poll{}, catalog_poll{}; std::uint64_t source_generation{}; gfx::DrawList* drawing{};
     Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
         : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
@@ -740,25 +745,30 @@ struct RuntimeLauncher::Impl {
     }
 
     void answer_save_sync(const Json& args) {
+        static constexpr std::pair<std::string_view, SyncAnswer> answers[]{
+            {"console", SyncAnswer::keep_console},
+            {"server", SyncAnswer::take_server},
+            {"neither", SyncAnswer::change_nothing},
+            {"retry", SyncAnswer::try_again},
+            {"play_anyway", SyncAnswer::play_anyway},
+        };
         const auto choice = args.at("choice").get<std::string>();
         const auto status = services.save_sync();
-        if (status.stage == SaveSyncStage::conflict) {
-            if (choice == "console") return services.choose_save_data(SaveChoice::console);
-            if (choice == "server") return services.choose_save_data(SaveChoice::server);
-            if (choice == "neither") return services.choose_save_data(SaveChoice::neither);
-        }
-        if (status.stage == SaveSyncStage::failed && !launch_file.empty() &&
-            (choice == "retry" || choice == "play_anyway")) {
-            services.end_save_sync();
-            if (choice == "retry") {
-                services.start_save_sync(launch_file, true);
-                sync_started = true;
-            } else {
-                launch["stage"] = "ready";
-            }
+        for (const auto& [name, answer] : answers) {
+            if (choice != name) continue;
+            const auto result = launch_sync.answer(status.stage, answer);
+            if (result == LaunchSync::Result::unavailable) break;
+            if (result == LaunchSync::Result::ready) launch["stage"] = "ready";
             return;
         }
         throw std::runtime_error("Unavailable save-sync answer");
+    }
+
+    void advance_launch() {
+        if (launch.value("stage", "idle") != "syncing") return;
+        auto status = services.save_sync();
+        if (launch_sync.advance(status)) launch["stage"] = "ready";
+        launch["sync"] = status;
     }
 
     bool launcher_update_action(Pack& p, const std::string& name, const Json& args) {
@@ -802,17 +812,15 @@ struct RuntimeLauncher::Impl {
         const auto& g = game(args);
         if (g.remote || !launch_available(services, g.file) || launch.value("stage", "idle") != "idle")
             throw std::runtime_error("Game cannot start now");
-        launch_file = g.file;
         launch_profile = current_profile();
-        sync_started = false;
-        launch = {{"stage", services.save_sync_wanted(g.file) ? "syncing" : "ready"},
+        launch = {{"stage", launch_sync.prepare(g.file) ? "syncing" : "ready"},
                   {"game", g.file}, {"title", g.name}};
     }
 
     void finish_launch() {
         if (launch.value("stage", "idle") != "ready" || launch_profile != current_profile())
             throw std::runtime_error("Launch is not ready");
-        selected = commit_launch(services, launch_file);
+        selected = commit_launch(services, launch_sync.file());
         if (selected.empty()) throw std::runtime_error("Game or room state changed before launch");
         launch["stage"] = "committed";
     }
@@ -934,9 +942,8 @@ struct RuntimeLauncher::Impl {
         } else if (name == "launch.request") {
             request_launch(args);
         } else if (name == "launch.cancel") {
-            services.stop_save_sync();
+            launch_sync.cancel();
             launch = {{"stage", "idle"}};
-            launch_file.clear();
         } else if (name == "launch.commit") {
             finish_launch();
         } else if (name == "update.start") {
@@ -1111,12 +1118,7 @@ struct RuntimeLauncher::Impl {
             if(mixer && !(*it)->audio_fence) (*it)->audio_fence=mixer->stop_all_fenced();
             if(!mixer || ((*it)->audio_fence && mixer->completed_fence()>=(*it)->audio_fence)) it=retired.erase(it); else ++it;
         }
-        if(launch.value("stage","idle")=="syncing") {
-            auto status=services.save_sync();
-            if(!sync_started && status.stage!=SaveSyncStage::working && status.stage!=SaveSyncStage::conflict) { services.start_save_sync(launch_file,true); sync_started=true; status=services.save_sync(); }
-            if(sync_started && status.before && status.stage==SaveSyncStage::done) { services.end_save_sync(); launch["stage"]="ready"; }
-            launch["sync"]=status;
-        }
+        advance_launch();
         finish_update_close();sync_update_view();
         if(updates_page || commit_started) return;
         if(pack) {
