@@ -239,8 +239,6 @@ void Launcher::press(Key key)
         return press_game_options(key);
     if (modal_ == Modal::mapping)
         return press_mapping(key);
-    if (modal_ == Modal::menu_mapping)
-        return press_menu_mapping(key);
     if (modal_ == Modal::shortcuts)
         return press_shortcuts(key);
     if (modal_ == Modal::hud)
@@ -408,7 +406,7 @@ void Launcher::update(float dt)
     grid_x_.update(dt, t.cursor_spring);
     grid_y_.update(dt, t.cursor_spring);
     pane_.target = modal_ == Modal::game_options || modal_ == Modal::mods || modal_ == Modal::cheats ||
-                           (modal_ == Modal::mapping && mapping_for_game_) ? 1.0f : 0.0f;
+                           (modal_ == Modal::mapping && mapping_target_ == MappingTarget::game) ? 1.0f : 0.0f;
     pane_.update(dt, 18.0f);
     settings_.update(dt);
     files_.update(dt);
@@ -424,7 +422,6 @@ void Launcher::update(float dt)
     cheat_rows_.update(dt);
     option_rows_.update(dt);
     mapping_rows_.update(dt);
-    menu_mapping_rows_.update(dt);
     room_rows_.update(dt);
     hud_rows_.update(dt);
     profile_rows_.update(dt);
@@ -765,7 +762,7 @@ void Launcher::draw(gfx::DrawList &list)
     // A game's settings are a page of their own over the Library, beside the rail; its button
     // mapping is a dialog over that page.
     const float opened = tween::clamp01(modal_open_.value);
-    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_for_game_;
+    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_target_ == MappingTarget::game;
     const bool page = modal_shown_ == Modal::game || modal_shown_ == Modal::mods || modal_shown_ == Modal::cheats ||
                       modal_shown_ == Modal::game_options || mapping_of_game;
     if (page)
@@ -780,8 +777,6 @@ void Launcher::draw(gfx::DrawList &list)
         list.rounded_rect(kScreen, 0.0f, th().scrim.with_alpha(0.72f * opened));
         if (modal_shown_ == Modal::mapping)
             draw_mapping(c, opened);
-        else if (modal_shown_ == Modal::menu_mapping)
-            draw_menu_mapping(c, opened);
         else if (modal_shown_ == Modal::shortcuts)
             draw_shortcuts(c, opened);
         else if (modal_shown_ == Modal::hud)

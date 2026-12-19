@@ -159,16 +159,6 @@ constexpr float kAccentRowHeight = 72.0f;
 constexpr int kAccentRowsShown = 6;
 constexpr Rect kAccentWindow{592.0f, kVideoRowsTop, 736.0f,
                              kAccentRowPitch * (kAccentRowsShown - 1) + kAccentRowHeight};
-// The Controls rows, in order.
-enum ControlRow : int
-{
-    kControlVibration,
-    kControlStrength,
-    kControlMapping,
-    kControlMenuKeys,
-    kControlShortcuts, // the fixed in-game shortcuts, a read-only list
-    kControlRows,
-};
 // The sizes of Preferences::output, as every language writes them.
 constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
 // Settings > Performance > Memory: what the guest's kernel is told the console has
@@ -921,18 +911,10 @@ void Launcher::press_dialog(Key key)
         break;
     }
     case Modal::controls:
-        if (option_ == kControlMapping)
+        if (option_ == kControlMapping || option_ == kControlMenuKeys)
         {
-            // The button mapping has its own list (game_options.cpp).
             if (activate)
-                open_mapping(false);
-            return;
-        }
-        if (option_ == kControlMenuKeys)
-        {
-            // The menu's own buttons have their own list (game_options.cpp).
-            if (activate)
-                open_menu_mapping();
+                open_mapping(option_ == kControlMapping ? MappingTarget::all_games : MappingTarget::menu);
             return;
         }
         if (option_ == kControlShortcuts)

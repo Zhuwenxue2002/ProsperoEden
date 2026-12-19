@@ -406,13 +406,16 @@ void Launcher::update_game_options()
     }
     GameSettings next = game_settings_;
     next.rng_seed = *answer;
-    const bool saved =
-        services_.set_game_settings(games_[static_cast<std::size_t>(library_.selected)].title_id, next);
-    if (saved)
-        game_settings_ = next;
-    say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
-        !saved);
-    cue(saved ? Cue::toggle : Cue::error);
+    report_game_save(save_game_settings(next));
+}
+
+bool Launcher::save_game_settings(const GameSettings &next)
+{
+    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    if (!services_.set_game_settings(game.title_id, next))
+        return false;
+    game_settings_ = next;
+    return true;
 }
 
 void Launcher::press_game_options(Key key)
@@ -424,7 +427,6 @@ void Launcher::press_game_options(Key key)
             seed_edit_stop_ = true;
         return;
     }
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
     const std::vector<Option> rows = options(game_options_, game_settings_, prefs_, services_, {hertz(0), hertz(1)});
     switch (key)
     {
@@ -456,7 +458,7 @@ void Launcher::press_game_options(Key key)
     // The game's own mapping is edited in its own list.
     if (game_options_ == category_controls && row == kMappingRow && key == Key::cross && option.value >= 0)
     {
-        open_mapping(true);
+        open_mapping(MappingTarget::game);
         return;
     }
     // The seed is typed.
@@ -479,9 +481,7 @@ void Launcher::press_game_options(Key key)
                           ? (option.value + 1 + step + count + 1) % (count + 1) - 1
                           : (option.value + step + count) % count;
     const GameSettings next = with_option(game_settings_, game_options_, row, value, prefs_);
-    const bool saved = services_.set_game_settings(game.title_id, next);
-    if (saved)
-        game_settings_ = next;
+    const bool saved = save_game_settings(next);
     // 120 Hz is a request: the display has the last word.
     const bool fast = saved && game_options_ == category_video && row == kRefreshRow &&
                       (game_settings_.refresh >= 0 ? game_settings_.refresh : prefs_.refresh) == 1;
@@ -572,12 +572,12 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
 
 // ---------------------------------------------------------------- the button mapping
 
-void Launcher::open_mapping(bool for_game)
+void Launcher::open_mapping(MappingTarget target)
 {
-    mapping_for_game_ = for_game;
+    mapping_target_ = target;
     mapping_rows_.visible = kRowsShown;
     mapping_rows_.pitch = kRowPitch;
-    mapping_rows_.reset(kGameButtons, 0);
+    mapping_rows_.reset(target == MappingTarget::menu ? kMenuActions : kGameButtons, 0);
     modal_ = modal_shown_ = Modal::mapping;
     message_.clear();
     cue(Cue::open);
@@ -585,13 +585,12 @@ void Launcher::open_mapping(bool for_game)
 
 void Launcher::press_mapping(Key key)
 {
-    ButtonMapping mapping = mapping_for_game_ ? game_settings_.mapping : prefs_.mapping;
-    const int row = std::clamp(mapping_rows_.selected, 0, kGameButtons - 1);
+    const bool menu = mapping_target_ == MappingTarget::menu;
+    const bool for_game = mapping_target_ == MappingTarget::game;
     switch (key)
     {
     case Key::circle:
-        // Back to where the mapping was opened: the game's Controls, or Settings > Controls.
-        if (mapping_for_game_)
+        if (for_game)
         {
             modal_ = modal_shown_ = Modal::game_options;
             option_ = option_rows_.selected;
@@ -599,7 +598,7 @@ void Launcher::press_mapping(Key key)
         else
         {
             modal_ = modal_shown_ = Modal::controls;
-            option_ = 2;
+            option_ = menu ? kControlMenuKeys : kControlMapping;
             option_cursor_.snap(dialog_row_top(Modal::controls, option_));
         }
         message_.clear();
@@ -614,61 +613,65 @@ void Launcher::press_mapping(Key key)
         }
         return;
     case Key::square:
-        // Every game button back on its usual DualSense button.
-        mapping = kDefaultMapping;
-        break;
     case Key::left:
     case Key::right:
     case Key::cross:
-    {
-        // The next DualSense button; the game button that had it takes this one's.
-        const int step = key == Key::left ? -1 : 1;
-        const int pad = (mapping[static_cast<std::size_t>(row)] + step + kPadButtons) % kPadButtons;
-        mapping = assign_button(mapping, row, pad);
         break;
-    }
     default:
         return;
     }
-    bool saved = false;
-    if (mapping_for_game_)
+
+    // Square resets the whole mapping. Otherwise cycle only the selected row and swap
+    // its old button with the row that held the new one.
+    const auto change = [&](const auto &binding, const auto &defaults, int buttons, auto assign)
+    {
+        if (key == Key::square)
+            return defaults;
+        const int row = std::clamp(mapping_rows_.selected, 0, static_cast<int>(binding.size()) - 1);
+        const int step = key == Key::left ? -1 : 1;
+        const int pad = (binding[static_cast<std::size_t>(row)] + step + buttons) % buttons;
+        return assign(binding, row, pad);
+    };
+    if (for_game)
     {
         GameSettings next = game_settings_;
         next.own_mapping = true;
-        next.mapping = mapping;
-        const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-        saved = services_.set_game_settings(game.title_id, next);
-        if (saved)
-            game_settings_ = next;
-        say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
-            !saved);
+        next.mapping = change(next.mapping, kDefaultMapping, kPadButtons, assign_button);
+        return report_game_save(save_game_settings(next));
     }
+
+    const Preferences before = prefs_;
+    if (menu)
+        prefs_.menu_bind = change(prefs_.menu_bind, kDefaultMenuBinding, kMenuActions, assign_menu);
     else
-    {
-        const Preferences before = prefs_;
-        prefs_.mapping = mapping;
-        saved = save_preferences();
-        if (!saved)
-            prefs_ = before;
-    }
+        prefs_.mapping = change(prefs_.mapping, kDefaultMapping, kPadButtons, assign_button);
+    const bool saved = save_preferences();
+    if (!saved)
+        prefs_ = before;
     cue(saved ? Cue::toggle : Cue::error);
 }
 
 void Launcher::draw_mapping(Canvas &c, float open)
 {
+    static constexpr const char *kMenuActionNames[kMenuActions] = {
+        TR("Select"), TR("Back"), TR("Secondary"), TR("Game settings")};
+    const bool menu = mapping_target_ == MappingTarget::menu;
+    const bool for_game = mapping_target_ == MappingTarget::game;
+    const ButtonMapping &mapping = for_game ? game_settings_.mapping : prefs_.mapping;
+    const char *const *names = menu ? kMenuActionNames : kGameButtonNames;
+    const int buttons = menu ? kMenuActions : kPadButtons;
     gfx::DrawList &list = c.list;
     list.push_opacity(open);
     list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
                         (1.0f - open) * 26.0f * motion());
     glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
-    text_shrink(c, tr("Button mapping"), 592.0f, baseline(218.0f, 62.0f, th().size_display), th().size_display,
-                th().title, 736.0f);
-    const Game *game = mapping_for_game_ && !games_.empty() ?
-                           &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
-    text_fit(c, game != nullptr ? game->name : std::string{tr("For every controller. A game can have its own.")},
-             592.0f, baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
+    text_shrink(c, menu ? tr("Menu keybinds") : tr("Button mapping"), 592.0f,
+                baseline(218.0f, 62.0f, th().size_display), th().size_display, th().title, 736.0f);
+    const std::string caption = menu ? tr("Which face button does what in the menu.") :
+        for_game && !games_.empty() ? games_[static_cast<std::size_t>(library_.selected)].name :
+                                      tr("For every controller. A game can have its own.");
+    text_fit(c, caption, 592.0f, baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
 
-    const ButtonMapping &mapping = mapping_for_game_ ? game_settings_.mapping : prefs_.mapping;
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
     { return kRowsTop + static_cast<float>(row) * kRowPitch - mapping_rows_.scroll(); };
@@ -683,149 +686,24 @@ void Launcher::draw_mapping(Canvas &c, float open)
     for (int row = mapping_rows_.first_row(); row <= mapping_rows_.last_row(); ++row)
     {
         const float top = row_top(row);
-        const int pad = mapping[static_cast<std::size_t>(row)];
-        const bool usual = pad == kDefaultMapping[static_cast<std::size_t>(row)];
+        const auto index = static_cast<std::size_t>(row);
+        const int pad = menu ? prefs_.menu_bind[index] : mapping[index];
+        const bool usual = pad == (menu ? kDefaultMenuBinding[index] : kDefaultMapping[index]);
+        const int button = std::clamp(pad, 0, buttons - 1);
         list.push_opacity(mapping_rows_.row_alpha(row, kRowHeight));
-        // The game's button, and the DualSense button that presses it (brighter when moved).
-        const float taken = chooser(c, tr(kPadButtonNames[std::clamp(pad, 0, kPadButtons - 1)]), 1296.0f,
+        const float taken = chooser(c, tr(kPadButtonNames[button]), 1296.0f,
                                     baseline(top, kRowHeight, th().size_text),
                                     row == mapping_rows_.selected ? 1.0f : 0.0f,
                                     usual ? th().accent_pale : th().accent);
-        // The button itself before its name.
-        const Pad mark = kPadButtonMarks[std::clamp(pad, 0, kPadButtons - 1)];
+        const Pad mark = kPadButtonMarks[button];
         const float mark_width = pad_width(mark, 32.0f);
         draw_pad(c, mark, 1296.0f - taken - 16.0f - mark_width, top + kRowHeight * 0.5f, 32.0f);
-        text_shrink(c, tr(kGameButtonNames[row]), 628.0f, baseline(top, kRowHeight, th().size_text),
+        text_shrink(c, tr(names[row]), 628.0f, baseline(top, kRowHeight, th().size_text),
                     th().size_text, th().value, 664.0f - taken - 16.0f - mark_width - 28.0f);
         list.pop_opacity();
     }
     list.pop_clip();
     scrollbar(c, mapping_rows_, 1340.0f, kWindow.y, kWindow.h);
-
-    if (!message_.empty())
-    {
-        notice_block(c, message_, 592.0f, kHints - 6.0f, th().size_small, 26.0f,
-                     message_warning_ ? th().warning : th().accent_pale, 736.0f, 2, message_warning_);
-    }
-    else
-    {
-        static constexpr Hint kHintsRow[] = {{Pad::updown, TR("Select")},
-                                             {Pad::leftright, TR("Change")},
-                                             {Pad::square, TR("Reset")},
-                                             {Pad::circle, TR("Back")}};
-        draw_menu_hints(c, kHintsRow, 4, 592.0f, kHints, th().copy, 736.0f);
-    }
-    list.pop_transform();
-    list.pop_opacity();
-}
-
-void Launcher::open_menu_mapping()
-{
-    menu_mapping_rows_.visible = kRowsShown;
-    menu_mapping_rows_.pitch = kRowPitch;
-    menu_mapping_rows_.reset(kMenuActions, 0);
-    modal_ = modal_shown_ = Modal::menu_mapping;
-    message_.clear();
-    cue(Cue::open);
-}
-
-void Launcher::press_menu_mapping(Key key)
-{
-    MenuBinding binding = prefs_.menu_bind;
-    const int row = std::clamp(menu_mapping_rows_.selected, 0, kMenuActions - 1);
-    switch (key)
-    {
-    case Key::circle:
-        // Back to Settings > Controls, on the Menu keybinds row.
-        modal_ = modal_shown_ = Modal::controls;
-        option_ = 3; // the Menu keybinds row (settings.cpp's ControlRow)
-        option_cursor_.snap(dialog_row_top(Modal::controls, option_));
-        message_.clear();
-        cue(Cue::back);
-        return;
-    case Key::up:
-    case Key::down:
-        if (menu_mapping_rows_.move(key == Key::down ? 1 : -1))
-        {
-            message_.clear();
-            cue(Cue::focus);
-        }
-        return;
-    case Key::square:
-        // Every action back on its usual face button.
-        binding = kDefaultMenuBinding;
-        break;
-    case Key::left:
-    case Key::right:
-    case Key::cross:
-    {
-        // The next face button; the action that had it takes this one's old one.
-        const int step = key == Key::left ? -1 : 1;
-        const int pad = (binding[static_cast<std::size_t>(row)] + step + kMenuActions) % kMenuActions;
-        binding = assign_menu(binding, row, pad);
-        break;
-    }
-    default:
-        return;
-    }
-    const Preferences before = prefs_;
-    prefs_.menu_bind = binding;
-    const bool saved = save_preferences();
-    if (!saved)
-        prefs_ = before;
-    cue(saved ? Cue::toggle : Cue::error);
-}
-
-void Launcher::draw_menu_mapping(Canvas &c, float open)
-{
-    // The four core menu actions, in the binding's order (services.hpp).
-    static constexpr const char *kMenuActionNames[kMenuActions] = {
-        TR("Select"), TR("Back"), TR("Secondary"), TR("Game settings")};
-    gfx::DrawList &list = c.list;
-    list.push_opacity(open);
-    list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
-                        (1.0f - open) * 26.0f * motion());
-    glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
-    text_shrink(c, tr("Menu keybinds"), 592.0f, baseline(218.0f, 62.0f, th().size_display), th().size_display,
-                th().title, 736.0f);
-    text_fit(c, std::string{tr("Which face button does what in the menu.")}, 592.0f,
-             baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
-
-    const MenuBinding &binding = prefs_.menu_bind;
-    list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
-    const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - menu_mapping_rows_.scroll(); };
-    for (int row = menu_mapping_rows_.first_row(); row <= menu_mapping_rows_.last_row(); ++row)
-    {
-        list.push_opacity(menu_mapping_rows_.row_alpha(row, kRowHeight));
-        plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
-        list.pop_opacity();
-    }
-    plate_focus(c, row_plate(),
-                {592.0f, kRowsTop + menu_mapping_rows_.cursor() - menu_mapping_rows_.scroll(), 736.0f,
-                 kRowHeight},
-                1.0f);
-    for (int row = menu_mapping_rows_.first_row(); row <= menu_mapping_rows_.last_row(); ++row)
-    {
-        const float top = row_top(row);
-        const int pad = binding[static_cast<std::size_t>(row)];
-        const bool usual = pad == kDefaultMenuBinding[static_cast<std::size_t>(row)];
-        list.push_opacity(menu_mapping_rows_.row_alpha(row, kRowHeight));
-        // The face button that presses this action (brighter when moved).
-        const float taken = chooser(c, tr(kPadButtonNames[std::clamp(pad, 0, kMenuActions - 1)]), 1296.0f,
-                                    baseline(top, kRowHeight, th().size_text),
-                                    row == menu_mapping_rows_.selected ? 1.0f : 0.0f,
-                                    usual ? th().accent_pale : th().accent);
-        // The button itself before its name.
-        const Pad mark = kPadButtonMarks[std::clamp(pad, 0, kMenuActions - 1)];
-        const float mark_width = pad_width(mark, 32.0f);
-        draw_pad(c, mark, 1296.0f - taken - 16.0f - mark_width, top + kRowHeight * 0.5f, 32.0f);
-        text_shrink(c, tr(kMenuActionNames[row]), 628.0f, baseline(top, kRowHeight, th().size_text),
-                    th().size_text, th().value, 664.0f - taken - 16.0f - mark_width - 28.0f);
-        list.pop_opacity();
-    }
-    list.pop_clip();
-    scrollbar(c, menu_mapping_rows_, 1340.0f, kWindow.y, kWindow.h);
 
     if (!message_.empty())
     {
