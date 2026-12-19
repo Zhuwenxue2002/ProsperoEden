@@ -3,6 +3,7 @@
 #include "romm_client.h"
 
 #include "remote/http.h"
+#include "remote/json_fields.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,6 +14,8 @@ namespace Eden::Remote::Romm {
 namespace {
 
 using Json = nlohmann::json;
+using JsonFields::Number;
+using JsonFields::Text;
 
 // Games asked for per page of /api/roms, and the most pages read.
 constexpr int kPage = 200;
@@ -33,22 +36,9 @@ std::string Lower(std::string text) {
     return text;
 }
 
-std::string Text(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
-}
-
 bool Flag(const Json& object, const char* key) {
     const auto found = object.find(key);
     return found != object.end() && found->is_boolean() && found->get<bool>();
-}
-
-std::int64_t Number(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    if (found == object.end()) return 0;
-    if (found->is_number_integer()) return found->get<std::int64_t>();
-    if (found->is_number_unsigned()) return static_cast<std::int64_t>(found->get<std::uint64_t>());
-    return 0;
 }
 
 struct Memory {
@@ -69,17 +59,26 @@ int MemoryStop(void* user) {
     return memory.stopped != nullptr && *memory.stopped && (*memory.stopped)() ? 1 : 0;
 }
 
-// A GET into memory; the transfer's result, as remote_http_get gives it.
-int Request(const std::string& url, const char* authorization, long timeout_ms, Memory& memory,
-            remote_http_result* result) {
-    remote_http_request request{};
-    request.url = url.c_str();
-    request.authorization = authorization;
-    request.timeout_ms = timeout_ms;
+// All in-memory answers share the size limit and cancellation logic. The caller
+// decides which HTTP statuses are acceptable and whether to report errors.
+bool Receive(remote_http_request request, std::size_t limit, const Stopped& stopped, Client::Answer* answer,
+             std::string* error) {
+    Memory memory{{}, limit, &stopped};
     request.sink = MemoryTake;
     request.stop = MemoryStop;
     request.user = &memory;
-    return remote_http_get(&request, result);
+    remote_http_result result{};
+    if (remote_http_run(&request, &result) != 0) {
+        if (error) {
+            if (MemoryStop(&memory)) *error = "Stopped";
+            else if (result.stopped) *error = "The server's answer is too large";
+            else *error = result.error;
+        }
+        return false;
+    }
+    answer->status = result.status;
+    answer->body = std::move(memory.body);
+    return true;
 }
 
 } // namespace
@@ -127,42 +126,32 @@ std::string Client::StatusError(int status, const std::string& path) const {
 }
 
 bool Client::Get(const std::string& path, const Stopped& stopped, std::string* body, std::string* error) const {
-    Memory memory;
-    memory.limit = kMostJson;
-    memory.stopped = &stopped;
-    remote_http_result result{};
-    if (Request(url_ + path, authorization_.c_str(), 60000, memory, &result) != 0) {
-        *error = MemoryStop(&memory) ? "Stopped" : result.stopped ? "The server's answer is too large" : result.error;
+    Answer answer;
+    if (!Send(nullptr, path, {}, &answer, error, stopped)) return false;
+    if (answer.status != 200) {
+        *error = StatusError(answer.status, path);
         return false;
     }
-    if (result.status != 200) {
-        *error = StatusError(result.status, path);
-        return false;
-    }
-    *body = std::move(memory.body);
+    *body = std::move(answer.body);
     return true;
 }
 
 bool Client::Fetch(const std::string& path_or_url, std::size_t limit, const Stopped& stopped, std::string* body) const {
     // The server's own files may need the sign-in; another site's (IGDB) never gets it.
     const bool own = !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://");
-    Memory memory;
-    memory.limit = limit;
-    memory.stopped = &stopped;
-    remote_http_result result{};
-    if (Request(own ? url_ + path_or_url : path_or_url, own ? authorization_.c_str() : nullptr, 30000, memory,
-                &result) != 0 ||
-        result.status != 200)
-        return false;
-    *body = std::move(memory.body);
+    const std::string url = own ? url_ + path_or_url : path_or_url;
+    remote_http_request request{};
+    request.url = url.c_str();
+    request.authorization = own ? authorization_.c_str() : nullptr;
+    request.timeout_ms = 30000;
+    Answer answer;
+    if (!Receive(request, limit, stopped, &answer, nullptr) || answer.status != 200) return false;
+    *body = std::move(answer.body);
     return true;
 }
 
 bool Client::Send(const char* method, const std::string& path, const std::string& body, Answer* answer,
                   std::string* error, const Stopped& stopped) const {
-    Memory memory;
-    memory.limit = kMostJson;
-    memory.stopped = &stopped;
     const std::string url = url_ + path;
     remote_http_request request{};
     request.url = url.c_str();
@@ -174,24 +163,11 @@ bool Client::Send(const char* method, const std::string& path, const std::string
         request.body_size = body.size();
         request.content_type = "application/json";
     }
-    request.sink = MemoryTake;
-    request.stop = MemoryStop;
-    request.user = &memory;
-    remote_http_result result{};
-    if (remote_http_run(&request, &result) != 0) {
-        *error = MemoryStop(&memory) ? "Stopped" : result.stopped ? "The server's answer is too large" : result.error;
-        return false;
-    }
-    answer->status = result.status;
-    answer->body = std::move(memory.body);
-    return true;
+    return Receive(request, kMostJson, stopped, answer, error);
 }
 
 bool Client::Upload(const char* method, const std::string& path, const std::string& field, const std::string& file,
                     const std::string& name, Answer* answer, std::string* error, const Stopped& stopped) const {
-    Memory memory;
-    memory.limit = kMostJson;
-    memory.stopped = &stopped;
     const std::string url = url_ + path;
     remote_http_request request{};
     request.url = url.c_str();
@@ -200,17 +176,7 @@ bool Client::Upload(const char* method, const std::string& path, const std::stri
     request.file_field = field.c_str();
     request.file_path = file.c_str();
     request.file_name = name.c_str();
-    request.sink = MemoryTake;
-    request.stop = MemoryStop;
-    request.user = &memory;
-    remote_http_result result{};
-    if (remote_http_run(&request, &result) != 0) {
-        *error = MemoryStop(&memory) ? "Stopped" : result.stopped ? "The server's answer is too large" : result.error;
-        return false;
-    }
-    answer->status = result.status;
-    answer->body = std::move(memory.body);
-    return true;
+    return Receive(request, kMostJson, stopped, answer, error);
 }
 
 namespace {
@@ -354,7 +320,7 @@ bool ParsePage(const std::string& text, std::vector<SourceGame>* games, std::siz
                 SourceFile file;
                 file.id = std::to_string(Number(entry, "id"));
                 file.name = Text(entry, "file_name");
-                file.size = static_cast<std::uint64_t>(std::max<std::int64_t>(Number(entry, "file_size_bytes"), 0));
+                file.size = JsonFields::FileSize(entry);
                 std::string category = Lower(Text(entry, "category"));
                 if (category.empty() && (!entry.contains("is_top_level") || Flag(entry, "is_top_level"))) category = "game";
                 if (category == "game") file.kind = FileKind::game;

@@ -3,6 +3,8 @@
 #include "save_sync.h"
 
 #include "remote/backends.h"
+#include "remote/file_io.h"
+#include "remote/json_fields.h"
 #include "remote/remote.h"
 
 #include <algorithm>
@@ -65,28 +67,8 @@ InStep Synced(const std::string& folder, const std::string& server, const std::s
     const nlohmann::json synced = SyncedFile(folder, server);
     const auto found = synced["games"].find(title);
     if (found == synced["games"].end() || !found->is_object()) return {};
-    const auto text = [&](const char* key) {
-        const auto value = found->find(key);
-        return value != found->end() && value->is_string() ? value->get<std::string>() : std::string{};
-    };
-    return {text("console"), text("store"), text("game")};
-}
-
-// A file written whole or not at all: to a file beside it, then put in its place.
-bool WriteWhole(const std::string& file, const std::string& text) {
-    const std::string staged = file + ".tmp";
-    {
-        std::ofstream out(staged, std::ios::binary | std::ios::trunc);
-        out << text;
-        out.close();
-        if (!out) {
-            std::remove(staged.c_str());
-            return false;
-        }
-    }
-    if (std::rename(staged.c_str(), file.c_str()) == 0) return true;
-    std::remove(staged.c_str());
-    return false;
+    using JsonFields::Text;
+    return {Text(*found, "console"), Text(*found, "store"), Text(*found, "game")};
 }
 
 void KeepSynced(const std::string& folder, const std::string& server, const std::string& title, const InStep& now) {

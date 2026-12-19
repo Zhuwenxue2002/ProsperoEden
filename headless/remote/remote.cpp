@@ -4,7 +4,9 @@
 #include "remote.h"
 
 #include "backends.h"
+#include "file_io.h"
 #include "ftp.h"
+#include "json_fields.h"
 #include "stream_check.h"
 
 #include <algorithm>
@@ -21,7 +23,6 @@
 #include <string_view>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -40,6 +41,7 @@ namespace Eden::Remote {
 namespace {
 
 using Json = nlohmann::json;
+using JsonFields::Text;
 using Clock = std::chrono::steady_clock;
 
 // A list is read again when the menu opens this long after the last time.
@@ -200,18 +202,6 @@ bool WriteFile(const std::string& path, const std::string& data) {
         return false;
     }
     return true;
-}
-
-std::string ReadFile(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
-
-std::string Text(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
 }
 
 std::uint64_t Unsigned(const Json& object, const char* key) {
