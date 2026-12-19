@@ -306,7 +306,7 @@ void Launcher::draw_settings(Canvas &c)
         prefs_.mute ? tr("Muted") : percent(prefs_.volume),
         prefs_.vibration ? tr("Vibration on") : tr("Vibration off"),
         prefs_.large_text || prefs_.high_contrast || prefs_.reduce_motion ? tr("On") : tr("Off"),
-        prefs_.detailed_logging ? tr("Detailed logs on") : home_.setup_ready ? tr("Ready") : tr("Needs attention"),
+        prefs_.detailed_logging ? tr("Detailed logs on") : home_.info.setup_ready ? tr("Ready") : tr("Needs attention"),
         short_path(services_.files_folder(), 28),
         !sources_.configured ? std::string{tr("Not set up")} :
         sources_.list.size() == 1 ? sources_.list.front().name :
@@ -466,7 +466,7 @@ void Launcher::draw_settings(Canvas &c)
     }
     static constexpr Hint kHints[] = {
         {Pad::cross, TR("Select")}, {Pad::options, TR("Launcher")}, {Pad::circle, TR("Back")}, {Pad::l1, TR("Sections"), Pad::r1}};
-    draw_footer(c, kHints, 4, home_.system_status);
+    draw_footer(c, kHints, 4, home_.info.system_status);
 }
 
 std::string performance_name(int row)
@@ -538,9 +538,9 @@ int Launcher::dialog_rows(Modal modal) const
         // data in builds that move saves.
         // A game a download source has can be deleted from the console (and downloaded again).
         return (services_.save_transfer_available() ? 10 : 9) +
-               (library_.selected < static_cast<int>(games_.size()) &&
-                        !games_[static_cast<std::size_t>(library_.selected)].sources.empty() &&
-                        !games_[static_cast<std::size_t>(library_.selected)].remote ? 1 : 0);
+               (library_.list.selected < static_cast<int>(library_.games.size()) &&
+                        !library_.selected().sources.empty() &&
+                        !library_.selected().remote ? 1 : 0);
     case Modal::controls:     // vibration, its strength, the button mapping, the menu's own buttons
         return kControlRows;
     case Modal::diagnostics:  // detailed logging, logs written at once, update notices

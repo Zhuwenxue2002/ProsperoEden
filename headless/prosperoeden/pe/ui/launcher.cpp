@@ -40,17 +40,17 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     read_profiles();
     read_home();
     menu_language_generation_ = pe::catalog().generation();
-    home_session_ = session_line(home_.last_title_id);
-    home_focus_ = 0;
-    home_springs_[0].snap(1.0f);
+    home_.session = session_line(home_.info.last_title_id);
+    home_.focus = 0;
+    home_.highlights[0].snap(1.0f);
     nav_.active[0].snap(1.0f);
     settings_.wrap = false;
     settings_.visible = th().list_settings ? 10 : 13;
     settings_.pitch = th().list_settings ? 84.0f : 88.0f;
     settings_.reset(13, 0);
     section_.snap(1.0f);
-    detail_.snap(1.0f);
-    cue(home_.launch_failed ? Cue::notify : first_start ? Cue::welcome : Cue::resume);
+    library_.detail.snap(1.0f);
+    cue(home_.info.launch_failed ? Cue::notify : first_start ? Cue::welcome : Cue::resume);
     opening_on_ = first_start && textures_.splash() != 0;
     start_scan();
 }
@@ -61,11 +61,8 @@ Launcher::~Launcher()
     if (room_directory_request_.valid()) room_directory_request_.wait();
     room_edit_stop_ = true;
     if (room_edit_.valid()) room_edit_.wait();
-    seed_edit_stop_ = true;
-    if (seed_edit_.valid()) seed_edit_.wait();
-    // The game list may still be reading; it uses the services this launcher was given.
-    if (scan_.valid())
-        scan_.wait();
+    game_.close_keyboard();
+    library_.wait_for_scan();
 }
 
 std::vector<Cue> Launcher::take_cues()
@@ -316,10 +313,10 @@ void Launcher::update(float dt)
         menu_language_generation_ = pe::catalog().generation();
         // read_home() takes the metadata reader's lock, which a running scan holds for its whole
         // run: the frame would stop until it ends. Both are done below once no scan runs.
-        home_text_stale_ = true;
+        home_.text_stale = true;
         // The games' language labels came from a scan that read the old catalog: scan again once
         // no scan is in flight, so they are read in the language chosen here.
-        language_rescan_ = true;
+        library_.language_rescan = true;
     }
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
@@ -331,28 +328,28 @@ void Launcher::update(float dt)
     }
     if (th().game_backdrop)
     {
-        if (nav_.screen == Screen::home && !home_.last_cover.empty())
-            textures_.load_game_backdrop(home_.last_cover);
-        else if (nav_.screen == Screen::library && !games_.empty())
-            textures_.load_game_backdrop(games_[static_cast<std::size_t>(library_.selected)].cover);
+        if (nav_.screen == Screen::home && !home_.info.last_cover.empty())
+            textures_.load_game_backdrop(home_.info.last_cover);
+        else if (nav_.screen == Screen::library && !library_.games.empty())
+            textures_.load_game_backdrop(library_.selected().cover);
         else
             textures_.clear_game_backdrop();
     }
     textures_.pump(dt);
     finish_scan(false);
-    if (!scan_.valid())
+    if (!library_.scanning())
     {
         // A scan just read this game's metadata: home() says its language, update and DLC from
         // what the scan kept, so this does not read the game again.
-        if (home_text_stale_)
+        if (home_.text_stale)
         {
-            home_text_stale_ = false;
+            home_.text_stale = false;
             read_home();
-            name_home_games();
+            home_.name_games(library_.games);
         }
-        if (language_rescan_)
+        if (library_.language_rescan)
         {
-            language_rescan_ = false;
+            library_.language_rescan = false;
             start_scan();
         }
     }
@@ -362,35 +359,26 @@ void Launcher::update(float dt)
     refresh_sync_setup(dt);
     update_multiplayer();
     update_game_options();
-    update_controllers(dt);
+    // One sound however many changed at once. Keep it quiet while a game starts.
+    if (const auto sound = home_.update_controllers(dt, services_.controllers()); sound && selected_game_.empty())
+        cue(*sound);
     const Theme &t = th();
     nav_.update(dt, t.top_nav, t.focus_spring);
     dialogs_.update(dt);
-    for (std::size_t i = 0; i < home_springs_.size(); ++i)
-    {
-        home_springs_[i].target = static_cast<int>(i) == home_focus_ && !nav_.rail_focus && !home_on_grid_ ? 1.0f : 0.0f;
-        home_springs_[i].update(dt, t.focus_spring);
-    }
+    home_.update_focus(dt, nav_.rail_focus, t.focus_spring);
     for (std::size_t i = 0; i < settings_springs_.size(); ++i)
     {
         settings_springs_[i].target = static_cast<int>(i) == settings_.selected && !nav_.rail_focus ? 1.0f : 0.0f;
         settings_springs_[i].update(dt, t.focus_spring);
     }
-    library_.update(dt);
-    grid_rows_.update(dt);
-    grid_x_.update(dt, t.cursor_spring);
-    grid_y_.update(dt, t.cursor_spring);
-    pane_.target = dialogs_.active() == Modal::game_options || dialogs_.active() == Modal::mods || dialogs_.active() == Modal::cheats ||
-                           (dialogs_.active() == Modal::mapping && mapping_target_ == MappingTarget::game) ? 1.0f : 0.0f;
-    pane_.update(dt, 18.0f);
+    library_.update(dt, t.cursor_spring);
+    const Modal active = dialogs_.active();
+    game_.update(dt, active == Modal::game_options || active == Modal::mods || active == Modal::cheats ||
+                         (active == Modal::mapping && mapping_target_ == MappingTarget::game));
     settings_.update(dt);
     files_.update(dt);
     language_.update(dt);
     dialog_list_.update(dt);
-    game_rows_.update(dt);
-    mod_rows_.update(dt);
-    cheat_rows_.update(dt);
-    option_rows_.update(dt);
     mapping_rows_.update(dt);
     room_rows_.update(dt);
     hud_rows_.update(dt);
@@ -399,16 +387,8 @@ void Launcher::update(float dt)
     choice_rows_.update(dt);
     sync_rows_.update(dt);
     sync_setup_rows_.update(dt);
-    mode_.target = selected_docked_ ? 0.0f : 1.0f;
-    mode_.update(dt, 22.0f);
-    const bool mods_on = library_.selected >= 0 && library_.selected < static_cast<int>(games_.size()) &&
-                         games_[static_cast<std::size_t>(library_.selected)].mods_enabled;
-    mods_switch_.target = mods_on ? 1.0f : 0.0f;
-    mods_switch_.update(dt, 22.0f);
-    detail_.target = 1.0f;
-    detail_.update(dt, 14.0f);
-    if (!selected_read_ && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
-        detail_.value > 0.5f)
+    if (!library_.details_read && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
+        library_.detail.value > 0.5f)
         read_selected_details();
     section_.target = 1.0f;
     section_.update(dt, 14.0f);
@@ -423,10 +403,10 @@ void Launcher::update(float dt)
     }
 
     // Games removed from the game files folder while the menu is open leave it within a moment.
-    presence_wait_ += dt;
-    if (presence_wait_ >= 2.0f && selected_game_.empty())
+    library_.presence_wait += dt;
+    if (library_.presence_wait >= 2.0f && selected_game_.empty())
     {
-        presence_wait_ = 0.0f;
+        library_.presence_wait = 0.0f;
         check_games_present();
     }
 

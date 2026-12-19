@@ -187,7 +187,7 @@ void Launcher::poll_sources(float dt)
         }
     }
     // The new list once the one being read is in.
-    if (rescan_ && games_loaded_ && !scan_.valid())
+    if (rescan_ && library_.loaded && !library_.scanning())
     {
         rescan_ = false;
         start_scan();
@@ -556,7 +556,7 @@ void Launcher::press_sources(Key key)
     else if (download.state == DownloadState::failed)
     {
         // Again, from the source it came from.
-        for (const Game &game : games_)
+        for (const Game &game : library_.games)
             if (game.key == download.key)
             {
                 const auto at = std::find(game.sources.begin(), game.sources.end(), download.source);

@@ -54,19 +54,32 @@ Rect pad_rect(int player)
 
 } // namespace
 
+void HomePage::name_games(const std::vector<Game> &games)
+{
+    // Games carry their own names; until one has been read the home screen names it by its file.
+    for (const Game &game : games)
+    {
+        if (game.file == info.last_file)
+            info.last_title = game.name;
+        for (Recent &recent : info.recents)
+            if (recent.file == game.file)
+                recent.title = game.name;
+    }
+}
+
 void Launcher::open_game_settings_from_home(const std::string &file)
 {
     // The page belongs to the Library's list: the Library opens at that game, its page over it.
     open(Screen::library, true);
     enter_library();
-    for (int i = 0; i < static_cast<int>(games_.size()); ++i)
+    for (int i = 0; i < static_cast<int>(library_.games.size()); ++i)
     {
-        if (games_[static_cast<std::size_t>(i)].file != file)
+        if (library_.games[static_cast<std::size_t>(i)].file != file)
             continue;
-        library_.reset(library_.count, i);
-        refresh_selected_game();
-        sync_grid(true);
-        open_game_settings(games_[static_cast<std::size_t>(i)], true);
+        library_.list.reset(library_.list.count, i);
+        library_.refresh_selection(services_, nav_);
+        library_.sync_grid(true, nav_);
+        open_game_settings(library_.games[static_cast<std::size_t>(i)], true);
         return;
     }
     // Not in the list any more: the Library shows what there is.
@@ -74,37 +87,37 @@ void Launcher::open_game_settings_from_home(const std::string &file)
 
 void Launcher::press_home(Key key)
 {
-    const bool ready = home_.setup_ready;
+    const bool ready = home_.info.setup_ready;
     const bool minimal = th().minimal_home;
-    const int count = static_cast<int>(games_.size());
+    const int count = static_cast<int>(library_.games.size());
 
-    if (minimal && home_on_grid_)
+    if (minimal && home_.on_grid)
         return press_game_grid(key);
 
     if (minimal)
     {
         const bool has_game = count > 0;
-        const Game *game = has_game ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+        const Game *game = has_game ? &library_.selected() : nullptr;
         switch (key)
         {
         case Key::up:
-            if (home_focus_ == kGameSettings)
+            if (home_.focus == kGameSettings)
             {
-                home_focus_ = kMain;
+                home_.focus = kMain;
                 cue(Cue::focus);
             }
             return;
         case Key::down:
-            if (home_focus_ == kMain && has_game && game->title_id != 0)
+            if (home_.focus == kMain && has_game && game->title_id != 0)
             {
-                home_focus_ = kGameSettings;
+                home_.focus = kGameSettings;
                 cue(Cue::focus);
             }
             return;
         case Key::right:
             if (count > 0)
             {
-                home_on_grid_ = true;
+                home_.on_grid = true;
                 cue(Cue::focus);
             }
             return;
@@ -112,11 +125,11 @@ void Launcher::press_home(Key key)
             return;
         case Key::cross:
             nav_.press = 1.0f;
-            if (home_focus_ == kMain && has_game && !game->remote)
+            if (home_.focus == kMain && has_game && !game->remote)
                 launch(game->file, game->name, game->cover);
-            else if (home_focus_ == kMain && !ready)
+            else if (home_.focus == kMain && !ready)
                 go_section(3);
-            else if (home_focus_ == kGameSettings && has_game && game->title_id != 0)
+            else if (home_.focus == kGameSettings && has_game && game->title_id != 0)
                 open_game_settings_from_home(game->file);
             else
                 cue(Cue::error);
@@ -132,12 +145,12 @@ void Launcher::press_home(Key key)
         }
     }
 
-    const bool continue_ready = ready && home_.last_exists;
-    const bool recents_shown = home_.status.empty() && ready;
+    const bool continue_ready = ready && home_.info.last_exists;
+    const bool recents_shown = home_.info.status.empty() && ready;
     const int max_recents = kRecentsCards;
-    const int recent_count = recents_shown ? std::min(max_recents, static_cast<int>(home_.recents.size())) : 0;
-    const int before = home_focus_;
-    int &focus = home_focus_;
+    const int recent_count = recents_shown ? std::min(max_recents, static_cast<int>(home_.info.recents.size())) : 0;
+    const int before = home_.focus;
+    int &focus = home_.focus;
 
     switch (key)
     {
@@ -172,9 +185,9 @@ void Launcher::press_home(Key key)
         break;
     case Key::triangle:
         if (focus <= kGameSettings && continue_ready)
-            open_game_settings_from_home(home_.last_file);
+            open_game_settings_from_home(home_.info.last_file);
         else if (focus >= kFirstRecent && focus < kFirstRecent + recent_count)
-            open_game_settings_from_home(home_.recents[static_cast<std::size_t>(focus - kFirstRecent)].file);
+            open_game_settings_from_home(home_.info.recents[static_cast<std::size_t>(focus - kFirstRecent)].file);
         else
             cue(Cue::error);
         return;
@@ -183,17 +196,17 @@ void Launcher::press_home(Key key)
         if (focus == kMain && continue_ready)
         {
             launch_from_ = kCover;
-            launch(home_.last_file, home_.last_title, home_.last_cover);
+            launch(home_.info.last_file, home_.info.last_title, home_.info.last_cover);
         }
         else if (focus == kMain)
             go_section(ready ? 1 : 3);
         else if (focus == kGameSettings && continue_ready)
-            open_game_settings_from_home(home_.last_file);
+            open_game_settings_from_home(home_.info.last_file);
         else if (focus == kViewAll && ready)
             go_section(1);
         else if (focus >= kFirstRecent && focus < kFirstRecent + recent_count)
         {
-            const Recent &recent = home_.recents[static_cast<std::size_t>(focus - kFirstRecent)];
+            const Recent &recent = home_.info.recents[static_cast<std::size_t>(focus - kFirstRecent)];
             const Rect card = card_rect(focus - kFirstRecent);
             launch_from_ = {card.x + 16.0f, card.y + 16.0f, 96.0f, 96.0f};
             launch(recent.file, recent.title, recent.cover);
@@ -208,34 +221,43 @@ void Launcher::press_home(Key key)
         cue(Cue::focus);
 }
 
-void Launcher::update_controllers(float dt)
+std::optional<Cue> HomePage::update_controllers(float dt, unsigned connected)
 {
-    const unsigned now = services_.controllers() & 0xfu;
+    const unsigned now = connected & 0xfu;
     bool joined = false;
     bool left = false;
     for (int player = 0; player < 4; ++player)
     {
         const std::size_t index = static_cast<std::size_t>(player);
         const bool on = (now >> player & 1u) != 0;
-        controller_lit_[index].target = on ? 1.0f : 0.0f;
-        if (!controllers_known_)
+        controller_lit[index].target = on ? 1.0f : 0.0f;
+        if (!controllers_known)
         {
-            controller_lit_[index].snap(controller_lit_[index].target);
+            controller_lit[index].snap(controller_lit[index].target);
         }
-        else if (on != ((controllers_ >> player & 1u) != 0))
+        else if (on != ((controllers >> player & 1u) != 0))
         {
             (on ? joined : left) = true;
             if (on)
-                controller_pop_[index] = 1.0f;
+                controller_pop[index] = 1.0f;
         }
-        controller_lit_[index].update(dt, 10.0f);
-        controller_pop_[index] = std::max(0.0f, controller_pop_[index] - dt / 0.5f);
+        controller_lit[index].update(dt, 10.0f);
+        controller_pop[index] = std::max(0.0f, controller_pop[index] - dt / 0.5f);
     }
-    // One sound however many changed at once; none while a game is starting.
-    if ((joined || left) && selected_game_.empty())
-        cue(joined ? Cue::saved : Cue::modal_close);
-    controllers_ = now;
-    controllers_known_ = true;
+    controllers = now;
+    controllers_known = true;
+    if (joined || left)
+        return joined ? Cue::saved : Cue::modal_close;
+    return std::nullopt;
+}
+
+void HomePage::update_focus(float dt, bool rail_focus, float responsiveness)
+{
+    for (std::size_t i = 0; i < highlights.size(); ++i)
+    {
+        highlights[i].target = static_cast<int>(i) == focus && !rail_focus && !on_grid ? 1.0f : 0.0f;
+        highlights[i].update(dt, responsiveness);
+    }
 }
 
 void Launcher::draw_controllers(Canvas &c)
@@ -248,9 +270,9 @@ void Launcher::draw_controllers(Canvas &c)
     {
         const std::size_t index = static_cast<std::size_t>(player);
         const Rect r = pad_rect(player);
-        const float lit = tween::clamp01(controller_lit_[index].value);
+        const float lit = tween::clamp01(home_.controller_lit[index].value);
         // A controller that joins lands with a small bounce.
-        const float pop = controller_pop_[index];
+        const float pop = home_.controller_pop[index];
         const float bounce = std::sin(3.14159265f * (1.0f - pop)) * pop * motion();
         c.list.push_transform(1.0f + 0.34f * bounce, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f,
                               -5.0f * bounce);
@@ -264,7 +286,7 @@ void Launcher::draw_controllers(Canvas &c)
 
 void Launcher::draw_home_status(Canvas &c)
 {
-    if (home_.status.empty())
+    if (home_.info.status.empty())
         return;
     const Theme &t = th();
     const bool over_library = t.top_nav && (nav_.screen == Screen::home || nav_.screen == Screen::library);
@@ -275,20 +297,20 @@ void Launcher::draw_home_status(Canvas &c)
     const float sw = over_library ? layout::kPanelWidth :
                                     (t.minimal_home ? 520.0f : layout::kWidth);
     const Rect scard{sx, sy, sw, 164.0f};
-    const Color accent = home_.launch_failed ? t.warning : t.accent;
+    const Color accent = home_.info.launch_failed ? t.warning : t.accent;
     glass(c, scard, t.radius_card, t.panel.with_alpha(0.78f), accent.with_alpha(0.45f), 0.6f);
-    notice_block(c, home_.status, scard.x + 32.0f, baseline(scard.y + 26.0f, 36.0f, t.size_text), t.size_text, 36.0f,
-                 t.text, scard.w - 64.0f, 3, home_.launch_failed);
+    notice_block(c, home_.info.status, scard.x + 32.0f, baseline(scard.y + 26.0f, 36.0f, t.size_text), t.size_text, 36.0f,
+                 t.text, scard.w - 64.0f, 3, home_.info.launch_failed);
 }
 
 void Launcher::draw_home(Canvas &c)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const bool ready = home_.setup_ready;
-    const bool continue_ready = ready && home_.last_exists;
+    const bool ready = home_.info.setup_ready;
+    const bool continue_ready = ready && home_.info.last_exists;
     const bool minimal = t.minimal_home;
-    const auto focus = [&](int index) { return home_springs_[static_cast<std::size_t>(index)].value; };
+    const auto focus = [&](int index) { return home_.highlights[static_cast<std::size_t>(index)].value; };
     const auto arrive = [&](int part)
     { return tween::cubic_out((intro_ - 0.10f - t.stagger * static_cast<float>(part)) / 0.55f); };
     const auto begin_part = [&](int part, float rise, float slide = 0.0f)
@@ -330,8 +352,8 @@ void Launcher::draw_home(Canvas &c)
     // ---- the selected game: a detail card like Library's, on the left side ----
     if (minimal)
     {
-        const int count = static_cast<int>(games_.size());
-        const Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+        const int count = static_cast<int>(library_.games.size());
+        const Game *game = count > 0 ? &library_.selected() : nullptr;
         const bool has_game = game != nullptr && !game->remote;
         constexpr float kCardTop = 110.0f;
         constexpr float kCardHeight = 836.0f;
@@ -342,7 +364,7 @@ void Launcher::draw_home(Canvas &c)
         glass(c, card, t.radius_panel, t.panel.with_alpha(0.90f), t.panel_edge.with_alpha(0.42f), 1.2f);
         {
             const Rect band{card.x + 1.0f, card.y + 1.0f, card.w - 2.0f, 148.0f};
-            const std::string &cover_path = has_game ? game->cover : home_.last_cover;
+            const std::string &cover_path = has_game ? game->cover : home_.info.last_cover;
             if (!cover_path.empty())
             {
                 const Cover picture = c.textures.cover(cover_path, card.w);
@@ -359,14 +381,14 @@ void Launcher::draw_home(Canvas &c)
                 list.gradient_rect({band.x, band.y + 40.0f, band.w, band.h - 39.0f}, 0.0f,
                                    ground.with_alpha(0.0f), ground);
             }
-            const float shown = tween::clamp01(detail_.value);
+            const float shown = tween::clamp01(library_.detail.value);
             list.push_opacity(shown);
             kicker(c, tr("GAME DETAILS"), cx, baseline(card.y + 162.0f, 30.0f, t.size_small), t.accent, cw);
             float y = card.y + 198.0f;
             {
                 const Heavy heavy(c);
                 const std::string &name = has_game ? game->name :
-                    (home_.last_file.empty() ? std::string{tr("No ROM selected")} : home_.last_title);
+                    (home_.info.last_file.empty() ? std::string{tr("No ROM selected")} : home_.info.last_title);
                 const int lines = text_block(c, name, cx, baseline(y, 46.0f, t.size_lead), t.size_lead,
                                              46.0f, t.title, cw, 2, 0.8f);
                 y += 46.0f * static_cast<float>(std::max(1, lines)) + 8.0f;
@@ -404,7 +426,7 @@ void Launcher::draw_home(Canvas &c)
                 struct Line { const char *name; std::string value; Color color; };
                 const Line lines[] = {
                     {tr("Console mode"),
-                     can_configure ? std::string{selected_docked_ ? tr("Docked") : tr("Handheld")} :
+                     can_configure ? std::string{library_.docked ? tr("Docked") : tr("Handheld")} :
                                      std::string{tr("Unavailable")},
                      can_configure ? t.value : t.meta},
                     {tr("Mods"),
@@ -414,10 +436,10 @@ void Launcher::draw_home(Canvas &c)
                          std::string{tr("Off")},
                      has_mods && game->mods_enabled ? t.accent_pale : t.meta},
                     {tr("Game settings"),
-                     can_configure ? (selected_changes_ > 0 ?
-                         fill(tr("{0} changed"), {std::to_string(selected_changes_)}) :
+                     can_configure ? (library_.changes > 0 ?
+                         fill(tr("{0} changed"), {std::to_string(library_.changes)}) :
                          std::string{tr("Follows Settings")}) : std::string{tr("Unavailable")},
-                     selected_changes_ > 0 ? t.accent_pale : t.meta},
+                     library_.changes > 0 ? t.accent_pale : t.meta},
                 };
                 for (const Line &line : lines)
                 {
@@ -428,10 +450,10 @@ void Launcher::draw_home(Canvas &c)
                     list.rounded_rect({cx, y + 45.0f, cw, 1.0f}, 0.0f, t.rule.with_alpha(0.45f));
                     y += 46.0f;
                 }
-                if (!selected_session_.empty() && y + 44.0f <= card.y + card.h - 36.0f - 68.0f - 14.0f - 76.0f - 8.0f)
+                if (!library_.session.empty() && y + 44.0f <= card.y + card.h - 36.0f - 68.0f - 14.0f - 76.0f - 8.0f)
                 {
-                    icon(c, selected_docked_ ? Icon::docked : Icon::handheld, cx + 13.0f, y + 28.0f, 26.0f, t.label);
-                    text_shrink(c, selected_session_, cx + 38.0f, baseline(y + 12.0f, 32.0f, 18.0f), 18.0f, t.meta,
+                    icon(c, library_.docked ? Icon::docked : Icon::handheld, cx + 13.0f, y + 28.0f, 26.0f, t.label);
+                    text_shrink(c, library_.session, cx + 38.0f, baseline(y + 12.0f, 32.0f, 18.0f), 18.0f, t.meta,
                                 cw - 38.0f);
                 }
             }
@@ -457,7 +479,7 @@ void Launcher::draw_home(Canvas &c)
         {
             const Heavy heavy(c);
             const float title_top = hero_top + 36.0f;
-            lines = text_block(c, home_.last_file.empty() ? tr("Your next adventure") : home_.last_title, left,
+            lines = text_block(c, home_.info.last_file.empty() ? tr("Your next adventure") : home_.info.last_title, left,
                                baseline(title_top, hero_line, t.size_hero), t.size_hero, hero_line, t.title, words, 2,
                                0.62f);
         }
@@ -467,16 +489,16 @@ void Launcher::draw_home(Canvas &c)
         begin_part(2, 22.0f);
         {
             std::vector<std::pair<std::string, Tone>> chips;
-            chips.emplace_back(home_.last_file.empty() ? std::string{tr("Choose a game from your library.")} :
-                                                          home_.last_caption,
-                               home_.last_caption_warning ? Tone::warning : Tone::plain);
-            if (!home_.last_language.empty())
+            chips.emplace_back(home_.info.last_file.empty() ? std::string{tr("Choose a game from your library.")} :
+                                                          home_.info.last_caption,
+                               home_.info.last_caption_warning ? Tone::warning : Tone::plain);
+            if (!home_.info.last_language.empty())
             {
-                if (!home_.last_addons.empty())
-                    chips.emplace_back(home_.last_addons, Tone::plain);
-                if (home_.last_mods > 0)
-                    chips.emplace_back(addons_line({}, home_.last_mods, home_.last_mods_on), Tone::plain);
-                chips.emplace_back(std::string{tr("Language")} + ": " + home_.last_language, Tone::plain);
+                if (!home_.info.last_addons.empty())
+                    chips.emplace_back(home_.info.last_addons, Tone::plain);
+                if (home_.info.last_mods > 0)
+                    chips.emplace_back(addons_line({}, home_.info.last_mods, home_.info.last_mods_on), Tone::plain);
+                chips.emplace_back(std::string{tr("Language")} + ": " + home_.info.last_language, Tone::plain);
             }
             float x = left;
             const float chip_y = below + 50.0f;
@@ -503,11 +525,11 @@ void Launcher::draw_home(Canvas &c)
             secondary_button(c, {left + first_width + 12.0f, top, second_width, 88.0f}, second,
                              translate_hint(Pad::triangle),
                              focus(kGameSettings), nav_.press, continue_ready);
-            if (continue_ready && !home_session_.empty())
+            if (continue_ready && !home_.session.empty())
             {
                 const float line = baseline(top + 116.0f, 30.0f, 22.0f);
-                icon(c, home_docked_ ? Icon::docked : Icon::handheld, left + 15.0f, top + 131.0f, 30.0f, t.label);
-                text_shrink(c, home_session_, left + 44.0f, line, 22.0f, t.meta, words - 44.0f);
+                icon(c, home_.docked ? Icon::docked : Icon::handheld, left + 15.0f, top + 131.0f, 30.0f, t.label);
+                text_shrink(c, home_.session, left + 44.0f, line, 22.0f, t.meta, words - 44.0f);
             }
         }
         end_part();
@@ -519,7 +541,7 @@ void Launcher::draw_home(Canvas &c)
             if (!look().high_contrast)
                 list.shadow({art.x - 20.0f, art.y, art.w + 40.0f, art.h + 40.0f}, 60.0f, 120.0f,
                             t.highlight.with_alpha(0.14f));
-            cover(c, home_.last_cover, art, t.radius_panel, 2.2f);
+            cover(c, home_.info.last_cover, art, t.radius_panel, 2.2f);
             list.bordered_rect(art, t.radius_panel, t.accent_pale.with_alpha(0.0f), 1.0f, t.accent_pale.with_alpha(0.30f));
             draw_controllers(c);
         }
@@ -528,7 +550,7 @@ void Launcher::draw_home(Canvas &c)
 
     // ---- recently played (Canopy only), or what needs attention ----
     begin_part(5, 26.0f);
-    if (!home_.status.empty())
+    if (!home_.info.status.empty())
     {
         if (!th().top_nav)
             draw_home_status(c);
@@ -546,12 +568,12 @@ void Launcher::draw_home(Canvas &c)
                  gfx::mix(t.label, t.title, f), Align::right, 3.0f);
             list.pop_opacity();
         }
-        if (home_.recents.empty())
+        if (home_.info.recents.empty())
             text(c, tr("Games you launch will appear here."), left, baseline(kShelfTop + 64.0f, 36.0f, t.size_text),
                  t.size_text, t.muted);
-        for (int i = 0; i < static_cast<int>(home_.recents.size()) && i < kRecentsCards; ++i)
+        for (int i = 0; i < static_cast<int>(home_.info.recents.size()) && i < kRecentsCards; ++i)
         {
-            const Recent &recent = home_.recents[static_cast<std::size_t>(i)];
+            const Recent &recent = home_.info.recents[static_cast<std::size_t>(i)];
             const Rect r = card_rect(i);
             const float f = focus(kFirstRecent + i);
             const float e = tween::cubic_out((intro_ - 0.10f - t.stagger * (5.0f + static_cast<float>(i))) / 0.5f);
@@ -572,20 +594,20 @@ void Launcher::draw_home(Canvas &c)
     if (nav_.screen == Screen::home)
     {
         begin_part(6, 0.0f);
-        if (minimal && home_on_grid_)
+        if (minimal && home_.on_grid)
         {
             static constexpr Hint kGridHints[] = {{Pad::cross, TR("Play")},
                                                   {Pad::triangle, TR("Game settings")},
                                                   {Pad::square, TR("Mods")},
                                                   {Pad::l1, TR("Sections"), Pad::r1}};
-            draw_footer(c, kGridHints, 4, home_.system_status);
+            draw_footer(c, kGridHints, 4, home_.info.system_status);
         }
         else
         {
             static constexpr Hint kHints[] = {{Pad::cross, TR("Select")},
                                               {Pad::triangle, TR("Game settings")},
                                               {Pad::l1, TR("Sections"), Pad::r1}};
-            draw_footer(c, kHints, 3, home_.system_status);
+            draw_footer(c, kHints, 3, home_.info.system_status);
         }
         end_part();
     }

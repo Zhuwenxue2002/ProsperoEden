@@ -303,7 +303,7 @@ void Launcher::press_language(Key key)
         open(Screen::settings, false);
         // The home screen names the language the last game will use, and so does the Library.
         read_home();
-        name_home_games();
+        home_.name_games(library_.games);
         finish_scan(false);
         start_scan();
         return;

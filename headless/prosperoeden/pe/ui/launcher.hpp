@@ -5,6 +5,7 @@
 #pragma once
 
 #include "pe/audio/sounds.hpp"
+#include "pe/ui/library_pages.hpp"
 #include "pe/ui/navigation.hpp"
 #include "pe/ui/qr_code.hpp"
 #include "pe/ui/services.hpp"
@@ -149,7 +150,6 @@ class Launcher
 
     // ---- home (home.cpp) ----
     void press_home(Key key);
-    void update_controllers(float dt);
     void draw_home(Canvas &c);
     void draw_home_status(Canvas &c);
     void draw_controllers(Canvas &c);
@@ -162,7 +162,6 @@ class Launcher
     void start_scan();
     void finish_scan(bool wait);
     void apply_games(std::vector<Game> games);
-    void name_home_games();
     // The home screen's content, with its game's mods counted.
     void read_home();
     // A game's mods as its list has them: how many, and how many are switched on.
@@ -174,7 +173,6 @@ class Launcher
     bool drop_missing_games();
     // Reads a game's mods for its dialogs, and its cheats with the game's Cheats switch.
     void read_mods(Game &game);
-    void read_cheats(const Game &game);
     // What a game comes with, on one line: "Update 1.2.0, 2 DLC, 2 mods"; "None" without any.
     // brief: for Game::addons_short, where the line would not fit ("v1.2.0, 2 DLC, 1/2 mods").
     static std::string addons_line(const std::string &addons, int mods, int mods_on,
@@ -187,7 +185,7 @@ class Launcher
     void open_game_settings(Game &game, bool from_home);
     void report_game_save(bool saved);
     void draw_library(Canvas &c);
-    void refresh_selected_game();
+    void read_selected_details();
     void press_game(Key key);
     // A game's settings as a page of three parts: its kinds of setting at the left, the one chosen
     // in the middle (`middle` draws it), what it means at the right.
@@ -216,7 +214,6 @@ class Launcher
     // The RNG seed is typed on the system keyboard: opens it, and takes its answer when it closes.
     void edit_seed();
     void update_game_options();
-    bool save_game_settings(const GameSettings &next);
     // A category's rows in the game page's middle part; active: the focus is on them.
     void draw_option_pane(Canvas &c, const Rect &pane, int category, bool active);
     // What the focused setting of a category does, where there is something to say.
@@ -227,6 +224,7 @@ class Launcher
     static const char *performance_about(int row);
     // How many of a category's settings the game has of its own.
     int game_overrides(int category) const;
+
     // ---- profiles (profiles.cpp) ----
     void read_profiles();
     int profile_row_count() const;
@@ -375,7 +373,6 @@ class Launcher
     std::vector<audio::Cue> cues_;
     float time_ = 0.0f;
     float clock_wait_ = 0.0f;
-    float presence_wait_ = 0.0f; // time since the shown games' files were last looked at
     std::string update_version_;       // the newer release being announced
     float update_notice_left_ = 0.0f;  // seconds its notification still shows
     tween::Spring update_notice_in_;   // 0 away .. 1 in place
@@ -437,46 +434,16 @@ class Launcher
     Rect launch_from_{790.0f, 250.0f, 340.0f, 340.0f}; // where its cover was when it was started
     bool done_ = false;
 
-    // home: 0 the main action, 1 game settings, 2-5 recent, 6 view all
-    Home home_;
-    // The controllers connected now (bit 0 is player 1), and how lit each one's icon is.
-    unsigned controllers_ = 0;
-    bool controllers_known_ = false;
-    std::array<tween::Spring, 4> controller_lit_{};
-    std::array<float, 4> controller_pop_{}; // 1 when a controller appears, then decays
-    int home_focus_ = 0;
-    bool home_on_grid_ = false;
-    std::array<tween::Spring, 12> home_springs_{};
+    HomePage home_;
+    LibraryPage library_;
+    GamePage game_;
+
     float intro_ = 0.0f;
     bool first_start_ = true;
     // The opening, when the app has just been started and the launch picture is there: that
     // picture, the mark over it, then the menu as the picture leaves (draw_opening).
     bool opening_on_ = false;
     float opening_ = 0.0f; // seconds since it began
-    std::string home_session_;        // what the home screen's game runs with (session_line)
-    bool home_docked_ = true;         // ... and whether that is docked
-
-    // library
-    std::vector<Game> games_;
-    std::future<std::vector<Game>> scan_; // the list being read
-    bool games_loaded_ = false;
-    ListView library_;
-    bool selected_docked_ = true;
-    tween::Spring mode_;   // 0 docked .. 1 handheld
-    tween::Spring mods_switch_; // the selected game's Mods switch: 0 off .. 1 on
-    tween::Spring detail_; // the details fade in after the selection moves
-    // The Library's covers: four to a row, the rows scrolling; the highlight glides between them.
-    ListView grid_rows_;
-    tween::Spring grid_x_;
-    tween::Spring grid_y_;
-    void sync_grid(bool snap);
-    // What the selected game has of its own is read once the selection rests on it.
-    void read_selected_details();
-    bool selected_read_ = true;
-    int selected_changes_ = 0;       // how many settings the selected game has of its own
-    std::string selected_session_;   // what it runs with (session_line)
-    bool game_from_home_ = false;    // its settings were opened from the home screen: back goes there
-    tween::Spring pane_;             // the game page's focus: 0 on the kinds, 1 on the rows
 
     // settings and dialogs
     Preferences prefs_;
@@ -490,31 +457,8 @@ class Launcher
     ListView hud_rows_;    // nested under Video, which keeps its position
     // The catalog the screens' kept text (the home screen's) was read in: another one re-reads it.
     std::size_t menu_language_generation_ = 0;
-    // A scan was running when the language changed: scan again once it is done, so the Library's
-    // labels are read in the new language too.
-    bool language_rescan_ = false;
-    // The home screen's text is still the old language: read it again once no scan holds the
-    // metadata reader (read_home() waits for that lock, and the frame must not).
-    bool home_text_stale_ = false;
     // The images in the wallpapers folder, as the Wallpaper dialog lists them (settings.cpp).
     std::vector<std::string> wallpaper_files_;
-    GameSettings game_settings_;
-    bool game_docked_ = true;
-    SaveSource import_source_ = SaveSource::none; // what Save data could import for the game
-    bool import_armed_ = false;                   // Cross was pressed once: the next one imports
-    bool delete_armed_ = false;                   // the same before a game is deleted
-    ListView game_rows_;                          // the game dialog's rows (more than it shows)
-    std::vector<Mod> mods_;                       // the game's mods, read when its dialog opens
-    ListView mod_rows_;
-    // The game's cheats and its Cheats switch, read with its mods. The Cheats list's first row is
-    // that switch, then a row per cheat.
-    std::vector<GameCheat> cheats_;
-    bool cheats_enabled_ = true;
-    ListView cheat_rows_;
-    int game_options_ = 0;          // the category a game's own settings dialog shows
-    ListView option_rows_;          // its rows
-    std::atomic<bool> seed_edit_stop_{false};
-    std::future<std::optional<std::int64_t>> seed_edit_;  // the keyboard, while it is open
     MappingTarget mapping_target_ = MappingTarget::all_games;
     ListView mapping_rows_;
     ListView room_rows_;         // Multiplayer > Public rooms: the rooms (room_row_ - 1 is the one chosen)

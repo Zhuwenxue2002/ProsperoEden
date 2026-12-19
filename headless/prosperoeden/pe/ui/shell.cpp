@@ -68,7 +68,7 @@ void Launcher::go_section(int target)
     switch (next)
     {
     case Screen::home:
-        home_session_ = session_line(home_.last_title_id);
+        home_.session = session_line(home_.info.last_title_id);
         break;
     case Screen::library:
         enter_library();
@@ -383,8 +383,8 @@ std::string Launcher::session_line(std::uint64_t title_id)
         return {};
     // (Asked for the home screen's game: its mode is kept for the mark before the line.)
     const bool docked = services_.docked(title_id);
-    if (title_id == home_.last_title_id)
-        home_docked_ = docked;
+    if (title_id == home_.info.last_title_id)
+        home_.docked = docked;
     return session_line(services_.game_settings(title_id), docked);
 }
 
