@@ -310,15 +310,15 @@ void Launcher::draw_settings(Canvas &c)
         prefs_.large_text || prefs_.high_contrast || prefs_.reduce_motion ? tr("On") : tr("Off"),
         prefs_.detailed_logging ? tr("Detailed logs on") : home_.info.setup_ready ? tr("Ready") : tr("Needs attention"),
         short_path(services_.files_folder(), 28),
-        !sources_.configured ? std::string{tr("Not set up")} :
-        sources_.list.size() == 1 ? sources_.list.front().name :
-                                    fill(tr("{0} sources"), {std::to_string(sources_.list.size())}),
+        !remote_.sources.configured ? std::string{tr("Not set up")} :
+        remote_.sources.list.size() == 1 ? remote_.sources.list.front().name :
+                                    fill(tr("{0} sources"), {std::to_string(remote_.sources.list.size())}),
         [&] {
             int linked = 0;
-            for (const SaveSyncProfile &profile : sync_setup_.profiles)
+            for (const SaveSyncProfile &profile : pair_.setup.profiles)
                 linked += profile.linked ? 1 : 0;
             return linked == 0 ? std::string{tr("Off")} : fill(tr("{0} of {1} profiles"), {std::to_string(linked),
-                                                                                           std::to_string(sync_setup_.profiles.size())});
+                                                                                           std::to_string(pair_.setup.profiles.size())});
         }(),
         pick(services_.language_labels(), prefs_.language),
         t.name,

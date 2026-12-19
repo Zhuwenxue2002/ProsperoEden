@@ -8,7 +8,7 @@
 #include "pe/ui/library_pages.hpp"
 #include "pe/ui/multiplayer_page.hpp"
 #include "pe/ui/navigation.hpp"
-#include "pe/ui/qr_code.hpp"
+#include "pe/ui/network_pages.hpp"
 #include "pe/ui/services.hpp"
 #include "pe/ui/settings_pages.hpp"
 #include "pe/ui/update_dialog.hpp"
@@ -265,8 +265,6 @@ class Launcher
     // Looks at the queue and the sources a few times a second: the Library reads its list again
     // when their games changed, and the game being played starts once it is there.
     void poll_sources(float dt);
-    // The queue's entry of a game (Game::key); nullptr when it has none.
-    const Download *download_of(const std::string &key) const;
     // What a game on its sources shows in the Library: its source (or how many), queued, its
     // share, failed.
     std::string remote_state(const Game &game, Color *color) const;
@@ -282,7 +280,6 @@ class Launcher
     void draw_choice(Canvas &c, float open);
     void press_download(Key key);
     void draw_download(Canvas &c, float open);
-    int source_row_count() const;
     void open_sources();
     void press_sources(Key key);
     void draw_sources(Canvas &c, float open);
@@ -305,12 +302,9 @@ class Launcher
 
     // ---- Settings > Save sync and pairing (pairing.cpp) ----
     void open_sync_setup();
-    // Reads the profiles' servers again (save-sync.json) while Settings shows them.
-    void refresh_sync_setup(float dt);
     void press_sync_setup(Key key);
     void draw_sync_setup(Canvas &c, float open);
     void start_pairing(int profile, int server);
-    void poll_pairing(float dt);
     void press_pairing(Key key);
     void draw_pairing(Canvas &c, float open);
 
@@ -370,22 +364,8 @@ class Launcher
     FileBrowser browser_;
     std::size_t menu_language_generation_ = 0;
 
-    // the download sources
-    Sources sources_;
-    std::vector<Download> downloads_;
-    std::uint64_t sources_generation_ = 0; // the sources' games as the Library's list has them
-    bool lists_asked_ = false;             // the player asked for the game lists: the menu says when they are in
-    float sources_wait_ = 0.0f;
-    bool rescan_ = false;                  // the list is read again once the current reading is in
-    Game download_game_;                   // the game the download dialog shows (and then starts)
-    std::string download_file_;            // its file once there (as its source names it)
-    bool download_open_ = false;
-    Game choice_game_;                     // the game the source dialog asks about
-    bool choice_play_ = false;             // it is then played (else queued)
-    ListView choice_rows_;
-    tween::Spring download_fraction_;
-    float download_time_ = 0.0f;
-    ListView source_rows_; // Settings > Downloads: the sources, then the downloads
+    DownloadsPage remote_{services_};
+    PairingPage pair_{services_};
 
     // save sync
     SaveSync save_sync_;            // as last looked at
@@ -399,21 +379,6 @@ class Launcher
     float sync_time_ = 0.0f;
     SaveSync sync_notice_;          // what the notice at the top right says
     NoticeTimer sync_timer_;
-
-    // Settings > Save sync and pairing
-    SaveSyncSetup sync_setup_;
-    std::vector<PairServer> pair_servers_;
-    float sync_setup_wait_ = 1000.0f; // read at once the first time Settings shows
-    ListView sync_setup_rows_;
-    bool sync_setup_choosing_ = false; // the rows are the servers to pair sync_setup_profile_ with
-    int sync_setup_profile_ = 0;
-    int pair_server_ = 0;
-    int unlink_armed_ = -1;            // Square once on this profile: once more unlinks it
-    PairingStatus pairing_;
-    float pairing_wait_ = 0.0f;
-    float pairing_time_ = 0.0f;
-    QrCode pairing_qr_;
-    std::string pairing_qr_text_;      // the address pairing_qr_ is of
 };
 
 } // namespace pe::ui

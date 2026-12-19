@@ -629,7 +629,7 @@ void Launcher::draw_library(Canvas &c)
                 remote_cover(c, game.cover, r, t.radius_card, 0.5f + 0.7f * f);
             else
                 cover(c, game.cover, r, t.radius_card, 0.5f + 0.7f * f);
-            const Download *download = game.remote ? download_of(game.key) : nullptr;
+            const Download *download = game.remote ? remote_.find(game.key) : nullptr;
             if (download != nullptr &&
                 (download->state == DownloadState::downloading || download->state == DownloadState::verifying) &&
                 download->total > 0)
@@ -729,7 +729,7 @@ void Launcher::draw_library(Canvas &c)
         {
             Color tone = t.value;
             const std::string state = remote_state(*game, &tone);
-            const Download *download = download_of(game->key);
+            const Download *download = remote_.find(game->key);
             add(download != nullptr ? state : std::string{tr("Not on the console")},
                 download != nullptr && download->state == DownloadState::failed ? Tone::warning : Tone::plain);
             std::string sources;
@@ -796,7 +796,7 @@ void Launcher::draw_library(Canvas &c)
     // Its actions, as the buttons that do them.
     const Rect first{x, kDetail.y + kDetail.h - 36.0f - 68.0f - 14.0f - 76.0f, width, 76.0f};
     const Rect second{x, kDetail.y + kDetail.h - 36.0f - 68.0f, width, 68.0f};
-    const Download *queued = remote ? download_of(game->key) : nullptr;
+    const Download *queued = remote ? remote_.find(game->key) : nullptr;
     if (remote)
     {
         primary_button(c, first, queued != nullptr ? tr("Play when downloaded") : tr("Download and play"),

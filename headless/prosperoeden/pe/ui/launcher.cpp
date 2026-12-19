@@ -29,9 +29,7 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     // The look the player chose; a theme this build does not have leaves the first in use.
     use_theme(prefs_.theme);
     use_accent(prefs_.accent);
-    sources_ = services_.sources();
-    sources_generation_ = sources_.generation; // the list read below has the sources' games
-    downloads_ = services_.downloads();
+    remote_.initialize();
     apply_look();
     users_.read(services_);
     read_home();
@@ -308,8 +306,12 @@ void Launcher::update(float dt)
     }
     poll_sources(dt);
     poll_save_sync(dt);
-    poll_pairing(dt);
-    refresh_sync_setup(dt);
+    if (dialogs_.active() == Modal::pairing)
+    {
+        if (const auto sound = pair_.poll(dt))
+            cue(*sound);
+    }
+    pair_.refresh(dt, nav_.screen == Screen::settings && dialogs_.active() == Modal::none);
     update_multiplayer();
     update_game_options();
     // One sound however many changed at once. Keep it quiet while a game starts.
@@ -329,10 +331,10 @@ void Launcher::update(float dt)
     mapping_.rows.update(dt);
     rooms_.rows.update(dt);
     users_.rows.update(dt);
-    source_rows_.update(dt);
-    choice_rows_.update(dt);
+    remote_.rows.update(dt);
+    remote_.choices.update(dt);
     sync_rows_.update(dt);
-    sync_setup_rows_.update(dt);
+    pair_.rows.update(dt);
     if (!library_.details_read && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
         library_.detail.value > 0.5f)
         read_selected_details();
