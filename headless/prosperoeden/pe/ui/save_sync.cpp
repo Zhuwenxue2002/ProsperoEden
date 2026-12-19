@@ -85,10 +85,7 @@ bool asks(const SaveSync &sync, bool launching)
 void Launcher::poll_save_sync(float dt)
 {
     sync_time_ += dt;
-    if (sync_notice_left_ > 0.0f)
-        sync_notice_left_ = std::max(0.0f, sync_notice_left_ - dt);
-    sync_notice_in_.target = sync_notice_left_ > 0.4f ? 1.0f : 0.0f;
-    sync_notice_in_.update(dt, 14.0f);
+    sync_timer_.update(dt);
 
     save_sync_wait_ += dt;
     if (save_sync_wait_ < kPollSeconds)
@@ -113,7 +110,7 @@ void Launcher::poll_save_sync(float dt)
             // Another game is about to start: a notice, as other ends of a sync after a game (the
             // game's own sync meets the same server and says it in its dialog).
             sync_notice_ = save_sync_;
-            sync_notice_left_ = kNoticeSeconds;
+            sync_timer_.left = kNoticeSeconds;
             cue(Cue::error);
             services_.end_save_sync();
             save_sync_ = services_.save_sync();
@@ -132,7 +129,7 @@ void Launcher::poll_save_sync(float dt)
         if (save_sync_.stage == SaveSyncStage::failed || save_sync_.outcome != SaveSyncOutcome::same)
         {
             sync_notice_ = save_sync_;
-            sync_notice_left_ = kNoticeSeconds;
+            sync_timer_.left = kNoticeSeconds;
             cue(save_sync_.stage == SaveSyncStage::failed ? Cue::error : Cue::notify);
         }
         services_.end_save_sync();
@@ -371,12 +368,12 @@ void Launcher::draw_save_sync(Canvas &c, float open)
 
 void Launcher::draw_save_sync_notice(Canvas &c)
 {
-    const float shown = tween::clamp01(sync_notice_in_.value);
+    const float shown = tween::clamp01(sync_timer_.slide.value);
     if (shown <= 0.01f)
         return;
     gfx::DrawList &list = c.list;
     // Top right, as the update notice; under it when that shows too.
-    const float top = update_notice_in_.value > 0.01f ? 164.0f : 44.0f;
+    const float top = release_.notice.slide.value > 0.01f ? 164.0f : 44.0f;
     const Rect panel{1352.0f, top, 520.0f, 108.0f};
     const bool failed = sync_notice_.stage == SaveSyncStage::failed;
     const bool fine = !failed && (sync_notice_.outcome == SaveSyncOutcome::uploaded ||
@@ -415,7 +412,7 @@ void Launcher::draw_save_sync_notice(Canvas &c)
                 th().title, panel.w - 112.0f);
     text_shrink(c, line, panel.x + 88.0f, baseline(panel.y + 54.0f, 30.0f, th().size_small), th().size_small, th().copy,
                 panel.w - 112.0f);
-    const float left = tween::clamp01(sync_notice_left_ / kNoticeSeconds);
+    const float left = tween::clamp01(sync_timer_.left / kNoticeSeconds);
     list.rounded_rect({panel.x + 20.0f, panel.y + panel.h - 12.0f, (panel.w - 40.0f) * left, 3.0f}, 1.5f,
                       accent.with_alpha(0.8f));
     list.pop_transform();

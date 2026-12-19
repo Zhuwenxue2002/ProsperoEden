@@ -16,10 +16,6 @@ using audio::Cue;
 
 namespace
 {
-// How long the notification of a newer release stays.
-constexpr float kUpdateNoticeSeconds = 10.0f;
-// The update dialog's full height (update.cpp).
-constexpr float kUpdatePanelHeight = 688.0f;
 constexpr Rect kScreen{0.0f, 0.0f, 1920.0f, 1080.0f};
 
 } // namespace
@@ -349,14 +345,7 @@ void Launcher::update(float dt)
         check_games_present();
     }
 
-    // A newer release: the update dialog, or a notification when the app cannot install it.
-    update_offer(dt);
-    update_install(dt);
-    if (update_notice_left_ > 0.0f)
-        update_notice_left_ = std::max(0.0f, update_notice_left_ - dt);
-    // It slides away over its last moments.
-    update_notice_in_.target = update_notice_left_ > 0.4f ? 1.0f : 0.0f;
-    update_notice_in_.update(dt, 14.0f);
+    update_release(dt);
 
     clock_wait_ += dt;
     if (clock_wait_ >= 1.0f)
@@ -370,52 +359,6 @@ void Launcher::update(float dt)
         launch_.update(dt);
         if (!launch_.running)
             done_ = true;
-    }
-}
-
-void Launcher::update_offer(float dt)
-{
-    (void)dt;
-    if (!update_waiting_ && update_notice_left_ <= 0.0f && selected_game_.empty() && update_.version.empty())
-    {
-        UpdateOffer offer;
-        if (services_.take_update(&offer) && !offer.version.empty())
-        {
-            // "v1.000.050" and "1.000.050" both read as the number.
-            const std::string &newer = offer.version;
-            update_version_ = newer.size() > 1 && (newer[0] == 'v' || newer[0] == 'V') ? newer.substr(1) : newer;
-            // Update notices off (Settings > Diagnostics): neither the dialog nor the notification.
-            // The version stays known, and About names it.
-            if (!prefs_.update_notices)
-                return;
-            if (offer.installable && first_start_)
-            {
-                // Asked each time the app opens (not on returning from a game).
-                update_ = offer;
-                notes_laid_out_ = false;
-                update_waiting_ = true;
-            }
-            else
-            {
-                update_notice_left_ = kUpdateNoticeSeconds;
-                cue(Cue::notify);
-            }
-        }
-    }
-    // The dialog waits for the welcome and for whatever dialog is open to close.
-    if (update_waiting_ && dialogs_.active() == Modal::none && dialogs_.shown() == Modal::none && !nav_.transition.running &&
-        selected_game_.empty() && intro_ > 1.2f)
-    {
-        update_waiting_ = false;
-        update_stage_ = UpdateStage::offer;
-        update_stage_time_ = 0.0f;
-        update_choice_ = 0;
-        update_choice_x_.snap(0.0f);
-        update_height_.snap(kUpdatePanelHeight);
-        nav_.rail_focus = false;
-        dialogs_.show(Modal::update);
-        message_.clear();
-        cue(Cue::notify);
     }
 }
 
@@ -445,40 +388,6 @@ void Launcher::draw_screen(Canvas &c, Screen screen)
     case Screen::about:
         return draw_about(c);
     }
-}
-
-void Launcher::draw_update_notice(Canvas &c)
-{
-    const float shown = tween::clamp01(update_notice_in_.value);
-    if (shown <= 0.01f || update_version_.empty())
-        return;
-    gfx::DrawList &list = c.list;
-    const Theme &t = th();
-    // Top right, over whatever the menu shows; it comes in from the right edge.
-    const Rect card{1344.0f, 44.0f, 480.0f, 108.0f};
-    list.push_opacity(shown);
-    list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - shown) * 72.0f * motion(), 0.0f);
-    glass(c, card, t.radius_card, t.panel.with_alpha(0.97f), t.accent.with_alpha(0.55f), 1.4f);
-    // A mark at the left: a disc of the accent with an arrow up.
-    const float cx = card.x + 48.0f;
-    const float cy = card.y + 50.0f;
-    list.circle(cx, cy, 22.0f, t.accent);
-    list.line(cx, cy + 9.0f, cx, cy - 9.0f, 2.8f, t.on_accent);
-    list.line(cx - 8.0f, cy - 2.0f, cx, cy - 10.0f, 2.8f, t.on_accent);
-    list.line(cx + 8.0f, cy - 2.0f, cx, cy - 10.0f, 2.8f, t.on_accent);
-    {
-        const Heavy heavy(c, 0.6f);
-        text_shrink(c, tr("Update available"), card.x + 88.0f, baseline(card.y + 18.0f, 34.0f, t.size_text),
-                    t.size_text, t.title, card.w - 112.0f);
-    }
-    text_shrink(c, fill(tr("Version {0} is on homebrew.page"), {update_version_}), card.x + 88.0f,
-                baseline(card.y + 54.0f, 30.0f, t.size_small), t.size_small, t.copy, card.w - 112.0f);
-    // The time it has left.
-    const float left = tween::clamp01(update_notice_left_ / kUpdateNoticeSeconds);
-    list.rounded_rect({card.x + 22.0f, card.y + card.h - 12.0f, (card.w - 44.0f) * left, 3.0f}, 1.5f,
-                      t.accent.with_alpha(0.8f));
-    list.pop_transform();
-    list.pop_opacity();
 }
 
 void Launcher::draw_message_popup(Canvas &c)
@@ -673,9 +582,9 @@ void Launcher::draw(gfx::DrawList &list)
     if (launching)
         draw_launch(c);
     // Closing for the update: the screen goes dark over the last moments.
-    if (dialogs_.shown() == Modal::update && update_stage_ == UpdateStage::closing)
+    if (dialogs_.shown() == Modal::update && release_.stage == UpdateStage::closing)
     {
-        const float dark = tween::cubic_in_out((update_stage_time_ - 2.2f) / 0.8f);
+        const float dark = tween::cubic_in_out((release_.stage_time - 2.2f) / 0.8f);
         if (dark > 0.0f)
             list.rounded_rect(kScreen, 0.0f, Color{0.0f, 0.0f, 0.0f, dark});
     }

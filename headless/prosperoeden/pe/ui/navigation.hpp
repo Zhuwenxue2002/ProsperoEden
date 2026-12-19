@@ -11,6 +11,21 @@
 namespace pe::ui
 {
 
+// The release and save notifications use the same slide animation, with different durations.
+struct NoticeTimer
+{
+    float left = 0.0f;
+    tween::Spring slide;
+
+    void update(float dt)
+    {
+        if (left > 0.0f)
+            left = std::max(0.0f, left - dt);
+        slide.target = left > 0.4f ? 1.0f : 0.0f;
+        slide.update(dt, 14.0f);
+    }
+};
+
 enum class Screen : std::uint8_t
 {
     home,

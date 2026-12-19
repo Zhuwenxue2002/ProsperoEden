@@ -11,6 +11,7 @@
 #include "pe/ui/qr_code.hpp"
 #include "pe/ui/services.hpp"
 #include "pe/ui/settings_pages.hpp"
+#include "pe/ui/update_dialog.hpp"
 #include "pe/ui/widgets.hpp"
 
 #include <array>
@@ -37,7 +38,10 @@ class Launcher
 
     // An offer a launcher pack took before this launcher replaced it; with Update notices off it
     // is only named in About.
-    void accept_update_offer(const UpdateOffer& offer) { update_=offer; update_version_=offer.version; notes_laid_out_=false; update_waiting_=offer.installable && prefs_.update_notices; }
+    void accept_update_offer(const UpdateOffer &offer)
+    {
+        release_.accept(offer, prefs_.update_notices);
+    }
     bool take_launcher_picker() { return std::exchange(launcher_picker_, false); }
     void press(Key key);
     void update(float dt);
@@ -72,17 +76,6 @@ class Launcher
 
   private:
     bool launcher_picker_ = false;
-    // The update dialog's steps: the offer, installing, stopping it, closing for the helper to
-    // finish, and a failure.
-    enum class UpdateStage : std::uint8_t
-    {
-        offer,
-        notes, // the release notes, opened from the offer
-        working,
-        cancelling,
-        closing,
-        failed,
-    };
 
     // ---- shell (launcher.cpp) ----
     void cue(audio::Cue value)
@@ -260,20 +253,12 @@ class Launcher
     void draw_hud(Canvas &c, float open);
 
     // ---- a newer release of the app (update.cpp) ----
-    // Takes the update check's answer when it comes, and opens the dialog once the menu is free.
-    void update_offer(float dt);
-    // Follows the install: progress, its speed, the ready and failed steps.
-    void update_install(float dt);
+    void update_release(float dt);
     void begin_update();
     void press_update(Key key);
     void draw_update(Canvas &c, float open);
-    // The release notes view: opened from the offer, laid out once per text size, scrolled.
-    void open_notes();
-    void close_notes();
-    void layout_notes(Canvas &c);
+    void show_notes(bool show);
     void scroll_notes(float by);
-    float notes_window() const;
-    float notes_max_scroll() const;
     void draw_notes(Canvas &c, float height);
 
     // ---- games on download sources (remote.cpp) ----
@@ -344,48 +329,7 @@ class Launcher
     std::vector<audio::Cue> cues_;
     float time_ = 0.0f;
     float clock_wait_ = 0.0f;
-    std::string update_version_;       // the newer release being announced
-    float update_notice_left_ = 0.0f;  // seconds its notification still shows
-    tween::Spring update_notice_in_;   // 0 away .. 1 in place
-    // The update dialog.
-    UpdateOffer update_;
-    bool update_waiting_ = false;      // an offer waits for the menu to be free
-    UpdateStage update_stage_ = UpdateStage::offer;
-    float update_stage_time_ = 0.0f;   // seconds in this step
-    int update_choice_ = 0;            // 0: the first button, 1: the second
-    tween::Spring update_choice_x_;    // the highlight between the two buttons
-    tween::Spring update_height_;      // the panel's height: shorter while it works
-    UpdateStatus update_status_;
-    tween::Spring update_fraction_;    // the shown share done, 0..1
-    float update_spin_ = 0.0f;         // the waiting arc's turn
-    float update_rate_ = 0.0f;         // bytes per second, smoothed
-    std::uint64_t update_rate_done_ = 0;
-    float update_rate_wait_ = 0.0f;
-    // The release notes, laid out: one entry per drawn line, and the boxes behind callouts.
-    struct NoteLine
-    {
-        std::string text;
-        float y = 0.0f;      // from the top of the text
-        float height = 0.0f; // the line's pitch
-        float size = 0.0f;
-        Color color{};
-        float indent = 0.0f;
-        bool bullet = false; // the first line of a list item
-    };
-    struct NoteBox
-    {
-        float top = 0.0f;
-        float bottom = 0.0f;
-        bool warning = false;
-    };
-    std::vector<NoteLine> notes_lines_;
-    std::vector<NoteBox> notes_boxes_;
-    float notes_height_ = 0.0f;   // the whole text's height
-    bool notes_laid_out_ = false;
-    bool notes_large_ = false;    // laid out for Larger text
-    float notes_target_ = 0.0f;   // where the scroll is going
-    tween::Spring notes_scroll_;  // where it is
-    tween::Spring notes_bounce_;  // the give at either end
+    UpdateDialog release_;
     std::string clock_;
     std::string version_;
 
@@ -454,8 +398,7 @@ class Launcher
     ListView sync_rows_;            // the answers to a conflict or a failure
     float sync_time_ = 0.0f;
     SaveSync sync_notice_;          // what the notice at the top right says
-    float sync_notice_left_ = 0.0f; // seconds it still shows
-    tween::Spring sync_notice_in_;
+    NoticeTimer sync_timer_;
 
     // Settings > Save sync and pairing
     SaveSyncSetup sync_setup_;
