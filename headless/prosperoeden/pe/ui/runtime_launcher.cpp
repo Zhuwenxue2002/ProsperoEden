@@ -14,6 +14,7 @@ extern "C" {
 #include "lauxlib.h"
 #include "lualib.h"
 }
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
@@ -377,6 +378,81 @@ struct RuntimeLauncher::Impl {
         if (name == "measure") return p.font.measure(args.value("text",""),args.value("size",24.0f));
         throw std::runtime_error("Unknown launcher query");
     }
+    void validate_preferences(const Preferences& v) {
+        if (v.volume < 0 || v.volume > 100 || v.menu_volume < 0 || v.menu_volume > 100 ||
+            v.renderer < 0 || v.renderer > 1 || v.output < 0 || v.output > 2 ||
+            v.resolution < 0 || v.resolution >= static_cast<int>(services.resolution_labels().size()) ||
+            v.filter < 0 || v.filter >= static_cast<int>(services.filter_labels().size()) ||
+            v.astc < 0 || v.astc > 1 ||
+            v.language < 0 || v.language >= static_cast<int>(services.language_labels().size()) ||
+            v.refresh < 0 || v.refresh > 1 ||
+            (v.vibration_strength != 25 && v.vibration_strength != 50 &&
+             v.vibration_strength != 75 && v.vibration_strength != 100) ||
+            v.hud_size < 0 || v.hud_size >= static_cast<int>(std::size(kHudSizeNames)) ||
+            v.hud_corner < 0 || v.hud_corner >= static_cast<int>(std::size(kHudCornerNames)) ||
+            v.frame_gen_method < 0 || v.frame_gen_method > 1 ||
+            v.frame_gen_target < 0 || v.frame_gen_target > 5 ||
+            v.frame_gen_multiplier < 0 || v.frame_gen_multiplier > 2)
+            throw std::runtime_error("Preference is out of range");
+        if (!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
+        if (v.post_processing < 0 || v.post_processing >= static_cast<int>(services.post_processing_labels().size()))
+            throw std::runtime_error("Invalid post-processing");
+        if (v.speed_limit < 0 || v.speed_limit >= static_cast<int>(std::size(kSpeedLimitPercents)))
+            throw std::runtime_error("Invalid speed limit");
+        if (v.slow_speed < 0 || v.slow_speed >= static_cast<int>(std::size(kSlowSpeedPercents)))
+            throw std::runtime_error("Invalid slow speed");
+        if (v.turbo_speed < 0 || v.turbo_speed >= static_cast<int>(std::size(kTurboSpeedPercents)))
+            throw std::runtime_error("Invalid turbo speed");
+        if (!Eden::ValidMapping(v.mapping)) throw std::runtime_error("Invalid controller mapping");
+        if (!Eden::ValidMenuBinding(v.menu_bind)) throw std::runtime_error("Invalid menu mapping");
+    }
+
+    bool set_preferences(const Json& args) {
+        const auto before = services.preferences();
+        Json values = before;
+        if (args.contains("menu_bind")) {
+            const auto& binding = args.at("menu_bind");
+            if (!binding.is_array() || binding.size() != kMenuActions ||
+                !std::all_of(binding.begin(), binding.end(), [](const Json& button) {
+                    return button.is_number_integer();
+                }))
+                throw std::runtime_error("Invalid menu mapping");
+        }
+        for (auto it = args.begin(); it != args.end(); ++it) {
+            auto field = values.find(it.key());
+            if (field == values.end() || field->is_boolean() != it->is_boolean() ||
+                field->is_array() != it->is_array())
+                throw std::runtime_error("Invalid preference field/type");
+            *field = it.value();
+        }
+
+        // Preserve native fields added after this API contract was defined. A pack's own
+        // text has its own language, so it cannot change the language of the native menu.
+        auto v = before;
+        from_json(values, v);
+        v.menu_language = before.menu_language;
+        validate_preferences(v);
+        if (!services.set_preferences(v)) return false;
+        cached_preferences = v;
+        if (v.vibration_strength != before.vibration_strength && v.vibration)
+            services.vibration_pulse(v.vibration_strength);
+        return true;
+    }
+
+    bool set_game_settings(const Json& args) {
+        const auto& g = game(args);
+        auto settings = services.game_settings(g.title_id);
+        Json values = settings;
+        const auto& patch = args.at("patch");
+        for (auto it = patch.begin(); it != patch.end(); ++it) {
+            auto field = values.find(it.key());
+            if (field == values.end()) throw std::runtime_error("Unknown game setting");
+            *field = it.value();
+        }
+        from_json(values, settings);
+        return services.set_game_settings(g.title_id, settings);
+    }
+
     Json action(Pack& p, const std::string& name, const Json& args) {
         bool ok=true; std::string message;
         if ((name.starts_with("update.") || name.starts_with("launch.")) && (pack_updates->busy() || commit_started)) {
@@ -401,30 +477,8 @@ struct RuntimeLauncher::Impl {
                 throw std::runtime_error("Invalid or busy profile");
             ok=name=="profile.rename"?services.rename_profile(index,args.value("step",1)):services.remove_profile(index);
         }
-        else if (name == "preferences.set") {
-            const auto before=services.preferences(); Json values=before;
-            if(args.contains("menu_bind")) {
-                const auto& binding=args.at("menu_bind");
-                if(!binding.is_array() || binding.size()!=kMenuActions ||
-                   !std::all_of(binding.begin(),binding.end(),[](const Json& button){return button.is_number_integer();}))
-                    throw std::runtime_error("Invalid menu mapping");
-            }
-            for (auto it=args.begin();it!=args.end();++it) { if (!values.contains(it.key()) || (values[it.key()].is_boolean()!=it.value().is_boolean()) || (values[it.key()].is_array()!=it.value().is_array())) throw std::runtime_error("Invalid preference field/type"); values[it.key()]=it.value(); }
-            // Preserve native fields added after this API contract was defined.
-            auto v=before;from_json(values,v);
-            // Not part of the pack contract: a pack's own text has its own language.
-            v.menu_language=before.menu_language;
-            if (v.volume<0 || v.volume>100 || v.menu_volume<0 || v.menu_volume>100 || v.renderer<0 || v.renderer>1 || v.output<0 || v.output>2 || v.resolution<0 || v.resolution>=static_cast<int>(services.resolution_labels().size()) || v.filter<0 || v.filter>=static_cast<int>(services.filter_labels().size()) || v.astc<0 || v.astc>1 || v.language<0 || v.language>=static_cast<int>(services.language_labels().size()) || v.refresh<0 || v.refresh>1 || (v.vibration_strength!=25 && v.vibration_strength!=50 && v.vibration_strength!=75 && v.vibration_strength!=100) || v.hud_size<0 || v.hud_size>2 || v.hud_corner<0 || v.hud_corner>3 || v.frame_gen_method<0 || v.frame_gen_method>1 || v.frame_gen_target<0 || v.frame_gen_target>5 || v.frame_gen_multiplier<0 || v.frame_gen_multiplier>2) throw std::runtime_error("Preference is out of range");
-            if(!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
-            if(v.post_processing<0 || v.post_processing>=static_cast<int>(services.post_processing_labels().size())) throw std::runtime_error("Invalid post-processing");
-            if(v.speed_limit<0 || v.speed_limit>=static_cast<int>(std::size(kSpeedLimitPercents))) throw std::runtime_error("Invalid speed limit");
-            if(v.slow_speed<0 || v.slow_speed>=static_cast<int>(std::size(kSlowSpeedPercents))) throw std::runtime_error("Invalid slow speed");
-            if(v.turbo_speed<0 || v.turbo_speed>=static_cast<int>(std::size(kTurboSpeedPercents))) throw std::runtime_error("Invalid turbo speed");
-            std::set<int> mapped; for(int button:v.mapping) if(button<0 || button>=kPadButtons || !mapped.insert(button).second) throw std::runtime_error("Invalid controller mapping");
-            std::set<int> menu_buttons; for(int button:v.menu_bind) if(button<0 || button>=kMenuActions || !menu_buttons.insert(button).second) throw std::runtime_error("Invalid menu mapping");
-            ok=services.set_preferences(v); if(ok) cached_preferences=v; if(ok && v.vibration_strength!=before.vibration_strength && v.vibration) services.vibration_pulse(v.vibration_strength);
-        }
-        else if (name == "game_settings.set") { const auto& g=game(args); auto settings=services.game_settings(g.title_id); Json values=settings; for(auto it=args.at("patch").begin();it!=args.at("patch").end();++it) { if(!values.contains(it.key())) throw std::runtime_error("Unknown game setting"); values[it.key()]=it.value(); } from_json(values,settings);ok=services.set_game_settings(g.title_id,settings); }
+        else if (name == "preferences.set") ok = set_preferences(args);
+        else if (name == "game_settings.set") ok = set_game_settings(args);
         else if (name == "game.docked") { const auto& g=game(args); ok=services.set_docked(g.title_id,args.at("value")); }
         else if (name == "game_files.set") ok=services.set_files_folder(args.at("path"));
         else if (name == "mods.enabled") { const auto& g=game(args); ok=services.set_mods_enabled(g.title_id,args.at("value")); }

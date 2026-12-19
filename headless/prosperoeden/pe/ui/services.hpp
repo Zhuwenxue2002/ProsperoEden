@@ -12,6 +12,7 @@
 #include <vector>
 #include <atomic>
 #include <optional>
+#include "../../../button_mapping.h"
 #include "../../../multiplayer.h"
 #include "../../../multiplayer_directory.h"
 
@@ -261,27 +262,23 @@ struct Home
 // The game's buttons: A B X Y L R ZL ZR + - and the two stick presses; the DualSense buttons:
 // Cross Circle Square Triangle L1 R1 L2 R2 L3 R3 Options Create Touchpad. A mapping never names
 // a DualSense button twice (headless/button_mapping.h).
-constexpr int kGameButtons = 12;
-constexpr int kPadButtons = 13;
-using ButtonMapping = std::array<int, kGameButtons>;
-constexpr ButtonMapping kDefaultMapping = {1, 0, 3, 2, 4, 5, 6, 7, 10, 12, 8, 9};
-// The game button takes the DualSense button; the one that had it gets this one's old one.
+constexpr int kGameButtons = Eden::kGameButtons;
+constexpr int kPadButtons = Eden::kPadButtons;
+using Eden::ButtonMapping;
+using Eden::kDefaultMapping;
+
 inline ButtonMapping assign_button(ButtonMapping mapping, int game, int pad)
 {
-    for (int other = 0; other < kGameButtons; ++other)
-        if (other != game && mapping[static_cast<std::size_t>(other)] == pad)
-            mapping[static_cast<std::size_t>(other)] = mapping[static_cast<std::size_t>(game)];
-    mapping[static_cast<std::size_t>(game)] = pad;
-    return mapping;
+    return Eden::Assign(mapping, game, pad);
 }
 
 // The launcher's own menu buttons (Settings > Controls > Menu keybinds): which face button presses
 // each core menu action. Only the four face buttons take part, each once; the D-pad, the shoulders
 // and Options stay fixed (headless/button_mapping.h). The action order is select, back, secondary,
 // game settings, matching Key's first four (cross, circle, square, triangle).
-constexpr int kMenuActions = 4;
-using MenuBinding = std::array<int, kMenuActions>; // menu action -> face button (Cross 0 Triangle 3)
-constexpr MenuBinding kDefaultMenuBinding = {0, 1, 2, 3};
+constexpr int kMenuActions = Eden::kMenuActions;
+using Eden::MenuBinding;
+using Eden::kDefaultMenuBinding;
 // The menu action a pressed face button means under this binding; the buttons that are not part of
 // it pass through unchanged.
 inline Key menu_key_for(Key pressed, const MenuBinding &binding)

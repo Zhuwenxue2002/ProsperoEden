@@ -55,7 +55,7 @@ def main():
         if statement not in frontend:
             problems.append(f"frontend.cpp does not apply the choice: {statement}")
     runtime = (LAUNCHER / "pe/ui/runtime_launcher.cpp").read_text(encoding="utf-8")
-    if "v.menu_language=before.menu_language;" not in runtime:
+    if not re.search(r"\bv\.menu_language\s*=\s*before\.menu_language;", runtime):
         problems.append("runtime_launcher.cpp lets a pack's preference patch reset the menu language")
 
     # The list animates: move() only sets the springs' targets, so the frame update must advance it.
