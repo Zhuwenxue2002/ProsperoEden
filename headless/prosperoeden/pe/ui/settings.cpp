@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/menu_languages.hpp"
 
 #include <algorithm>
@@ -111,11 +112,10 @@ enum HudRow : int
     hud_resolution_row, // the game's own picture, as it renders it (bit 9; last, so no earlier bit moves)
     kHudRows,
 };
-constexpr int kFrameGenMethods = 2;     // Lossless Scaling, MihawkGen (settings_store.h)
-constexpr int kFrameGenTargets = 6;     // Auto, 60, 90, 120, 144, 240 Hz (settings_store.h)
-constexpr int kFrameGenMultipliers = 3; // 2x, 3x, 4x
-constexpr int kHudSizes = 3;            // Regular, Medium, Large (settings_store.h, kHudSizeKeys)
-constexpr int kHudCorners = 4;          // kHudCornerNames, services.hpp
+constexpr int kFrameGenMethods = static_cast<int>(std::size(kFrameGenMethodNames));
+constexpr int kFrameGenMultipliers = static_cast<int>(std::size(kFrameGenMultiplierNames));
+constexpr int kHudSizes = static_cast<int>(std::size(kHudSizeNames));
+constexpr int kHudCorners = static_cast<int>(std::size(kHudCornerNames));
 constexpr int kHudRowsShown = 5;
 constexpr float kVideoRowsTop = 334.0f;
 constexpr float kVideoRowPitch = 96.0f;
@@ -143,6 +143,7 @@ enum PerformanceRow : int
     kPerformanceRows,
 };
 constexpr int kPerformanceSwitches = speed_limit_row;
+static_assert(kPerformanceSwitches == std::size(kPerformanceFields));
 constexpr int kPerformanceRowsShown = 4;
 // The Controls dialog's rows, under its shortcuts: three of the five show and the list scrolls.
 constexpr float kControlsRowsTop = 510.0f;
@@ -152,40 +153,15 @@ constexpr int kControlsRowsShown = 3;
 constexpr float kAccentRowPitch = 80.0f;
 constexpr float kAccentRowHeight = 72.0f;
 constexpr int kAccentRowsShown = 6;
-// The sizes of Preferences::output, as every language writes them.
-constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
 // Settings > Performance > Memory: what the guest's kernel is told the console has
 // (settings_store.h's kMemoryLayoutKeys). A size and its unit, so nothing here to translate.
 constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};
-constexpr int kSpeedLimits = static_cast<int>(std::size(kSpeedLimitPercents));
-constexpr int kSlowSpeeds = static_cast<int>(std::size(kSlowSpeedPercents));
-constexpr int kTurboSpeeds = static_cast<int>(std::size(kTurboSpeedPercents));
 
-constexpr const char *kFrameGenMethodNames[] = {"Lossless Scaling", "MihawkGen"};
-constexpr const char *kFrameGenTargetNames[] = {"", "60", "90", "120", "144", "240"};
-constexpr const char *kFrameGenMultiplierNames[] = {"2x", "3x", "4x"};
-
-const char *on_off(bool value)
+// Left and Right wrap around the list, starting at the nearest valid choice.
+int cycle_choice(int index, int step, const auto &values)
 {
-    return value ? tr("On") : tr("Off");
-}
-
-std::string percent(int value)
-{
-    return fill(tr("{0}%"), {std::to_string(value)});
-}
-
-std::string pick(const std::vector<std::string> &values, int index)
-{
-    return index >= 0 && index < static_cast<int>(values.size()) ?
-               values[static_cast<std::size_t>(index)] : std::string{"-"};
-}
-
-// Settings > Performance > Speed limit as the menu writes it: a percentage, or Unlimited.
-std::string speed_limit_name(int index)
-{
-    const int value = kSpeedLimitPercents[std::clamp(index, 0, kSpeedLimits - 1)];
-    return value > 0 ? percent(value) : std::string{tr("Unlimited")};
+    const int count = static_cast<int>(std::size(values));
+    return (std::clamp(index, 0, count - 1) + step + count) % count;
 }
 
 // A path that fits a label: the end is what tells folders apart.
@@ -327,9 +303,8 @@ void Launcher::draw_settings(Canvas &c)
     draw_frame(c, tr("Settings"), tr("Fine-tune your experience"));
 
     // What each category is set to, in a few words.
-    const int switches = prefs_.block_list + prefs_.async_shaders + prefs_.fast_gpu + prefs_.unsafe_cpu +
-                         prefs_.unsafe_dma + prefs_.reactive_flushing + prefs_.skip_invalidation +
-                         prefs_.compact_memory;
+    const auto states = switch_states(Modal::performance);
+    const auto switches = std::count(states.begin(), states.end(), true);
     const std::string summaries[kCategoryCount] = {
         playing_,
         pick(services_.resolution_keys(), prefs_.resolution) + "  /  " + pick(services_.filter_labels(), prefs_.filter) +
@@ -499,6 +474,17 @@ void Launcher::draw_settings(Canvas &c)
     static constexpr Hint kHints[] = {
         {Pad::cross, TR("Select")}, {Pad::options, TR("Launcher")}, {Pad::circle, TR("Back")}, {Pad::l1, TR("Sections"), Pad::r1}};
     draw_footer(c, kHints, 4, home_.system_status);
+}
+
+std::string performance_name(int row)
+{
+    static constexpr const char *kNames[kPerformanceRows] = {
+        TR("Compile ahead"), TR("Asynchronous shaders"), TR("Faster GPU emulation"),
+        TR("Faster CPU emulation"), TR("Faster DMA"), TR("Reactive flushing"),
+        TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
+        TR("Turbo speed"), TR("Memory")};
+    // Asynchronous shaders act with Vulkan only.
+    return std::string{tr(kNames[row])} + (row == speed_async_shaders ? " (Vulkan)" : "");
 }
 
 const char *Launcher::performance_about(int row)
@@ -751,8 +737,7 @@ void Launcher::press_dialog(Key key)
         else if (option_ == video_output)
         {
             // The menu follows at once (the frontend opens its display again at this size).
-            const int count = static_cast<int>(std::size(kOutputs));
-            prefs_.output = (std::clamp(prefs_.output, 0, count - 1) + step + count) % count;
+            prefs_.output = cycle_choice(prefs_.output, step, kOutputs);
         }
         else if (option_ == video_resolution)
         {
@@ -808,11 +793,9 @@ void Launcher::press_dialog(Key key)
         else if (option_ == video_frame_gen)
             prefs_.frame_gen = !prefs_.frame_gen;
         else if (option_ == video_frame_gen_target)
-            prefs_.frame_gen_target =
-                (std::clamp(prefs_.frame_gen_target, 0, kFrameGenTargets - 1) + step + kFrameGenTargets) % kFrameGenTargets;
+            prefs_.frame_gen_target = cycle_choice(prefs_.frame_gen_target, step, kFrameGenTargetNames);
         else if (option_ == video_frame_gen_multiplier)
-            prefs_.frame_gen_multiplier = (std::clamp(prefs_.frame_gen_multiplier, 0, kFrameGenMultipliers - 1) + step +
-                                           kFrameGenMultipliers) % kFrameGenMultipliers;
+            prefs_.frame_gen_multiplier = cycle_choice(prefs_.frame_gen_multiplier, step, kFrameGenMultiplierNames);
         else
             prefs_.hud = !prefs_.hud; // the FPS overlay's own switch
         break;
@@ -837,37 +820,19 @@ void Launcher::press_dialog(Key key)
     case Modal::performance:
     {
         if (option_ == speed_memory_layout)
+            prefs_.memory_layout = cycle_choice(prefs_.memory_layout, step, kMemoryLayouts);
+        else if (option_ == speed_limit_row)
+            prefs_.speed_limit = cycle_choice(prefs_.speed_limit, step, kSpeedLimitPercents);
+        else if (option_ == speed_slow_row)
+            prefs_.slow_speed = cycle_choice(prefs_.slow_speed, step, kSlowSpeedPercents);
+        else if (option_ == speed_turbo_row)
+            prefs_.turbo_speed = cycle_choice(prefs_.turbo_speed, step, kTurboSpeedPercents);
+        else
         {
-            const int count = static_cast<int>(std::size(kMemoryLayouts));
-            prefs_.memory_layout =
-                (std::clamp(prefs_.memory_layout, 0, count - 1) + step + count) % count;
-            break;
+            const int row = std::clamp(option_, 0, kPerformanceSwitches - 1);
+            bool &value = prefs_.*kPerformanceFields[row];
+            value = !value;
         }
-        if (option_ == speed_limit_row)
-        {
-            // 100% to 300%, then Unlimited, and round to 100% again.
-            prefs_.speed_limit =
-                (std::clamp(prefs_.speed_limit, 0, kSpeedLimits - 1) + step + kSpeedLimits) % kSpeedLimits;
-            break;
-        }
-        if (option_ == speed_slow_row)
-        {
-            prefs_.slow_speed =
-                (std::clamp(prefs_.slow_speed, 0, kSlowSpeeds - 1) + step + kSlowSpeeds) % kSlowSpeeds;
-            break;
-        }
-        if (option_ == speed_turbo_row)
-        {
-            prefs_.turbo_speed =
-                (std::clamp(prefs_.turbo_speed, 0, kTurboSpeeds - 1) + step + kTurboSpeeds) % kTurboSpeeds;
-            break;
-        }
-        bool *const switches[kPerformanceSwitches] = {
-            &prefs_.block_list, &prefs_.async_shaders,     &prefs_.fast_gpu, &prefs_.unsafe_cpu,
-            &prefs_.unsafe_dma, &prefs_.reactive_flushing, &prefs_.skip_invalidation,
-            &prefs_.compact_memory};
-        bool &value = *switches[std::clamp(option_, 0, kPerformanceSwitches - 1)];
-        value = !value;
         break;
     }
     case Modal::controls:
@@ -1220,8 +1185,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             pick(services_.post_processing_labels(), prefs_.post_processing),
             on_off(prefs_.frame_gen),
             std::string{kFrameGenMethodNames[std::clamp(prefs_.frame_gen_method, 0, kFrameGenMethods - 1)]},
-            prefs_.frame_gen_target <= 0 ? std::string{tr("Auto")} :
-                fill(tr("{0} Hz"), {kFrameGenTargetNames[std::clamp(prefs_.frame_gen_target, 1, kFrameGenTargets - 1)]}),
+            frame_target_name(prefs_.frame_gen_target),
             kFrameGenMultiplierNames[std::clamp(prefs_.frame_gen_multiplier, 0, kFrameGenMultipliers - 1)],
         };
         const bool lsfg_locked = services_.frame_gen_state() != 2;
@@ -1359,50 +1323,31 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
     }
     case Modal::performance:
     {
-        static constexpr const char *kNames[kPerformanceRows] = {
-            TR("Compile ahead"),        TR("Asynchronous shaders"), TR("Faster GPU emulation"),
-            TR("Faster CPU emulation"), TR("Faster DMA"),           TR("Reactive flushing"),
-            TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
-            TR("Turbo speed"), TR("Memory")};
+        const auto speed = [](const auto &values, int index)
+        {
+            return speed_name(values[std::clamp(index, 0, static_cast<int>(std::size(values)) - 1)]);
+        };
         for (int row = first; row <= last; ++row)
         {
+            const auto name = performance_name(row);
             list.push_opacity(rows_view.row_alpha(row, row_h));
             if (row == speed_limit_row)
+                label(row, name.c_str(), choice(row, speed(kSpeedLimitPercents, prefs_.speed_limit)));
+            else if (row == speed_slow_row)
+                label(row, name.c_str(), choice(row, speed(kSlowSpeedPercents, prefs_.slow_speed)));
+            else if (row == speed_turbo_row)
+                label(row, name.c_str(), choice(row, speed(kTurboSpeedPercents, prefs_.turbo_speed)));
+            else if (row == speed_memory_layout)
             {
-                // Not a switch either: how fast the game may run, 100% being the console's own pace.
-                label(row, tr(kNames[row]), choice(row, speed_limit_name(prefs_.speed_limit)));
-                list.pop_opacity();
-                continue;
+                const int last_layout = static_cast<int>(std::size(kMemoryLayouts)) - 1;
+                label(row, name.c_str(), choice(row, kMemoryLayouts[std::clamp(prefs_.memory_layout, 0, last_layout)]));
             }
-            if (row == speed_slow_row || row == speed_turbo_row)
+            else
             {
-                // What the Slow or Turbo mode runs at (Touchpad + D-pad while a game runs).
-                const int index = row == speed_slow_row ? prefs_.slow_speed : prefs_.turbo_speed;
-                const int count = row == speed_slow_row ? kSlowSpeeds : kTurboSpeeds;
-                const int percent_value = row == speed_slow_row ?
-                    kSlowSpeedPercents[std::clamp(index, 0, count - 1)] :
-                    kTurboSpeedPercents[std::clamp(index, 0, count - 1)];
-                label(row, tr(kNames[row]), choice(row, percent(percent_value)));
-                list.pop_opacity();
-                continue;
+                label(row, name.c_str(), kToggle);
+                toggle(c, 1292.0f, row_centre(row),
+                       tween::clamp01(switches_[static_cast<std::size_t>(row)].value));
             }
-            if (row == speed_memory_layout)
-            {
-                // Not a switch: the memory the game's console is told it has. 4 GiB is what a
-                // Switch has; more is for a mod that keeps a heap of its own (docs/MODS.md).
-                label(row, tr(kNames[row]),
-                      choice(row, kMemoryLayouts[std::clamp(prefs_.memory_layout, 0,
-                                                            static_cast<int>(std::size(kMemoryLayouts)) - 1)]));
-                list.pop_opacity();
-                continue;
-            }
-            // Asynchronous shaders act with Vulkan only: the OpenGL renderer compiles in its own
-            // context here (graphics.cpp), and Eden then leaves them off.
-            const std::string name =
-                std::string(tr(kNames[row])) + (row == speed_async_shaders ? " (Vulkan)" : "");
-            label(row, name.c_str(), kToggle);
-            toggle(c, 1292.0f, row_centre(row),
-                   tween::clamp01(switches_[static_cast<std::size_t>(row)].value));
             list.pop_opacity();
         }
         break;
@@ -1633,9 +1578,9 @@ void Launcher::press_hud(Key key)
     if (row == hud_colors_row)
         prefs_.hud_colors = !prefs_.hud_colors;
     else if (row == hud_size_row)
-        prefs_.hud_size = (std::clamp(prefs_.hud_size, 0, kHudSizes - 1) + step + kHudSizes) % kHudSizes;
+        prefs_.hud_size = cycle_choice(prefs_.hud_size, step, kHudSizeNames);
     else if (row == hud_corner_row)
-        prefs_.hud_corner = (std::clamp(prefs_.hud_corner, 0, kHudCorners - 1) + step + kHudCorners) % kHudCorners;
+        prefs_.hud_corner = cycle_choice(prefs_.hud_corner, step, kHudCornerNames);
     else
     {
         // One of the line's pieces, turned on or off (hud.h's kHudField*).

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -40,25 +41,22 @@ enum Category : int
     category_system,
     category_language,
 };
-// The Video category's rows that say something of their own once chosen.
-constexpr int kAstcRow = 3;
-constexpr int kRefreshRow = 4;
-constexpr int kHudRow = 5;
-constexpr int kHudSizeRow = 6;
-constexpr int kHudCornerRow = 7;
-constexpr int kPostProcessingRow = 8;
-// Frame generation follows the overlay's rows wherever it is shown (with_option): toggle, method,
-// target and multiplier. The last needs no row constant (the chain falls through).
-constexpr int kFrameGenRow = 9, kFrameGenMethodRow = 10, kFrameGenTargetRow = 11;
+// The Video rows in display order. Frame generation, when available, is the last group.
+constexpr int GameSettings::*kVideoFields[] = {
+    &GameSettings::renderer, &GameSettings::resolution, &GameSettings::filter,
+    &GameSettings::astc, &GameSettings::refresh, &GameSettings::hud,
+    &GameSettings::hud_size, &GameSettings::hud_corner, &GameSettings::post_processing,
+    &GameSettings::frame_gen, &GameSettings::frame_gen_method, &GameSettings::frame_gen_target,
+    &GameSettings::frame_gen_multiplier};
 // The Controls category's rows.
 constexpr int kVibrationRow = 0;
 constexpr int kMappingRow = 1;
 constexpr int kControllerRow = 2;
 // The Performance category's rows after its eight switches: the rows Settings > Performance has
 // there too (settings.cpp's speed_limit_row), so performance_about() describes them.
-constexpr int kSpeedLimitRow = 8;
-constexpr int kSlowSpeedRow = 9;
-constexpr int kTurboSpeedRow = 10;
+constexpr int kSpeedLimitRow = static_cast<int>(std::size(kPerformanceFields));
+constexpr int kSlowSpeedRow = kSpeedLimitRow + 1;
+constexpr int kTurboSpeedRow = kSlowSpeedRow + 1;
 // The System category's rows.
 constexpr int kSeedRow = 0;
 constexpr int kRtcSwitchRow = 1;
@@ -83,22 +81,6 @@ constexpr const char *kPadButtonNames[kPadButtons] = {
     TR("Cross"), TR("Circle"), TR("Square"), TR("Triangle"), "L1", "R1", "L2", "R2", "L3", "R3",
     TR("Options"), TR("Create"), TR("Touchpad")};
 
-const char *on_off(bool value)
-{
-    return value ? tr("On") : tr("Off");
-}
-
-std::string percent(int value)
-{
-    return fill(tr("{0}%"), {std::to_string(value)});
-}
-
-std::string pick(const std::vector<std::string> &values, int index)
-{
-    return index >= 0 && index < static_cast<int>(values.size()) ? values[static_cast<std::size_t>(index)] :
-                                                                   std::string{"-"};
-}
-
 // The row's choice for a clock offset: its own step, or the nearest one when the saved value is
 // not one of the menu's steps.
 int offset_choice(int minutes)
@@ -107,15 +89,6 @@ int offset_choice(int minutes)
     for (int i = 1; i < static_cast<int>(std::size(kRtcOffsetsMinutes)); ++i)
         if (std::abs(kRtcOffsetsMinutes[i] - minutes) < std::abs(kRtcOffsetsMinutes[best] - minutes)) best = i;
     return best;
-}
-
-// The speed limits as the menu writes them (settings.cpp): percentages, then Unlimited.
-std::vector<std::string> speed_limit_names()
-{
-    std::vector<std::string> names;
-    for (const int value : kSpeedLimitPercents)
-        names.push_back(value > 0 ? percent(value) : std::string{tr("Unlimited")});
-    return names;
 }
 
 // One setting of a game: its choices, the one the game has (-1: it follows Settings), and what
@@ -132,16 +105,8 @@ struct Option
     bool has_default = true;
 };
 
-bool *performance_switch(Preferences &prefs, int index)
-{
-    bool *const switches[] = {&prefs.block_list, &prefs.async_shaders,     &prefs.fast_gpu,
-                              &prefs.unsafe_cpu, &prefs.unsafe_dma,        &prefs.reactive_flushing,
-                              &prefs.skip_invalidation, &prefs.compact_memory};
-    return switches[std::clamp(index, 0, 7)];
-}
-
 // rates: the refresh rates as the launcher writes them (Launcher::hertz).
-std::vector<Option> options(int category, const GameSettings &game, Preferences prefs,
+std::vector<Option> options(int category, const GameSettings &game, const Preferences &prefs,
                             Services &services, const std::vector<std::string> &rates)
 {
     const std::vector<std::string> off_on = {tr("Off"), tr("On")};
@@ -181,16 +146,17 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
         const bool locked = method == 0 ? services.frame_gen_state() != 2
                                         : services.mihawkgen_state() != 2;
         rows.push_back({tr("Frame generation"), off_on, game.frame_gen, on_off(prefs.frame_gen), locked});
-        const std::vector<std::string> methods = {"Lossless Scaling", "MihawkGen"};
+        const std::vector<std::string> methods(std::begin(kFrameGenMethodNames), std::end(kFrameGenMethodNames));
         rows.push_back({tr("Frame gen method"), methods, game.frame_gen_method,
                         pick(methods, prefs.frame_gen_method)});
         // Indexes match the settings layer's tables (settings_store.h). Eden's two controls work the
         // way Eden defines them: a target rate makes the pacer add as many frames as that rate
         // needs, up to Eden's own maximum; "Auto" asks for none and leaves the multiplier in charge.
-        const std::vector<std::string> multipliers = {"2x", "3x", "4x"};
-        const auto hz = [](const char *value) { return fill(tr("{0} Hz"), {value}); };
-        const std::vector<std::string> frames = {tr("Auto"), hz("60"), hz("90"), hz("120"), hz("144"),
-                                                 hz("240")};
+        const std::vector<std::string> multipliers(std::begin(kFrameGenMultiplierNames),
+                                                    std::end(kFrameGenMultiplierNames));
+        std::vector<std::string> frames;
+        for (int i = 0; i < static_cast<int>(std::size(kFrameGenTargetNames)); ++i)
+            frames.push_back(frame_target_name(i));
         rows.push_back({tr("Frame gen target"), frames, game.frame_gen_target,
                         pick(frames, prefs.frame_gen_target), locked});
         rows.push_back({tr("Frame gen multiplier"), multipliers, game.frame_gen_multiplier,
@@ -199,26 +165,20 @@ std::vector<Option> options(int category, const GameSettings &game, Preferences 
     }
     case category_performance:
     {
-        static constexpr const char *kNames[] = {
-            TR("Compile ahead"),        TR("Asynchronous shaders"), TR("Faster GPU emulation"),
-            TR("Faster CPU emulation"), TR("Faster DMA"),           TR("Reactive flushing"),
-            TR("Skip CPU invalidation"), TR("Compact memory")};
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < kSpeedLimitRow; ++i)
+            rows.push_back({performance_name(i), off_on, game.performance[static_cast<std::size_t>(i)],
+                            on_off(prefs.*kPerformanceFields[i])});
+
+        const auto add_speed = [&](int row, const auto &values, int current, int usual)
         {
-            // Asynchronous shaders act with Vulkan only (settings.cpp).
-            rows.push_back({std::string(tr(kNames[i])) + (i == 1 ? " (Vulkan)" : ""), off_on,
-                            game.performance[static_cast<std::size_t>(i)],
-                            on_off(*performance_switch(prefs, i))});
-        }
-        // How fast this game may run (kSpeedLimitRow), and what its Slow and Turbo modes run at.
-        const std::vector<std::string> speeds = speed_limit_names();
-        rows.push_back({tr("Speed limit"), speeds, game.speed_limit, pick(speeds, prefs.speed_limit)});
-        std::vector<std::string> slow;
-        for (const int value : kSlowSpeedPercents) slow.push_back(percent(value));
-        rows.push_back({tr("Slow speed"), slow, game.slow_speed, pick(slow, prefs.slow_speed)});
-        std::vector<std::string> turbo;
-        for (const int value : kTurboSpeedPercents) turbo.push_back(percent(value));
-        rows.push_back({tr("Turbo speed"), turbo, game.turbo_speed, pick(turbo, prefs.turbo_speed)});
+            std::vector<std::string> names;
+            for (int value : values)
+                names.push_back(speed_name(value));
+            rows.push_back({performance_name(row), names, current, pick(names, usual)});
+        };
+        add_speed(kSpeedLimitRow, kSpeedLimitPercents, game.speed_limit, prefs.speed_limit);
+        add_speed(kSlowSpeedRow, kSlowSpeedPercents, game.slow_speed, prefs.slow_speed);
+        add_speed(kTurboSpeedRow, kTurboSpeedPercents, game.turbo_speed, prefs.turbo_speed);
         break;
     }
     case category_audio:
@@ -272,12 +232,7 @@ GameSettings with_option(GameSettings game, int category, int row, int value, co
     switch (category)
     {
     case category_video:
-        (row == 0 ? game.renderer : row == 1 ? game.resolution : row == 2 ? game.filter :
-         row == kAstcRow ? game.astc : row == kRefreshRow ? game.refresh : row == kHudRow ? game.hud :
-         row == kHudSizeRow ? game.hud_size : row == kHudCornerRow ? game.hud_corner :
-         row == kPostProcessingRow ? game.post_processing :
-         row == kFrameGenRow ? game.frame_gen : row == kFrameGenMethodRow ? game.frame_gen_method :
-         row == kFrameGenTargetRow ? game.frame_gen_target : game.frame_gen_multiplier) = value;
+        game.*kVideoFields[row] = value;
         break;
     case category_performance:
         if (row == kSpeedLimitRow)
@@ -287,7 +242,7 @@ GameSettings with_option(GameSettings game, int category, int row, int value, co
         else if (row == kTurboSpeedRow)
             game.turbo_speed = value;
         else
-            game.performance[static_cast<std::size_t>(std::clamp(row, 0, 7))] = value;
+            game.performance[static_cast<std::size_t>(std::clamp(row, 0, kSpeedLimitRow - 1))] = value;
         break;
     case category_audio:
         if (row == 0)
@@ -331,10 +286,8 @@ int Launcher::game_overrides(int category) const
     switch (category)
     {
     case category_video:
-        return (game.renderer >= 0) + (game.resolution >= 0) + (game.filter >= 0) + (game.astc >= 0) +
-               (game.refresh >= 0) + (game.hud >= 0) + (game.hud_size >= 0) + (game.hud_corner >= 0) +
-               (game.post_processing >= 0) + (game.frame_gen >= 0) + (game.frame_gen_method >= 0) +
-               (game.frame_gen_target >= 0) + (game.frame_gen_multiplier >= 0);
+        return static_cast<int>(std::count_if(std::begin(kVideoFields), std::end(kVideoFields),
+                                              [&](auto field) { return game.*field >= 0; }));
     case category_performance:
         return static_cast<int>(
                    std::count_if(game.performance.begin(), game.performance.end(), [](int v) { return v >= 0; })) +
@@ -483,10 +436,11 @@ void Launcher::press_game_options(Key key)
     const GameSettings next = with_option(game_settings_, game_options_, row, value, prefs_);
     const bool saved = save_game_settings(next);
     // 120 Hz is a request: the display has the last word.
-    const bool fast = saved && game_options_ == category_video && row == kRefreshRow &&
+    const auto video_field = game_options_ == category_video ? kVideoFields[row] : nullptr;
+    const bool fast = saved && video_field == &GameSettings::refresh &&
                       (game_settings_.refresh >= 0 ? game_settings_.refresh : prefs_.refresh) == 1;
     // Held decoded, these textures take four times the memory they take compressed.
-    const bool full = saved && game_options_ == category_video && row == kAstcRow &&
+    const bool full = saved && video_field == &GameSettings::astc &&
                       (game_settings_.astc >= 0 ? game_settings_.astc : prefs_.astc) == 1;
     // An offset saved while Custom RTC is off is kept but not used yet: say so, rather than that
     // it applies on the next launch.

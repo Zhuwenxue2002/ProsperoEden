@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pe/ui/runtime_launcher.hpp"
 #include "pe/ui/runtime_models.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/runtime_catalog.hpp"
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
@@ -380,7 +381,7 @@ struct RuntimeLauncher::Impl {
     }
     void validate_preferences(const Preferences& v) {
         if (v.volume < 0 || v.volume > 100 || v.menu_volume < 0 || v.menu_volume > 100 ||
-            v.renderer < 0 || v.renderer > 1 || v.output < 0 || v.output > 2 ||
+            v.renderer < 0 || v.renderer > 1 || v.output < 0 || v.output >= static_cast<int>(std::size(kOutputs)) ||
             v.resolution < 0 || v.resolution >= static_cast<int>(services.resolution_labels().size()) ||
             v.filter < 0 || v.filter >= static_cast<int>(services.filter_labels().size()) ||
             v.astc < 0 || v.astc > 1 ||
@@ -390,9 +391,9 @@ struct RuntimeLauncher::Impl {
              v.vibration_strength != 75 && v.vibration_strength != 100) ||
             v.hud_size < 0 || v.hud_size >= static_cast<int>(std::size(kHudSizeNames)) ||
             v.hud_corner < 0 || v.hud_corner >= static_cast<int>(std::size(kHudCornerNames)) ||
-            v.frame_gen_method < 0 || v.frame_gen_method > 1 ||
-            v.frame_gen_target < 0 || v.frame_gen_target > 5 ||
-            v.frame_gen_multiplier < 0 || v.frame_gen_multiplier > 2)
+            v.frame_gen_method < 0 || v.frame_gen_method >= static_cast<int>(std::size(kFrameGenMethodNames)) ||
+            v.frame_gen_target < 0 || v.frame_gen_target >= static_cast<int>(std::size(kFrameGenTargetNames)) ||
+            v.frame_gen_multiplier < 0 || v.frame_gen_multiplier >= static_cast<int>(std::size(kFrameGenMultiplierNames)))
             throw std::runtime_error("Preference is out of range");
         if (!Eden::ValidHudFields(v.hud_fields)) throw std::runtime_error("Invalid overlay fields");
         if (v.post_processing < 0 || v.post_processing >= static_cast<int>(services.post_processing_labels().size()))

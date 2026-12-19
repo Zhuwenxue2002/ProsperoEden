@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,12 +40,6 @@ float tile_top(int index)
 {
     constexpr float kAll = kTilePitch * 4.0f + kTile;
     return 540.0f - kAll * 0.5f + kTilePitch * static_cast<float>(index);
-}
-
-std::string pick(const std::vector<std::string> &values, int index)
-{
-    return index >= 0 && index < static_cast<int>(values.size()) ? values[static_cast<std::size_t>(index)] :
-                                                                   std::string{};
 }
 
 } // namespace
@@ -407,8 +402,7 @@ float Launcher::draw_menu_hints(Canvas &c, const Hint *hints, int count, float x
 
 const char *Launcher::output_name(int output)
 {
-    static constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
-    return kOutputs[std::clamp(output, 0, 2)];
+    return kOutputs[std::clamp(output, 0, static_cast<int>(std::size(kOutputs)) - 1)];
 }
 
 std::string Launcher::session_line(std::uint64_t title_id)
@@ -430,8 +424,8 @@ std::string Launcher::session_line(const GameSettings &game, bool docked)
         if (!part.empty())
             line += "  /  " + part;
     };
-    add(pick(services_.resolution_keys(), game.resolution >= 0 ? game.resolution : prefs_.resolution));
-    add(pick(services_.filter_labels(), game.filter >= 0 ? game.filter : prefs_.filter));
+    add(pick(services_.resolution_keys(), game.resolution >= 0 ? game.resolution : prefs_.resolution, ""));
+    add(pick(services_.filter_labels(), game.filter >= 0 ? game.filter : prefs_.filter, ""));
     add(output_name(prefs_.output));
     add(hertz(game.refresh >= 0 ? game.refresh : prefs_.refresh));
     const bool generated = game.frame_gen >= 0 ? game.frame_gen != 0 : prefs_.frame_gen;
