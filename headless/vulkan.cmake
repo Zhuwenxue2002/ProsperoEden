@@ -9,7 +9,7 @@ endif()
 # On in every build: without the user's own Lossless.dll it does nothing, and the launcher shows
 # its settings greyed out (Services::frame_gen_state).
 option(EDEN_PS5_FRAMEGEN "Build Eden's Lossless Scaling frame generation (LSFG)" ON)
-execute_process(COMMAND python3 "${PORT_ROOT}/tools/prepare-vulkan-port.py"
+execute_process(COMMAND python3 -B "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PROJECT_SOURCE_DIR}" "${PORT_BUILD_DIR}" COMMAND_ERROR_IS_FATAL ANY)
 # The derived common.frontend module interface adds WindowSystemType::PS5 (prepare-vulkan-port.py).
 # Replacing the CXX_MODULES file set entry is what makes every importer see it now that
@@ -20,6 +20,13 @@ eden_module_override(common common_modules "(^|/)emu_window\\.ixx$" "${PORT_BUIL
 target_include_directories(common BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/prepare-vulkan-port.py"
+    "${PORT_ROOT}/tools/vulkan_port/__init__.py"
+    "${PORT_ROOT}/tools/vulkan_port/cache.py"
+    "${PORT_ROOT}/tools/vulkan_port/device.py"
+    "${PORT_ROOT}/tools/vulkan_port/pipelines.py"
+    "${PORT_ROOT}/tools/vulkan_port/presentation.py"
+    "${PORT_ROOT}/tools/vulkan_port/rasterizer.py"
+    "${PORT_ROOT}/tools/vulkan_port/scheduling.py"
     "${EDEN_PORT_DIR}/vulkan_hud.vert" "${EDEN_PORT_DIR}/vulkan_hud.frag"
     "${EDEN_PORT_DIR}/vulkan_hud_prepare.inc" "${EDEN_PORT_DIR}/vulkan_hud_draw.inc"
     "${EDEN_PORT_DIR}/vulkan_loading.inc" "${EDEN_PORT_DIR}/vulkan_mihawkgen.inc")
