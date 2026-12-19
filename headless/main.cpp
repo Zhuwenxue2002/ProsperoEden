@@ -26,10 +26,13 @@
 #include <condition_variable>
 #include <chrono>
 #include <cstdlib>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <bit>
 #include <new>
+#include <string>
 #include <string_view>
 #include <format>
 #include <stdexcept>
@@ -778,81 +781,51 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
 }
 #endif
 
-int main(int argc, char** argv) {
-    try {
-        std::FILE* report = stdout;
-        SCOPE_EXIT { if (report != stdout) std::fclose(report); };
-        std::setvbuf(report, nullptr, _IONBF, 0);
+namespace {
+
+// Only a return to the launcher continues the PS5 loop. The other values are process exit codes.
+enum class SessionResult { complete = 0, failed = 1, invalid_setup = 2, menu };
+
 #ifdef PS5_NATIVE
-        Eden::BootTrace::Begin(Eden::kAppVersion, __DATE__ " " __TIME__);
-        // The PS5 keyboard's module, for a game's text entry: asked for before anything else
-        // changes what the app may load (system_keyboard.h).
-        Eden::BootTrace::Line("PS5 keyboard module: %#x", static_cast<unsigned>(Eden::PrepareSystemKeyboard()));
-        PrepareDataDirectories();
-        const auto last_crash = RotateLogs();
-        if (!StartLogging(last_crash)) return 2;
-        InstallFailureHandlers();
-        PrepareGameDirectories();
-        ConfigureRadvCache();
-        // Whether Eden's large tables can be sparse on this console (src/memory_pages.cpp),
-        // decided now: every session's log says it, with or without a game.
-        (void)Common::SparseTablesAvailable();
-        {
-            // A game that would not stop made the app start again (stop_limit.h): this log says so.
-            const std::string note = Eden::LogFile("stop-limit.txt");
-            if (std::remove(note.c_str()) == 0)
-                Eden::Report("exit", "The last game did not stop (or finish loading) within ten seconds of being "
-                                     "asked to, so ProsperoEden started again");
-            Eden::StopLimit::Start(note);
-        }
-        report = std::fopen(Eden::LogFile("result.tsv").c_str(), "w");
-        if (!report) { report = stdout; return 2; }
-        std::puts("[headless-startup] directories_ready");
+// These choices and retry limits survive a return to the launcher. All other game state is
+// recreated for each session, including an automatic restart after an early guest fault.
+struct LaunchState {
+    std::string launch_error;
+    Eden::ForwardedArgs forwarded;
+    std::string forwarded_game;
+    bool forwarded_session = false;
+    std::string relaunch_game;
+    unsigned guest_fault_retries = 0;
 #ifdef EDEN_DEV_VULKAN
-        if (std::filesystem::exists(Eden::AppFile("sdk-audit.txt"))) {
-            Eden::AuditSdk();
-            std::puts("EDEN_SDK_AUDIT_COMPLETE");
-            std::fflush(stdout);
-            // Keep the sandbox mounted for the existing bounded FTP collector.
-            std::this_thread::sleep_for(std::chrono::seconds(30));
-            return 0;
-        }
+    std::string recovery_mode;
+    bool recovery_opengl = false;
+    bool automatic_launch = false;
 #endif
-        const std::string user_dir = Eden::UserDir();
-#ifdef EDEN_PS5_OPENGL
-        const auto native_shader_cache = std::filesystem::path{user_dir} / "cache/native-opengl";
-        ConfigureOpenGLCache(native_shader_cache);
+#if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
+    bool autoboot_pending = true;
+#ifdef EDEN_DEV_ROM_ID
+    std::string development_id = EDEN_DEV_ROM_ID;
+#else
+    std::string development_id = EDEN_DEV_PROFILE_TITLE;
 #endif
-        std::string launch_error;
+#endif
+
+    void ReadArguments(int argc, char** argv, const Eden::Crash::Last& last_crash) {
         // The previous run crashed: the launcher says where its report is.
         if (!last_crash.report.empty()) launch_error = std::string{Eden::Crash::kNotice} + last_crash.report;
-        const Eden::ForwardedArgs forwarded = Eden::ParseForwardedArgs(argc, argv);
-        std::string forwarded_game;
-        bool forwarded_session = false;
+        forwarded = Eden::ParseForwardedArgs(argc, argv);
         if (!forwarded.rom.empty() && last_crash.report.empty()) {
             const std::string path = Eden::ResolveForwardedRom(forwarded.rom, Eden::AssetsPath("roms"));
             if (!path.empty() && Eden::FileExists(path)) forwarded_game = path;
             else launch_error = "Forwarded game not found: " + (path.empty() ? forwarded.rom : path);
             Eden::BootTrace::Line("forwarded game: %s", forwarded_game.empty() ? "not found" : "found");
         }
-        // A game that faulted early in its boot is restarted (at most four times per launch).
-        std::string relaunch_game;
-        unsigned guest_fault_retries = 0;
 #ifdef EDEN_DEV_VULKAN
-        std::string recovery_mode;
         std::ifstream(Eden::AppFile("backend-recovery.txt")) >> recovery_mode;
-        const bool check_backend_recovery = !recovery_mode.empty();
-        bool recovery_opengl = false;
 #endif
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
-        bool autoboot_pending = true;
         // dev-settings rom=TITLEID boots another title with the same development package
         // (tests on two consoles); the build's development title is the default.
-#ifdef EDEN_DEV_ROM_ID
-        std::string development_id = EDEN_DEV_ROM_ID;
-#else
-        std::string development_id = EDEN_DEV_PROFILE_TITLE;
-#endif
         {
             std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
             for (std::string entry; dev_settings >> entry;) {
@@ -872,16 +845,9 @@ int main(int argc, char** argv) {
         }
 #endif
 #endif
-        Common::FS::CreateEdenPaths();
-        Eden::Performance::PlatformChecks();
-        Common::Log::Initialize();
-        Eden::Multiplayer::SetDetailedLogging(Eden::LoadPreferences().detailed_logging);
-        Eden::Multiplayer::RoomClient rooms;
-        for (;;) {
-        Eden::StopLimit::End();  // whatever game ran before is gone
-#ifdef EDEN_PS5_OPENGL
-        TrimOpenGLCache(native_shader_cache);
-#endif
+    }
+
+    std::string Select(Eden::Multiplayer::RoomClient& rooms) {
         std::string selected_game;
         Eden::Crash::SetSession("launcher", false);
         // A Vulkan session at 120 Hz handed the output back at 60 Hz as it closed; the launcher
@@ -891,12 +857,12 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::seconds(Eden::Display::kSettleSeconds));
         }
 #ifdef EDEN_DEV_VULKAN
-        if (check_backend_recovery && !recovery_opengl && !launch_error.empty()) {
+        if (!recovery_mode.empty() && !recovery_opengl && !launch_error.empty()) {
             recovery_opengl = true;
             autoboot_pending = true;
             Eden::Report("recovery check", "Starting OpenGL after Vulkan session failure");
         }
-        const bool automatic_launch = autoboot_pending;
+        automatic_launch = autoboot_pending;
 #endif
         if (!relaunch_game.empty()) {
             selected_game = std::exchange(relaunch_game, {});
@@ -907,7 +873,7 @@ int main(int argc, char** argv) {
             Eden::BootTrace::Line("starting the forwarded game");
         } else if (forwarded_session && forwarded.exit_after_game && launch_error.empty()) {
             Eden::Report("exit", "Forwarded game ended");
-            return 0;
+            return {};
         } else {
             guest_fault_retries = 0;
             forwarded_session = false;
@@ -931,23 +897,57 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
 #endif
-            return 0;
+            return {};
         }
-        try {
-        launch_error.clear();
-        if (!rooms.BeginGame()) throw std::runtime_error("Join a room successfully or leave it before starting a game.");
-        SCOPE_EXIT { rooms.EndGame(); };
+        return selected_game;
+    }
+};
+
+static void InitializeConsoleServices() {
+    Common::FS::CreateEdenPaths();
+    Eden::Performance::PlatformChecks();
+    Common::Log::Initialize();
+    Eden::Multiplayer::SetDetailedLogging(Eden::LoadPreferences().detailed_logging);
+}
+#endif
+
+struct GameSession {
+    std::FILE* report;
+#ifdef PS5_NATIVE
+    LaunchState& launches;
+    Eden::Multiplayer::RoomClient& rooms;
+    const std::string& selected_game;
 #ifdef EDEN_DEV_VULKAN
+    bool performance_run = false;
+#ifdef EDEN_DEV_PROFILE
+    bool pc_sample_run = false;
+#endif
+#endif
+#endif
+#if defined(PS5_NATIVE) || defined(EDEN_PS5_OPENGL)
+    Eden::GraphicsBackend backend = Eden::GraphicsBackend::OpenGL;
+#endif
+    const char* guest = nullptr;
+    uint64_t game_title = 0;
+    unsigned cycles = 1;
+    bool devices = false;
+    bool game = false;
+    bool cpu_pressure = false;
+    bool shutdown_sweep = false;
+
+#ifdef PS5_NATIVE
+#ifdef EDEN_DEV_VULKAN
+    void ConfigureMeasurements() {
         Eden::Performance::vulkan_cost_enabled = std::filesystem::exists(Eden::AppFile("cost-run.txt"));
         if (Eden::Performance::vulkan_cost_enabled) Eden::Performance::timers_on = true;  // a cost run
-        const bool performance_run = std::filesystem::exists(Eden::AppFile("performance-run.txt"));
+        performance_run = std::filesystem::exists(Eden::AppFile("performance-run.txt"));
 #ifdef EDEN_DEV_PROFILE
         Eden::Performance::texture_budget_log = true;  // EDEN_VULKAN_TEXTURE_BUDGET every 300 frames
         Eden::Performance::dev_marks = true;           // a draw's phases and guest thread waits (EDEN_DEV_ lines)
         Eden::Performance::timers_on = true;           // the timers the development reports read
         // Optional 20 Hz GPU-thread PC samples. The handler must exist before the
         // GPU thread registers, which unblocks SIGUSR2 only while sampling is on.
-        const bool pc_sample_run = std::filesystem::exists(Eden::AppFile("pc-sample.txt"));
+        pc_sample_run = std::filesystem::exists(Eden::AppFile("pc-sample.txt"));
         static bool pc_sampler_installed = false;
         if (pc_sample_run && !pc_sampler_installed) {
             Eden::Performance::BeginPcSampling();
@@ -961,17 +961,28 @@ int main(int argc, char** argv) {
         else setenv("PS5VK_CAPTURE_SCANOUT", "1", 1);
         std::printf("EDEN_VULKAN_MEASUREMENT quiet=%d captures=%d\n",
                     performance_run, !performance_run);
+    }
+#endif
+
+    Eden::GraphicsBackend SelectBackend(int renderer) const {
+#ifdef EDEN_DEV_VULKAN
+        if (launches.automatic_launch)
+            return launches.recovery_opengl ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
+#endif
+        // Library > Game settings take precedence over Settings > Video.
+        if (renderer < 0) return Eden::LoadPreferences().backend;
+        return renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
+    }
+
+    SessionResult RunNative(const std::string& user_dir) {
+        launches.launch_error.clear();
+        if (!rooms.BeginGame()) throw std::runtime_error("Join a room successfully or leave it before starting a game.");
+        SCOPE_EXIT { rooms.EndGame(); };
+#ifdef EDEN_DEV_VULKAN
+        ConfigureMeasurements();
 #endif
         const auto game_video = Eden::LoadGameSettings(eden_game_title_id(selected_game.c_str()));
-        const auto backend = [&] {
-#ifdef EDEN_DEV_VULKAN
-            if (automatic_launch)
-                return recovery_opengl ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
-#endif
-            // Library > Game settings take precedence over Settings > Video.
-            if (game_video.renderer < 0) return Eden::LoadPreferences().backend;
-            return game_video.renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
-        }();
+        backend = SelectBackend(game_video.renderer);
 #if defined(EDEN_PS5_VULKAN) && !defined(EDEN_DEV_VULKAN)
         // The user-facing diagnostics option controls Eden logs, not synchronous
         // driver traces for every draw. Keep those in explicit development probes.
@@ -982,11 +993,11 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Vulkan is not available in this build yet. Select OpenGL in Settings > Video to play.");
 #endif
         Eden::Report("launch", Eden::BackendName(backend));
-        const bool game = std::filesystem::is_regular_file(selected_game);
+        game = std::filesystem::is_regular_file(selected_game);
         if (!game) throw std::runtime_error("Selected ROM is no longer available");
-        const char* guest = selected_game.c_str();
+        guest = selected_game.c_str();
         // The audio and the renderer read this game's own settings (Library > Game settings).
-        const uint64_t game_title = eden_game_title_id(guest);
+        game_title = eden_game_title_id(guest);
         Eden::session_title.store(game_title);
         // The loading screen shows the game's cover: the one the launcher keeps of it, found by
         // the file's name in the game files folder (loading_art.h).
@@ -996,23 +1007,17 @@ int main(int argc, char** argv) {
                 selected_game.rfind(roms, 0) == 0 ? selected_game.substr(roms.size()) :
                                                     std::filesystem::path(selected_game).filename().string()));
         }
-        constexpr unsigned cycles = 1;
-        const bool devices = EDEN_DEVICE_FRONTEND;
+        devices = EDEN_DEVICE_FRONTEND;
         for (const char* capture : {"game-frame.ppm", "scanout.ppm", "game-hud.ppm", "game-hud-steady.ppm",
                                     "game-hud-late.ppm"})
             std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} / capture);
         // Firmware and keys stay in the user-provided read-only assets tree.
         std::puts("EDEN_GAME_ASSETS_READY");
-        constexpr bool cpu_pressure = false;
-        constexpr bool shutdown_sweep = false;
+        return Run(user_dir);
+    }
 #else
-        const char* guest = argc >= 2 ? argv[1] : nullptr;
-        const uint64_t game_title = 0;  // the host build has no game's own settings
-        unsigned cycles = 1;
-        bool devices = false;
-        bool game = false;
-        bool cpu_pressure = false;
-        bool shutdown_sweep = false;
+    bool ReadHostArguments(int argc, char** argv) {
+        guest = argc >= 2 ? argv[1] : nullptr;
         for (int i = 2; i < argc; ++i) {
             if (std::string_view{argv[i]} == "--repeat" && cycles == 1) cycles = 3;
             else if (std::string_view{argv[i]} == "--soak" && cycles == 1) cycles = 20;
@@ -1020,19 +1025,21 @@ int main(int argc, char** argv) {
             else if (std::string_view{argv[i]} == "--game" && !game) game = true;
             else if (std::string_view{argv[i]} == "--cpu-pressure" && !cpu_pressure) cpu_pressure = true;
             else if (std::string_view{argv[i]} == "--shutdown-sweep" && !shutdown_sweep) shutdown_sweep = true;
-            else return 2;
+            else return false;
         }
         // Device mock assertions describe the homebrew fixture, not arbitrary games.
-        if (game && devices) return 2;
-        if (cpu_pressure && (game || devices || cycles == 20)) return 2;
+        if (game && devices) return false;
+        if (cpu_pressure && (game || devices || cycles == 20)) return false;
         if (shutdown_sweep) {
-            if (game || devices || cpu_pressure || cycles != 1) return 2;
+            if (game || devices || cpu_pressure || cycles != 1) return false;
             game = true;
             cycles = 6;
         }
-        const char* user_dir = "user";
+        return true;
+    }
 #endif
-        const auto passed = [&](const char* name) {
+
+    void Passed(const char* name) const {
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
             Eden::Stall::Progress(name);
 #endif
@@ -1049,14 +1056,16 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "host_heap phase=%s allocated_bytes=%zu arena_bytes=%zu mapped_bytes=%zu free_bytes=%zu\n",
                          name, heap.uordblks + heap.hblkhd, heap.arena, heap.hblkhd, heap.fordblks);
 #endif
-        };
+    }
+
+    SessionResult Run(const std::string& user_dir) {
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
         Eden::Stall::Arm();
 #endif
-        passed("session_start");
+        Passed("session_start");
         if (!std::filesystem::is_directory(user_dir)) {
             std::fputs("Run from the isolated directory containing user/.\n", stderr);
-            return 2;
+            return SessionResult::invalid_setup;
         }
         Common::FS::CreateEdenPaths();
 #ifdef PS5_NATIVE
@@ -1067,7 +1076,7 @@ int main(int argc, char** argv) {
             Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir, mods);
 #endif
 #ifdef PS5_NATIVE
-        if (Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) != user_dir) return 2;
+        if (Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) != user_dir) return SessionResult::invalid_setup;
         std::puts("[headless-startup] absolute_paths_ready");
 #endif
 #ifndef PS5_NATIVE
@@ -1102,7 +1111,7 @@ int main(int argc, char** argv) {
                                     std::to_string(flexible >> 20) + " MiB").c_str());
         }
 #endif
-        #ifdef EDEN_PS5_OPENGL
+#ifdef EDEN_PS5_OPENGL
         Settings::values.renderer_backend = backend == Eden::GraphicsBackend::Vulkan ?
             Settings::RendererBackend::Vulkan : Settings::RendererBackend::OpenGL_GLSL;
         // Keep emulator threads off guest cores 0-2 and their SMT siblings (Vulkan):
@@ -1114,7 +1123,7 @@ int main(int argc, char** argv) {
 #ifdef EDEN_DEV_VULKAN
         Settings::values.async_presentation = backend == Eden::GraphicsBackend::Vulkan;
         // Exercise upstream's checked initialization error, never an invalid pointer.
-        Settings::values.vulkan_device = recovery_mode == "init-failure" && !recovery_opengl ?
+        Settings::values.vulkan_device = launches.recovery_mode == "init-failure" && !launches.recovery_opengl ?
             0xffffffffu : 0u;
 #endif
         Settings::values.renderer_debug = false;
@@ -1502,8 +1511,8 @@ int main(int argc, char** argv) {
             Eden::BootTrace::Line("graphics window open");
 #ifdef EDEN_GPU_PROBE
             window.RunGpuProbe();
-            passed("GPU_PROBE_COMPLETE");
-            return 0;
+            Passed("GPU_PROBE_COMPLETE");
+            return SessionResult::complete;
 #endif
 #else
             HeadlessWindow window;
@@ -1551,13 +1560,13 @@ int main(int argc, char** argv) {
 #endif
             Core::System system;
             SCOPE_EXIT { game_contents.ClearAllEntries(); };
-            passed("core_constructed");
+            Passed("core_constructed");
 #ifdef EDEN_PS5_OPENGL
             window.SetSystem(system);
 #endif
             system.Initialize();
-            if (system.IsPoweredOn()) return 1;
-            passed("core_initialized");
+            if (system.IsPoweredOn()) return SessionResult::failed;
+            Passed("core_initialized");
             for (unsigned cycle = 0; guest && cycle < cycles; ++cycle) {
                 if (game) LOG_INFO(Frontend, "EDEN_GAME_SESSION_BEGIN {}", cycle + 1);
                 struct Completion {
@@ -1679,7 +1688,7 @@ int main(int argc, char** argv) {
                         Eden::Report("history", "Could not save recent game");
                 }
 #endif
-                passed(game ? "game_loaded" : "nro_loaded");
+                Passed(game ? "game_loaded" : "nro_loaded");
 #if defined(PS5_NATIVE) && (defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID))
                 if (dev_load_hang) {
                     // dev-settings load_hang=on: a load that never finishes, to check leaving it.
@@ -1714,7 +1723,7 @@ int main(int argc, char** argv) {
                 Eden::Stall::Trace("main gpu_started");
 #endif
                 system.GetCpuManager().OnGpuReady();
-                passed("cpu_manager_ready");
+                Passed("cpu_manager_ready");
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
                 Eden::Stall::Trace("main shader_cache");
 #endif
@@ -1864,7 +1873,7 @@ int main(int argc, char** argv) {
                         std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
                         for (std::string entry; dev_settings >> entry;) replay_off |= entry == "replay=off";
                     }
-                    const bool timed_replay = development_id == EDEN_DEV_PROFILE_TITLE && !replay_off;
+                    const bool timed_replay = launches.development_id == EDEN_DEV_PROFILE_TITLE && !replay_off;
                     const auto replay_start = std::chrono::steady_clock::now();
 #endif
 #ifdef EDEN_DEV_ROM_ID
@@ -2139,14 +2148,14 @@ int main(int argc, char** argv) {
                     return_to_menu = completion->return_to_menu;
 #ifdef PS5_NATIVE
                     if (completion->room_lost)
-                        launch_error = "The room connection was lost. Rejoin from Multiplayer before launching again.";
+                        launches.launch_error = "The room connection was lost. Rejoin from Multiplayer before launching again.";
 #endif
                     session_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - session_start).count();
                     if (!guest_exited && !game) {
                         std::fputs("Guest exit timed out\n", stderr);
-                        return 1;
+                        return SessionResult::failed;
                     }
-                    passed(return_to_menu ? "shortcut_return_to_menu" :
+                    Passed(return_to_menu ? "shortcut_return_to_menu" :
                         guest_exited ? "guest_exit_callback" : !completion->guest_fault.empty() ? "guest_fault" :
                         completion->captured ? "game_capture_shutdown" : "game_observation_complete");
                 }
@@ -2178,8 +2187,8 @@ int main(int argc, char** argv) {
                     LOG_INFO(Frontend, "EDEN_GUEST_RENDERER_PCM_PASS");
                 }
 #endif
-                if (system.IsPoweredOn()) return 1;
-                passed("core_shutdown");
+                if (system.IsPoweredOn()) return SessionResult::failed;
+                Passed("core_shutdown");
                 if (completion->failure) {
                     try { std::rethrow_exception(completion->failure); }
                     catch (const std::exception& error) {
@@ -2201,11 +2210,11 @@ int main(int argc, char** argv) {
                     // (a boot race between two guest threads); a fresh boot normally passes. Retry early faults, report others.
                     // Four retries: two faults in a row were seen with slower GPU synchronization
                     // (RADV_DEBUG=syncshaders), so the per-boot rate can exceed the usual ~1 in 5.
-                    if (game && session_seconds < 60 && guest_fault_retries < 4) {
-                        ++guest_fault_retries;
-                        relaunch_game = selected_game;
+                    if (game && session_seconds < 60 && launches.guest_fault_retries < 4) {
+                        ++launches.guest_fault_retries;
+                        launches.relaunch_game = selected_game;
                         return_to_menu = true;
-                        LOG_WARNING(Frontend, "EDEN_GUEST_FAULT_RETRY {} after {:.1f} s: {}", guest_fault_retries,
+                        LOG_WARNING(Frontend, "EDEN_GUEST_FAULT_RETRY {} after {:.1f} s: {}", launches.guest_fault_retries,
                                     session_seconds, completion->guest_fault);
                         Eden::Report("guest fault", ("Restarting the game: " + completion->guest_fault).c_str());
                     } else
@@ -2233,7 +2242,7 @@ int main(int argc, char** argv) {
                 if (game) LOG_INFO(Frontend, "EDEN_GAME_SESSION_END {}", cycle + 1);
             }
         }
-        passed("core_destroyed");
+        Passed("core_destroyed");
 #ifdef EDEN_PS5_OPENGL
         Eden::Performance::ReportSessionMemory("end", 0);
 #endif
@@ -2242,23 +2251,97 @@ int main(int argc, char** argv) {
             LOG_INFO(Frontend, "EDEN_DEVICE_FRONTEND_PASS");
         }
 #ifdef PS5_NATIVE
-        if (return_to_menu) continue;
+        if (return_to_menu) return SessionResult::menu;
 #endif
-        passed("HEADLESS_COMPLETE");
+        Passed("HEADLESS_COMPLETE");
 #ifdef EDEN_DEV_PROFILE
         // Keep the sandbox mounted long enough to collect final driver counters.
         std::fflush(stdout);
         std::this_thread::sleep_for(std::chrono::seconds(20));
 #endif
-        return 0;
+        return SessionResult::complete;
+    }
+};
+
 #ifdef PS5_NATIVE
+static int RunConsole(int argc, char** argv, std::FILE*& report) {
+    Eden::BootTrace::Begin(Eden::kAppVersion, __DATE__ " " __TIME__);
+    // The PS5 keyboard's module, for a game's text entry: asked for before anything else
+    // changes what the app may load (system_keyboard.h).
+    Eden::BootTrace::Line("PS5 keyboard module: %#x", static_cast<unsigned>(Eden::PrepareSystemKeyboard()));
+    PrepareDataDirectories();
+    const auto last_crash = RotateLogs();
+    if (!StartLogging(last_crash)) return 2;
+    InstallFailureHandlers();
+    PrepareGameDirectories();
+    ConfigureRadvCache();
+    // Whether Eden's large tables can be sparse on this console (src/memory_pages.cpp),
+    // decided now: every session's log says it, with or without a game.
+    (void)Common::SparseTablesAvailable();
+    {
+        // A game that would not stop made the app start again (stop_limit.h): this log says so.
+        const std::string note = Eden::LogFile("stop-limit.txt");
+        if (std::remove(note.c_str()) == 0)
+            Eden::Report("exit", "The last game did not stop (or finish loading) within ten seconds of being "
+                                 "asked to, so ProsperoEden started again");
+        Eden::StopLimit::Start(note);
+    }
+    report = std::fopen(Eden::LogFile("result.tsv").c_str(), "w");
+    if (!report) { report = stdout; return 2; }
+    std::puts("[headless-startup] directories_ready");
+#ifdef EDEN_DEV_VULKAN
+    if (std::filesystem::exists(Eden::AppFile("sdk-audit.txt"))) {
+        Eden::AuditSdk();
+        std::puts("EDEN_SDK_AUDIT_COMPLETE");
+        std::fflush(stdout);
+        // Keep the sandbox mounted for the existing bounded FTP collector.
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        return 0;
+    }
+#endif
+    const std::string user_dir = Eden::UserDir();
+#ifdef EDEN_PS5_OPENGL
+    const auto native_shader_cache = std::filesystem::path{user_dir} / "cache/native-opengl";
+    ConfigureOpenGLCache(native_shader_cache);
+#endif
+    LaunchState launches;
+    launches.ReadArguments(argc, argv, last_crash);
+    InitializeConsoleServices();
+    Eden::Multiplayer::RoomClient rooms;
+    for (;;) {
+        Eden::StopLimit::End();  // whatever game ran before is gone
+#ifdef EDEN_PS5_OPENGL
+        TrimOpenGLCache(native_shader_cache);
+#endif
+        const std::string selected_game = launches.Select(rooms);
+        if (selected_game.empty()) return 0;
+        try {
+            GameSession session{report, launches, rooms, selected_game};
+            const auto result = session.RunNative(user_dir);
+            if (result != SessionResult::menu) return static_cast<int>(result);
         } catch (const std::exception& error) {
-            launch_error = error.what();
+            launches.launch_error = error.what();
             Eden::Report("session failed", error.what());
             std::fflush(stderr);
             std::fflush(stdout);
         }
-        }
+    }
+}
+#endif
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        std::FILE* report = stdout;
+        SCOPE_EXIT { if (report != stdout) std::fclose(report); };
+        std::setvbuf(report, nullptr, _IONBF, 0);
+#ifdef PS5_NATIVE
+        return RunConsole(argc, argv, report);
+#else
+        GameSession session{report};
+        if (!session.ReadHostArguments(argc, argv)) return 2;
+        return static_cast<int>(session.Run("user"));
 #endif
     } catch (const std::exception& error) {
         std::fflush(stdout);
