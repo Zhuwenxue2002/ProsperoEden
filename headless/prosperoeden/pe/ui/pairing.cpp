@@ -66,7 +66,7 @@ void Launcher::refresh_sync_setup(float dt)
 {
     // While Settings shows the save sync's summary, it follows save-sync.json (edited over FTP).
     sync_setup_wait_ += dt;
-    if (sync_setup_wait_ < kRefreshSeconds || screen_ != Screen::settings || modal_ != Modal::none)
+    if (sync_setup_wait_ < kRefreshSeconds || nav_.screen != Screen::settings || dialogs_.active() != Modal::none)
         return;
     sync_setup_wait_ = 0.0f;
     sync_setup_ = services_.save_sync_setup();
@@ -82,7 +82,7 @@ void Launcher::start_pairing(int profile, int server)
         // the profiles changed meanwhile): back to the list as it is now.
         const PairingStage stage = services_.pairing().stage;
         const bool running = stage == PairingStage::asking || stage == PairingStage::waiting;
-        if (modal_ == Modal::pairing)
+        if (dialogs_.active() == Modal::pairing)
             press_pairing(Key::circle);
         say(running ? tr("A pairing is running already.") : tr("The profile or the server is no longer there."), true);
         cue(Cue::error);
@@ -93,7 +93,7 @@ void Launcher::start_pairing(int profile, int server)
     pairing_wait_ = 0.0f;
     pairing_qr_ = {};
     pairing_qr_text_.clear();
-    modal_ = modal_shown_ = Modal::pairing;
+    dialogs_.show(Modal::pairing);
     message_.clear();
     cue(Cue::modal_open);
 }
@@ -292,7 +292,7 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
 
 void Launcher::poll_pairing(float dt)
 {
-    if (modal_ != Modal::pairing)
+    if (dialogs_.active() != Modal::pairing)
         return;
     pairing_time_ += dt;
     pairing_wait_ += dt;
@@ -331,7 +331,7 @@ void Launcher::press_pairing(Key key)
         sync_setup_ = services_.save_sync_setup();
         sync_setup_choosing_ = false;
         sync_setup_rows_.reset(static_cast<int>(sync_setup_.profiles.size()), sync_setup_profile_);
-        modal_ = modal_shown_ = Modal::sync_setup;
+        dialogs_.show(Modal::sync_setup);
         if (done)
             say(tr("Paired. The profile's save data syncs from now on."));
         cue(Cue::back);

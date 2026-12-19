@@ -101,10 +101,10 @@ void Launcher::poll_save_sync(float dt)
     // save sync is a dialog instead, to be confirmed.
     if (!save_sync_.before && save_sync_.stage == SaveSyncStage::failed && save_sync_.too_old)
     {
-        if (modal_ == Modal::none && selected_game_.empty() && !transition_.running)
+        if (dialogs_.active() == Modal::none && selected_game_.empty() && !nav_.transition.running)
         {
             sync_launch_ = false;
-            modal_ = modal_shown_ = Modal::save_sync;
+            dialogs_.show(Modal::save_sync);
             message_.clear();
             cue(Cue::modal_open);
         }
@@ -137,11 +137,11 @@ void Launcher::poll_save_sync(float dt)
         }
         services_.end_save_sync();
         save_sync_ = services_.save_sync();
-        if (modal_ == Modal::save_sync && !sync_launch_)
+        if (dialogs_.active() == Modal::save_sync && !sync_launch_)
             close_modal();
     }
 
-    if (sync_launch_ && modal_ == Modal::save_sync)
+    if (sync_launch_ && dialogs_.active() == Modal::save_sync)
     {
         // The game's own sync, once the one after the last game (it may be the same game) is over.
         if (!sync_started_ && !(save_sync_.stage == SaveSyncStage::working || save_sync_.stage == SaveSyncStage::conflict))
@@ -155,17 +155,17 @@ void Launcher::poll_save_sync(float dt)
             services_.end_save_sync();
             save_sync_ = services_.save_sync();
             sync_launch_ = false;
-            modal_ = Modal::none;
+            dialogs_.close();
             start_game(sync_file_, sync_title_, sync_cover_);
             return;
         }
     }
     // A conflict after a game asks once the menu is free.
-    else if (save_sync_.stage == SaveSyncStage::conflict && modal_ == Modal::none && selected_game_.empty() &&
-             !transition_.running)
+    else if (save_sync_.stage == SaveSyncStage::conflict && dialogs_.active() == Modal::none && selected_game_.empty() &&
+             !nav_.transition.running)
     {
         sync_launch_ = false;
-        modal_ = modal_shown_ = Modal::save_sync;
+        dialogs_.show(Modal::save_sync);
         message_.clear();
         cue(Cue::modal_open);
     }
@@ -233,7 +233,7 @@ void Launcher::press_save_sync(Key key)
         sync_launch_ = false;
         if (answer == Answer::play_anyway && launching)
         {
-            modal_ = Modal::none;
+            dialogs_.close();
             start_game(sync_file_, sync_title_, sync_cover_);
             return;
         }

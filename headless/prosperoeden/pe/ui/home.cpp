@@ -111,7 +111,7 @@ void Launcher::press_home(Key key)
         case Key::left:
             return;
         case Key::cross:
-            press_ = 1.0f;
+            nav_.press = 1.0f;
             if (home_focus_ == kMain && has_game && !game->remote)
                 launch(game->file, game->name, game->cover);
             else if (home_focus_ == kMain && !ready)
@@ -179,7 +179,7 @@ void Launcher::press_home(Key key)
             cue(Cue::error);
         return;
     case Key::cross:
-        press_ = 1.0f;
+        nav_.press = 1.0f;
         if (focus == kMain && continue_ready)
         {
             launch_from_ = kCover;
@@ -267,7 +267,7 @@ void Launcher::draw_home_status(Canvas &c)
     if (home_.status.empty())
         return;
     const Theme &t = th();
-    const bool over_library = t.top_nav && (screen_ == Screen::home || screen_ == Screen::library);
+    const bool over_library = t.top_nav && (nav_.screen == Screen::home || nav_.screen == Screen::library);
     const float sx = over_library ? layout::kPanelLeft : layout::kLeft;
     const float sy = over_library ?
                          layout::kPanelTop + (layout::kPanelBottom - layout::kPanelTop - 164.0f) * 0.5f :
@@ -440,10 +440,10 @@ void Launcher::draw_home(Canvas &c)
         {
             const Rect first{cx, card.y + card.h - 36.0f - 68.0f - 14.0f - 76.0f, cw, 76.0f};
             const Rect second{cx, card.y + card.h - 36.0f - 68.0f, cw, 68.0f};
-            primary_button(c, first, tr("Play"), translate_hint(Pad::cross), focus(kMain), press_,
+            primary_button(c, first, tr("Play"), translate_hint(Pad::cross), focus(kMain), nav_.press,
                            has_game && ready);
             secondary_button(c, second, tr("Game settings"), translate_hint(Pad::triangle),
-                             focus(kGameSettings), press_, has_game && game->title_id != 0);
+                             focus(kGameSettings), nav_.press, has_game && game->title_id != 0);
         }
         end_part();
     }
@@ -499,10 +499,10 @@ void Launcher::draw_home(Canvas &c)
             const float top = below + 112.0f;
             const float first_width = std::clamp(text_width(c, first, 28.0f) + 152.0f, 160.0f, 520.0f);
             const float second_width = std::clamp(text_width(c, second, 28.0f) + 140.0f, 160.0f, 520.0f);
-            primary_button(c, {left, top, first_width, 88.0f}, first, translate_hint(Pad::cross), focus(kMain), press_);
+            primary_button(c, {left, top, first_width, 88.0f}, first, translate_hint(Pad::cross), focus(kMain), nav_.press);
             secondary_button(c, {left + first_width + 12.0f, top, second_width, 88.0f}, second,
                              translate_hint(Pad::triangle),
-                             focus(kGameSettings), press_, continue_ready);
+                             focus(kGameSettings), nav_.press, continue_ready);
             if (continue_ready && !home_session_.empty())
             {
                 const float line = baseline(top + 116.0f, 30.0f, 22.0f);
@@ -556,7 +556,7 @@ void Launcher::draw_home(Canvas &c)
             const float f = focus(kFirstRecent + i);
             const float e = tween::cubic_out((intro_ - 0.10f - t.stagger * (5.0f + static_cast<float>(i))) / 0.5f);
             list.push_opacity(e);
-            const float scale = 1.0f + (0.03f * f - 0.035f * press_ * f) * motion();
+            const float scale = 1.0f + (0.03f * f - 0.035f * nav_.press * f) * motion();
             list.push_transform(scale, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f, (1.0f - e) * 18.0f * motion());
             plate(c, tile_plate(), r, f);
             cover(c, recent.cover, {r.x + 16.0f, r.y + 16.0f, 96.0f, 96.0f}, 14.0f, 0.5f);
@@ -569,7 +569,7 @@ void Launcher::draw_home(Canvas &c)
     end_part();
 
     // ---- hints (only when home is the active section; other sections draw their own) ----
-    if (screen_ == Screen::home)
+    if (nav_.screen == Screen::home)
     {
         begin_part(6, 0.0f);
         if (minimal && home_on_grid_)

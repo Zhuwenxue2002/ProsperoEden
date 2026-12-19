@@ -359,7 +359,7 @@ void Launcher::open_game_options(int category)
     Context context{game_settings_, prefs_, services_, hertz};
     option_rows_.reset(static_cast<int>(visible_options(game_options_, context).size()), 0);
     option_ = 0;
-    modal_ = modal_shown_ = Modal::game_options;
+    dialogs_.show(Modal::game_options);
     message_.clear();
     cue(Cue::open);
 }
@@ -396,7 +396,7 @@ void Launcher::update_game_options()
         return;
     }
     // Cancelled, or the dialog it was for is gone.
-    if (!answer || seed_edit_stop_ || modal_ != Modal::game_options || game_options_ != category_system ||
+    if (!answer || seed_edit_stop_ || dialogs_.active() != Modal::game_options || game_options_ != category_system ||
         games_.empty())
         return;
     if (*answer < 0)
@@ -432,7 +432,7 @@ void Launcher::press_game_options(Key key)
     {
     case Key::circle:
         // Back to the game's settings, on this category's row.
-        modal_ = modal_shown_ = Modal::game;
+        dialogs_.show(Modal::game);
         option_ = game_rows_.selected;
         message_.clear();
         cue(Cue::back);
@@ -576,7 +576,7 @@ void Launcher::open_mapping(MappingTarget target)
     mapping_rows_.visible = kRowsShown;
     mapping_rows_.pitch = kRowPitch;
     mapping_rows_.reset(target == MappingTarget::menu ? kMenuActions : kGameButtons, 0);
-    modal_ = modal_shown_ = Modal::mapping;
+    dialogs_.show(Modal::mapping);
     message_.clear();
     cue(Cue::open);
 }
@@ -590,12 +590,12 @@ void Launcher::press_mapping(Key key)
     case Key::circle:
         if (for_game)
         {
-            modal_ = modal_shown_ = Modal::game_options;
+            dialogs_.show(Modal::game_options);
             option_ = option_rows_.selected;
         }
         else
         {
-            modal_ = modal_shown_ = Modal::controls;
+            dialogs_.show(Modal::controls);
             option_ = menu ? kControlMenuKeys : kControlMapping;
             option_cursor_.snap(dialog_row_top(Modal::controls, option_));
         }

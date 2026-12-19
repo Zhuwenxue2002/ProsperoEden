@@ -36,6 +36,8 @@ constexpr Section kSectionList[] = {{Icon::home, TR("Home")},
                                     {Icon::settings, TR("Settings")},
                                     {Icon::about, TR("About")}};
 
+static_assert(std::size(kSectionList) == Navigation::sections.size());
+
 float tile_top(int index)
 {
     constexpr float kAll = kTilePitch * 4.0f + kTile;
@@ -44,88 +46,58 @@ float tile_top(int index)
 
 } // namespace
 
-int Launcher::section() const
-{
-    switch (screen_)
-    {
-    case Screen::home:
-        return 0;
-    case Screen::library:
-        return 1;
-    case Screen::multiplayer:
-        return 2;
-    case Screen::about:
-        return 4;
-    default: // Settings, and its own pages: game files, language
-        return 3;
-    }
-}
-
 bool Launcher::at_section() const
 {
-    if (modal_ != Modal::none || !selected_game_.empty())
+    if (dialogs_.active() != Modal::none || !selected_game_.empty())
         return false;
-    if (screen_ == Screen::multiplayer)
+    if (nav_.screen == Screen::multiplayer)
         return room_page_ == RoomPage::choice && !room_edit_.valid();
-    return screen_ == Screen::home || screen_ == Screen::library || screen_ == Screen::settings ||
-           screen_ == Screen::about;
+    return nav_.screen == Screen::home || nav_.screen == Screen::library || nav_.screen == Screen::settings ||
+           nav_.screen == Screen::about;
 }
 
 void Launcher::go_section(int target)
 {
-    target = std::clamp(target, 0, kSections - 1);
-    const int from = section();
-    const bool forward = target > from;
-    rail_focus_ = false;
-    switch (target)
+    target = std::clamp(target, 0, Navigation::count - 1);
+    const bool forward = target > nav_.section();
+    nav_.rail_focus = false;
+    const auto next = Navigation::sections[static_cast<std::size_t>(target)];
+    if (next == nav_.screen)
+        return;
+    open(next, forward);
+    switch (next)
     {
-    case 0:
-        if (screen_ == Screen::home)
-            return;
-        open(Screen::home, forward);
+    case Screen::home:
         home_session_ = session_line(home_.last_title_id);
-        return;
-    case 1:
-        if (screen_ == Screen::library)
-            return;
-        open(Screen::library, forward);
+        break;
+    case Screen::library:
         enter_library();
-        return;
-    case 2:
-        if (screen_ == Screen::multiplayer)
-            return;
-        open(Screen::multiplayer, forward);
+        break;
+    case Screen::multiplayer:
         enter_multiplayer();
-        return;
-    case 3:
-        if (screen_ == Screen::settings)
-            return;
-        // From one of its own pages (game files, language) it is the way back.
-        open(Screen::settings, from != 3 && forward);
+        break;
+    case Screen::settings:
         prefs_ = services_.preferences();
         section_.snap(1.0f);
-        return;
+        break;
     default:
-        if (screen_ == Screen::about)
-            return;
-        open(Screen::about, forward);
-        return;
+        break;
     }
 }
 
 float Launcher::arrive(int index, float step) const
 {
-    if (look().reduce_motion || !drawing_shown_)
+    if (look().reduce_motion || !nav_.drawing_current)
         return 1.0f;
-    return tween::cubic_out((screen_time_ - 0.06f - step * static_cast<float>(index)) / 0.36f);
+    return tween::cubic_out((nav_.elapsed - 0.06f - step * static_cast<float>(index)) / 0.36f);
 }
 
 void Launcher::focus_rail()
 {
     if (th().top_nav)
         return;
-    rail_focus_ = true;
-    rail_index_ = section();
+    nav_.rail_focus = true;
+    nav_.rail_index = nav_.section();
     message_.clear();
     cue(Cue::focus);
 }
@@ -137,33 +109,33 @@ void Launcher::press_rail(Key key)
     case Key::up:
     case Key::down:
     {
-        const int next = std::clamp(rail_index_ + (key == Key::down ? 1 : -1), 0, kSections - 1);
-        if (next != rail_index_)
+        const int next = std::clamp(nav_.rail_index + (key == Key::down ? 1 : -1), 0, Navigation::count - 1);
+        if (next != nav_.rail_index)
         {
-            rail_index_ = next;
+            nav_.rail_index = next;
             cue(Cue::focus);
         }
         return;
     }
     case Key::l1:
     case Key::r1:
-        rail_index_ = (rail_index_ + (key == Key::r1 ? 1 : kSections - 1)) % kSections;
+        nav_.rail_index = (nav_.rail_index + (key == Key::r1 ? 1 : Navigation::count - 1)) % Navigation::count;
         cue(Cue::focus);
         return;
     case Key::cross:
     case Key::right:
-        if (rail_index_ == section())
+        if (nav_.rail_index == nav_.section())
         {
-            rail_focus_ = false;
+            nav_.rail_focus = false;
             cue(Cue::focus);
             return;
         }
-        press_ = 1.0f;
-        go_section(rail_index_);
+        nav_.press = 1.0f;
+        go_section(nav_.rail_index);
         return;
     case Key::circle:
     case Key::left:
-        rail_focus_ = false;
+        nav_.rail_focus = false;
         cue(Cue::back);
         return;
     default:
@@ -177,7 +149,7 @@ void Launcher::draw_scrims(Canvas &c)
 {
     gfx::DrawList &list = c.list;
     const Color shade = th().base;
-    const float away = tween::clamp01(dim_.value);
+    const float away = tween::clamp01(nav_.dim.value);
     // A picture of the user's own stays visible through a lighter shade; the theme's own art keeps
     // the full one it was drawn for.
     const bool picture = textures_.custom_backdrop();
@@ -236,7 +208,7 @@ void Launcher::draw_rail(Canvas &c)
         for (int tab_index : kTabs)
         {
             const std::size_t index = static_cast<std::size_t>(tab_index);
-            const float active = tween::clamp01(rail_active_[index].value);
+            const float active = tween::clamp01(nav_.active[index].value);
             const char *name = tr(kSectionList[tab_index].name);
             const float width = text_width(c, name, t.size_small, 2.0f) + 32.0f;
             const Rect tab{x, kTabY, width, kTabHeight};
@@ -251,7 +223,7 @@ void Launcher::draw_rail(Canvas &c)
         return;
     }
 
-    const float open = tween::clamp01(rail_open_.value);
+    const float open = tween::clamp01(nav_.rail_open.value);
     const float width = layout::kRail + (kRailWide - layout::kRail) * open;
 
     // Its body: opens over the screen beside it when the focus is on it.
@@ -280,13 +252,13 @@ void Launcher::draw_rail(Canvas &c)
         list.pop_opacity();
     }
 
-    for (int i = 0; i < kSections; ++i)
+    for (int i = 0; i < Navigation::count; ++i)
     {
         const std::size_t index = static_cast<std::size_t>(i);
-        const float active = tween::clamp01(rail_active_[index].value);
-        const float focus = tween::clamp01(rail_springs_[index].value);
+        const float active = tween::clamp01(nav_.active[index].value);
+        const float focus = tween::clamp01(nav_.highlight[index].value);
         const Rect tile{kTileLeft, tile_top(i), kTile + (width - layout::kRail), kTile};
-        const float dip = 1.0f - 0.04f * press_ * focus * motion();
+        const float dip = 1.0f - 0.04f * nav_.press * focus * motion();
         list.push_transform(dip, tile.x + kTile * 0.5f, tile.y + kTile * 0.5f, 0.0f, 0.0f);
         if (active > 0.01f && !look().high_contrast)
             list.bordered_rect(tile, 20.0f, t.accent.with_alpha(0.16f * active), 1.0f,
@@ -368,7 +340,7 @@ void Launcher::draw_footer(Canvas &c, const Hint *hints, int count, std::string_
     const float line = layout::kFooter + t.size_small * 0.35f;
     // What the menu last said takes the status's place (a dialog says its own).
     float taken = 0.0f;
-    if (!message_.empty() && modal_shown_ == Modal::none)
+    if (!message_.empty() && dialogs_.shown() == Modal::none)
         taken = notice(c, message_, layout::kRight, line, t.size_small,
                        message_warning_ ? t.warning : t.accent_pale, 900.0f, message_warning_, Align::right);
     else if (!status.empty())

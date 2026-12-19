@@ -56,7 +56,7 @@ void Launcher::open_profiles()
     profile_rows_.pitch = kRowPitch;
     profile_rows_.reset(profile_row_count(), playing);
     profile_remove_ = -1;
-    modal_ = modal_shown_ = Modal::profiles;
+    dialogs_.show(Modal::profiles);
     message_.clear();
     cue(Cue::modal_open);
 }
@@ -72,7 +72,7 @@ void Launcher::press_profiles(Key key)
     switch (key)
     {
     case Key::circle:
-        modal_ = Modal::none;
+        dialogs_.close();
         message_.clear();
         cue(Cue::back);
         return;

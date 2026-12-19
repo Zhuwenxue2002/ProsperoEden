@@ -186,7 +186,7 @@ void Launcher::read_home()
 void Launcher::check_games_present()
 {
     // The home screen: its game, or one of its recent ones, is gone. Its focus stays where it can.
-    if (screen_ == Screen::home && modal_ == Modal::none)
+    if (nav_.screen == Screen::home && dialogs_.active() == Modal::none)
     {
         bool gone = home_.last_exists && !services_.game_exists(home_.last_file);
         for (const Recent &recent : home_.recents)
@@ -203,7 +203,7 @@ void Launcher::check_games_present()
         }
     }
     // The Library's list, whatever screen shows: a game's own dialogs stay with their game.
-    if (modal_ == Modal::none)
+    if (dialogs_.active() == Modal::none)
         drop_missing_games();
 }
 
@@ -344,7 +344,7 @@ void Launcher::sync_grid(bool snap)
     grid_x_.target = static_cast<float>(count > 0 ? library_.selected % kColumns : 0) * kCellPitchX;
     grid_y_.target = static_cast<float>(row) * kCellPitchY;
     // The highlight glides only where it can be seen doing it.
-    if (snap || screen_ != Screen::library || transition_.running)
+    if (snap || nav_.screen != Screen::library || nav_.transition.running)
     {
         grid_x_.snap(grid_x_.target);
         grid_y_.snap(grid_y_.target);
@@ -378,7 +378,7 @@ void Launcher::open_game_settings(Game &game, bool from_home)
     if (game.remote || game.title_id == 0)
     {
         // Only the Library shows a message. The minimal home grid plays the error cue alone.
-        if (screen_ == Screen::library)
+        if (nav_.screen == Screen::library)
             say(game.remote ? tr("Download the game to change its settings.") :
                               tr("This game's settings cannot be saved (no title ID)."), true);
         cue(Cue::error);
@@ -401,7 +401,7 @@ void Launcher::open_game_settings(Game &game, bool from_home)
 
 void Launcher::press_game_grid(Key key)
 {
-    const bool home = screen_ == Screen::home;
+    const bool home = nav_.screen == Screen::home;
     const int count = static_cast<int>(games_.size());
     Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
     const auto go = [&](int next)
@@ -477,7 +477,7 @@ void Launcher::press_game_grid(Key key)
             return cue(Cue::error);
         if (home)
         {
-            press_ = 1.0f;
+            nav_.press = 1.0f;
             if (game->remote)
                 return queue_remote(*game);
             return launch(game->file, game->name, game->cover);
@@ -536,12 +536,12 @@ void Launcher::draw_library(Canvas &c)
                              kPanelCover, kPanelCover};
                 const float near = tween::clamp01(
                     1.0f - (std::fabs(r.x - ring.x) + std::fabs(r.y - ring.y)) / 150.0f);
-                const bool grid_active = screen_ == Screen::home ? home_on_grid_ : !rail_focus_;
+                const bool grid_active = nav_.screen == Screen::home ? home_on_grid_ : !nav_.rail_focus;
                 const float f = grid_active ? near : 0.0f;
                 const float here = arrive(i - first, 0.018f);
                 list.push_opacity(here);
                 list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - here) * 14.0f);
-                const float sc = 1.0f + (0.04f * f - 0.035f * press_ * f) * motion();
+                const float sc = 1.0f + (0.04f * f - 0.035f * nav_.press * f) * motion();
                 list.push_transform(sc, r.x + r.w * 0.5f, r.y + r.h, 0.0f, 0.0f);
                 focus_ring(c, r, t.radius_card, f);
                 if (game.remote)
@@ -561,7 +561,7 @@ void Launcher::draw_library(Canvas &c)
             scrollbar(c, grid_rows_, kPanelLeft + kPanelWidth + 12.0f, kPanelTop,
                       kPanelBottom - kPanelTop - 80.0f);
         }
-        if (screen_ != Screen::home)
+        if (nav_.screen != Screen::home)
         {
             static constexpr Hint kHints[] = {{Pad::cross, TR("Play")},
                                               {Pad::triangle, TR("Game settings")},
@@ -598,8 +598,8 @@ void Launcher::draw_library(Canvas &c)
                          kGridTop + static_cast<float>(i / kColumns) * kCellPitchY - scroll, kCover, kCover};
             // How much of the gliding highlight lies on this cover.
             const float near = tween::clamp01(1.0f - (std::fabs(r.x - ring.x) + std::fabs(r.y - ring.y)) / 150.0f);
-            const float f = rail_focus_ ? 0.0f : near;
-            const float scale = 1.0f + (0.04f * f - 0.035f * press_ * f) * motion();
+            const float f = nav_.rail_focus ? 0.0f : near;
+            const float scale = 1.0f + (0.04f * f - 0.035f * nav_.press * f) * motion();
             const float here = arrive(i - first, 0.022f);
             list.push_opacity(here);
             list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - here) * 20.0f);
@@ -889,7 +889,7 @@ void Launcher::press_game(Key key)
         mod_rows_.visible = layout::kPaneRows;
         mod_rows_.pitch = layout::kPanePitch;
         mod_rows_.reset(static_cast<int>(mods_.size()), 0);
-        modal_ = modal_shown_ = Modal::mods;
+        dialogs_.show(Modal::mods);
         message_.clear();
         cue(Cue::open);
         return;
@@ -903,7 +903,7 @@ void Launcher::press_game(Key key)
         cheat_rows_.visible = layout::kPaneRows;
         cheat_rows_.pitch = layout::kPanePitch;
         cheat_rows_.reset(cheats_.empty() ? 0 : 1 + static_cast<int>(cheats_.size()), 0);
-        modal_ = modal_shown_ = Modal::cheats;
+        dialogs_.show(Modal::cheats);
         message_.clear();
         cue(Cue::open);
         return;
@@ -1085,7 +1085,7 @@ void Launcher::draw_game_page(Canvas &c, float open)
     }
 
     // ---- the kind chosen ----
-    const bool active = modal_shown_ != Modal::game;
+    const bool active = dialogs_.shown() != Modal::game;
     if (kind == row_mode)
         draw_mode_pane(c, middle);
     else if (kind == row_mods)
@@ -1102,7 +1102,7 @@ void Launcher::draw_game_page(Canvas &c, float open)
     const float cy = layout::kFooter;
     const auto hints = [&](const Hint *list_of, int count)
     { draw_menu_hints(c, list_of, count, layout::kLeft, cy, t.copy, layout::kWidth); };
-    if (modal_shown_ == Modal::mods)
+    if (dialogs_.shown() == Modal::mods)
     {
         if (mods_.empty())
         {
@@ -1117,7 +1117,7 @@ void Launcher::draw_game_page(Canvas &c, float open)
             hints(kMods, 3);
         }
     }
-    else if (modal_shown_ == Modal::cheats)
+    else if (dialogs_.shown() == Modal::cheats)
     {
         if (cheats_.empty())
         {
@@ -1132,7 +1132,7 @@ void Launcher::draw_game_page(Canvas &c, float open)
             hints(kCheats, 3);
         }
     }
-    else if (modal_shown_ == Modal::game_options || modal_shown_ == Modal::mapping)
+    else if (dialogs_.shown() == Modal::game_options || dialogs_.shown() == Modal::mapping)
     {
         // What Cross does on the focused row: nothing of its own, open the mapping, or the keyboard.
         const auto action = option_action();
@@ -1375,7 +1375,7 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
     kicker(c, tr(kKindNames[kind]), x, baseline(y, 30.0f, t.size_small), kind == row_delete ? t.warning : t.accent,
            width);
     y += 48.0f;
-    const bool rows_have_focus = modal_shown_ == Modal::game_options;
+    const bool rows_have_focus = dialogs_.shown() == Modal::game_options;
     const char *about = "";
     switch (kind)
     {
@@ -1432,7 +1432,7 @@ void Launcher::press_mods(Key key)
     {
     case Key::circle:
         // Back to the game's settings, on its Mods row.
-        modal_ = modal_shown_ = Modal::game;
+        dialogs_.show(Modal::game);
         message_.clear();
         cue(Cue::back);
         return;
@@ -1490,7 +1490,7 @@ void Launcher::press_cheats(Key key)
     {
     case Key::circle:
         // Back to the game's settings, on its Cheats row.
-        modal_ = modal_shown_ = Modal::game;
+        dialogs_.show(Modal::game);
         message_.clear();
         cue(Cue::back);
         return;

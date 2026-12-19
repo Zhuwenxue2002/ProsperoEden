@@ -43,7 +43,7 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     home_session_ = session_line(home_.last_title_id);
     home_focus_ = 0;
     home_springs_[0].snap(1.0f);
-    rail_active_[0].snap(1.0f);
+    nav_.active[0].snap(1.0f);
     settings_.wrap = false;
     settings_.visible = th().list_settings ? 10 : 13;
     settings_.pitch = th().list_settings ? 84.0f : 88.0f;
@@ -92,12 +92,7 @@ void Launcher::say(const std::string &text, bool warning)
 
 void Launcher::open(Screen screen, bool forward)
 {
-    leaving_ = screen_;
-    screen_ = screen;
-    forward_ = forward;
-    rail_focus_ = false;
-    screen_time_ = 0.0f;
-    transition_.start(th().screen_seconds);
+    nav_.open(screen, forward, th().screen_seconds);
     message_.clear();
     popup_.clear();
     cue(forward ? Cue::open : Cue::back);
@@ -105,7 +100,7 @@ void Launcher::open(Screen screen, bool forward)
 
 void Launcher::open_modal(Modal modal, int selected)
 {
-    modal_ = modal_shown_ = modal;
+    dialogs_.show(modal);
     option_ = selected;
     const auto layout = dialog_layout(modal);
     if (layout.visible > 0)
@@ -152,7 +147,7 @@ std::array<bool, 8> Launcher::switch_states(Modal modal) const
 
 void Launcher::close_modal()
 {
-    modal_ = Modal::none;
+    dialogs_.close();
     message_.clear();
     popup_.clear();
     cue(Cue::modal_close);
@@ -197,7 +192,7 @@ void Launcher::launch(const std::string &file, const std::string &title, const s
         sync_started_ = false;
         sync_time_ = 0.0f;
         save_sync_wait_ = 1.0f; // looked at in this frame's update
-        modal_ = modal_shown_ = Modal::save_sync;
+        dialogs_.show(Modal::save_sync);
         message_.clear();
         cue(Cue::modal_open);
         return;
@@ -217,8 +212,32 @@ void Launcher::start_game(const std::string &file, const std::string &title, con
     launch_title_ = title;
     launch_cover_ = cover;
     launch_.start(th().launch_seconds);
-    press_ = 1.0f;
+    nav_.press = 1.0f;
     cue(Cue::launch);
+}
+
+Launcher::DialogHandlers Launcher::dialog_handlers(Modal modal)
+{
+    switch (modal)
+    {
+    case Modal::none: return {};
+    case Modal::game: return {&Launcher::press_game, nullptr};
+    case Modal::mods: return {&Launcher::press_mods, nullptr};
+    case Modal::cheats: return {&Launcher::press_cheats, nullptr};
+    case Modal::game_options: return {&Launcher::press_game_options, nullptr};
+    case Modal::mapping: return {&Launcher::press_mapping, &Launcher::draw_mapping};
+    case Modal::shortcuts: return {&Launcher::press_shortcuts, &Launcher::draw_shortcuts};
+    case Modal::hud: return {&Launcher::press_hud, &Launcher::draw_hud};
+    case Modal::profiles: return {&Launcher::press_profiles, &Launcher::draw_profiles};
+    case Modal::update: return {&Launcher::press_update, &Launcher::draw_update};
+    case Modal::download: return {&Launcher::press_download, &Launcher::draw_download};
+    case Modal::source: return {&Launcher::press_choice, &Launcher::draw_choice};
+    case Modal::sources: return {&Launcher::press_sources, &Launcher::draw_sources};
+    case Modal::save_sync: return {&Launcher::press_save_sync, &Launcher::draw_save_sync};
+    case Modal::sync_setup: return {&Launcher::press_sync_setup, &Launcher::draw_sync_setup};
+    case Modal::pairing: return {&Launcher::press_pairing, &Launcher::draw_pairing};
+    default: return {&Launcher::press_dialog, &Launcher::draw_dialog};
+    }
 }
 
 void Launcher::press(Key key)
@@ -235,50 +254,20 @@ void Launcher::press(Key key)
     // Any button closes a warning's card, and the press still does its own work: "press again"
     // stays one press, and a change that fails again says so in the same frame.
     popup_.clear();
-    if (modal_ == Modal::game)
-        return press_game(key);
-    if (modal_ == Modal::mods)
-        return press_mods(key);
-    if (modal_ == Modal::cheats)
-        return press_cheats(key);
-    if (modal_ == Modal::game_options)
-        return press_game_options(key);
-    if (modal_ == Modal::mapping)
-        return press_mapping(key);
-    if (modal_ == Modal::shortcuts)
-        return press_shortcuts(key);
-    if (modal_ == Modal::hud)
-        return press_hud(key);
-    if (modal_ == Modal::profiles)
-        return press_profiles(key);
-    if (modal_ == Modal::update)
-        return press_update(key);
-    if (modal_ == Modal::download)
-        return press_download(key);
-    if (modal_ == Modal::source)
-        return press_choice(key);
-    if (modal_ == Modal::sources)
-        return press_sources(key);
-    if (modal_ == Modal::save_sync)
-        return press_save_sync(key);
-    if (modal_ == Modal::sync_setup)
-        return press_sync_setup(key);
-    if (modal_ == Modal::pairing)
-        return press_pairing(key);
-    if (modal_ != Modal::none)
-        return press_dialog(key);
+    if (const auto handler = dialog_handlers(dialogs_.active()).press)
+        return (this->*handler)(key);
     // The rail, and the sections it holds: L1 and R1 go from one to the next.
-    if (rail_focus_)
+    if (nav_.rail_focus)
         return press_rail(key);
     if ((key == Key::l1 || key == Key::r1) && at_section())
     {
-        int next = (section() + (key == Key::r1 ? 1 : kSections - 1)) % kSections;
+        int next = (nav_.section() + (key == Key::r1 ? 1 : Navigation::count - 1)) % Navigation::count;
         if (th().top_nav && next == 1)
             next = key == Key::r1 ? 2 : 0;
         go_section(next);
         return;
     }
-    switch (screen_)
+    switch (nav_.screen)
     {
     case Screen::home:
         return press_home(key);
@@ -317,7 +306,7 @@ void Launcher::update(float dt)
             textures_.drop_splash();
         }
     }
-    screen_time_ += dt;
+    nav_.elapsed += dt;
     message_age_ += dt;
     // Settings > Appearance > Menu language loaded another catalog: the text the screens keep
     // from their last read is read again — the home screen's status and last game, and the
@@ -342,9 +331,9 @@ void Launcher::update(float dt)
     }
     if (th().game_backdrop)
     {
-        if (screen_ == Screen::home && !home_.last_cover.empty())
+        if (nav_.screen == Screen::home && !home_.last_cover.empty())
             textures_.load_game_backdrop(home_.last_cover);
-        else if (screen_ == Screen::library && !games_.empty())
+        else if (nav_.screen == Screen::library && !games_.empty())
             textures_.load_game_backdrop(games_[static_cast<std::size_t>(library_.selected)].cover);
         else
             textures_.clear_game_backdrop();
@@ -374,45 +363,25 @@ void Launcher::update(float dt)
     update_multiplayer();
     update_game_options();
     update_controllers(dt);
-    transition_.update(dt);
-    press_ = std::max(0.0f, press_ - dt / 0.18f);
-
-    modal_open_.target = modal_ != Modal::none ? 1.0f : 0.0f;
-    modal_open_.update(dt, 20.0f);
-    if (modal_ == Modal::none && modal_open_.value < 0.01f)
-        modal_shown_ = Modal::none;
-    const bool home_dim = screen_ == Screen::home ||
-                         (th().top_nav && (screen_ == Screen::library || screen_ == Screen::settings));
-    dim_.target = home_dim ? 0.0f : 1.0f;
-    dim_.update(dt, 8.0f);
-
     const Theme &t = th();
+    nav_.update(dt, t.top_nav, t.focus_spring);
+    dialogs_.update(dt);
     for (std::size_t i = 0; i < home_springs_.size(); ++i)
     {
-        home_springs_[i].target = static_cast<int>(i) == home_focus_ && !rail_focus_ && !home_on_grid_ ? 1.0f : 0.0f;
+        home_springs_[i].target = static_cast<int>(i) == home_focus_ && !nav_.rail_focus && !home_on_grid_ ? 1.0f : 0.0f;
         home_springs_[i].update(dt, t.focus_spring);
     }
     for (std::size_t i = 0; i < settings_springs_.size(); ++i)
     {
-        settings_springs_[i].target = static_cast<int>(i) == settings_.selected && !rail_focus_ ? 1.0f : 0.0f;
+        settings_springs_[i].target = static_cast<int>(i) == settings_.selected && !nav_.rail_focus ? 1.0f : 0.0f;
         settings_springs_[i].update(dt, t.focus_spring);
-    }
-    rail_open_.target = rail_focus_ ? 1.0f : 0.0f;
-    rail_open_.update(dt, 18.0f);
-    for (int i = 0; i < kSections; ++i)
-    {
-        const std::size_t index = static_cast<std::size_t>(i);
-        rail_springs_[index].target = rail_focus_ && rail_index_ == i ? 1.0f : 0.0f;
-        rail_springs_[index].update(dt, t.focus_spring);
-        rail_active_[index].target = section() == i ? 1.0f : 0.0f;
-        rail_active_[index].update(dt, 14.0f);
     }
     library_.update(dt);
     grid_rows_.update(dt);
     grid_x_.update(dt, t.cursor_spring);
     grid_y_.update(dt, t.cursor_spring);
-    pane_.target = modal_ == Modal::game_options || modal_ == Modal::mods || modal_ == Modal::cheats ||
-                           (modal_ == Modal::mapping && mapping_target_ == MappingTarget::game) ? 1.0f : 0.0f;
+    pane_.target = dialogs_.active() == Modal::game_options || dialogs_.active() == Modal::mods || dialogs_.active() == Modal::cheats ||
+                           (dialogs_.active() == Modal::mapping && mapping_target_ == MappingTarget::game) ? 1.0f : 0.0f;
     pane_.update(dt, 18.0f);
     settings_.update(dt);
     files_.update(dt);
@@ -438,15 +407,15 @@ void Launcher::update(float dt)
     mods_switch_.update(dt, 22.0f);
     detail_.target = 1.0f;
     detail_.update(dt, 14.0f);
-    if (!selected_read_ && (screen_ == Screen::library || (screen_ == Screen::home && th().minimal_home)) &&
+    if (!selected_read_ && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
         detail_.value > 0.5f)
         read_selected_details();
     section_.target = 1.0f;
     section_.update(dt, 14.0f);
-    if (modal_ != Modal::none)
-        option_cursor_.target = dialog_row_top(modal_, option_);
+    if (dialogs_.active() != Modal::none)
+        option_cursor_.target = dialog_row_top(dialogs_.active(), option_);
     option_cursor_.update(dt, t.cursor_spring);
-    const auto states = switch_states(modal_shown_);
+    const auto states = switch_states(dialogs_.shown());
     for (std::size_t i = 0; i < states.size(); ++i)
     {
         switches_[i].target = states[i] ? 1.0f : 0.0f;
@@ -515,7 +484,7 @@ void Launcher::update_offer(float dt)
         }
     }
     // The dialog waits for the welcome and for whatever dialog is open to close.
-    if (update_waiting_ && modal_ == Modal::none && modal_shown_ == Modal::none && !transition_.running &&
+    if (update_waiting_ && dialogs_.active() == Modal::none && dialogs_.shown() == Modal::none && !nav_.transition.running &&
         selected_game_.empty() && intro_ > 1.2f)
     {
         update_waiting_ = false;
@@ -524,8 +493,8 @@ void Launcher::update_offer(float dt)
         update_choice_ = 0;
         update_choice_x_.snap(0.0f);
         update_height_.snap(kUpdatePanelHeight);
-        rail_focus_ = false;
-        modal_ = modal_shown_ = Modal::update;
+        nav_.rail_focus = false;
+        dialogs_.show(Modal::update);
         message_.clear();
         cue(Cue::notify);
     }
@@ -533,7 +502,7 @@ void Launcher::update_offer(float dt)
 
 void Launcher::draw_screen(Canvas &c, Screen screen)
 {
-    drawing_shown_ = screen == screen_;
+    nav_.drawing_current = screen == nav_.screen;
     if (th().top_nav)
     {
         draw_home(c);
@@ -737,69 +706,46 @@ void Launcher::draw(gfx::DrawList &list)
     const float zoom =
         launching ? 1.0f + 0.045f * tween::cubic_in_out(launch_.progress()) * motion() : 1.0f;
     list.push_transform(zoom, 960.0f, 540.0f, 0.0f, 0.0f);
-    if (transition_.running && !th().top_nav)
+    if (nav_.transition.running && !th().top_nav)
     {
         // The old screen leaves toward the rail as the new one arrives from the other side. The
         // rail and the artwork stay where they are.
-        const float p = transition_.progress();
+        const float p = nav_.transition.progress();
         const float e = tween::cubic_in_out(p);
-        const float direction = forward_ ? 1.0f : -1.0f;
+        const float direction = nav_.forward ? 1.0f : -1.0f;
         list.push_opacity(1.0f - tween::cubic_out(p / 0.55f));
         list.push_transform(1.0f, 0.0f, 0.0f, -direction * 64.0f * e * motion(), 0.0f);
-        draw_screen(c, leaving_);
+        draw_screen(c, nav_.leaving);
         list.pop_transform();
         list.pop_opacity();
         list.push_opacity(tween::cubic_out((p - 0.2f) / 0.8f));
         list.push_transform(1.0f, 0.0f, 0.0f, direction * 64.0f * (1.0f - e) * motion(), 0.0f);
-        draw_screen(c, screen_);
+        draw_screen(c, nav_.screen);
         list.pop_transform();
         list.pop_opacity();
     }
     else
     {
-        draw_screen(c, screen_);
+        draw_screen(c, nav_.screen);
     }
 
     // A game's settings are a page of their own over the Library, beside the rail; its button
     // mapping is a dialog over that page.
-    const float opened = tween::clamp01(modal_open_.value);
-    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_target_ == MappingTarget::game;
-    const bool page = modal_shown_ == Modal::game || modal_shown_ == Modal::mods || modal_shown_ == Modal::cheats ||
-                      modal_shown_ == Modal::game_options || mapping_of_game;
+    const float opened = dialogs_.progress();
+    const auto draw_modal = dialog_handlers(dialogs_.shown()).draw;
+    const bool mapping_of_game = dialogs_.shown() == Modal::mapping && mapping_target_ == MappingTarget::game;
+    const bool page = dialogs_.shown() != Modal::none && (!draw_modal || mapping_of_game);
     if (page)
         draw_game_page(c, opened);
     if (!page || opened < 0.99f)
         draw_rail(c);
     draw_clock(c);
-    if (th().top_nav && (screen_ == Screen::home || screen_ == Screen::library))
+    if (th().top_nav && (nav_.screen == Screen::home || nav_.screen == Screen::library))
         draw_home_status(c);
-    if (modal_shown_ != Modal::none && (!page || mapping_of_game))
+    if (draw_modal)
     {
         list.rounded_rect(kScreen, 0.0f, th().scrim.with_alpha(0.72f * opened));
-        if (modal_shown_ == Modal::mapping)
-            draw_mapping(c, opened);
-        else if (modal_shown_ == Modal::shortcuts)
-            draw_shortcuts(c, opened);
-        else if (modal_shown_ == Modal::hud)
-            draw_hud(c, opened);
-        else if (modal_shown_ == Modal::profiles)
-            draw_profiles(c, opened);
-        else if (modal_shown_ == Modal::update)
-            draw_update(c, opened);
-        else if (modal_shown_ == Modal::download)
-            draw_download(c, opened);
-        else if (modal_shown_ == Modal::source)
-            draw_choice(c, opened);
-        else if (modal_shown_ == Modal::save_sync)
-            draw_save_sync(c, opened);
-        else if (modal_shown_ == Modal::sync_setup)
-            draw_sync_setup(c, opened);
-        else if (modal_shown_ == Modal::pairing)
-            draw_pairing(c, opened);
-        else if (modal_shown_ == Modal::sources)
-            draw_sources(c, opened);
-        else
-            draw_dialog(c, modal_shown_, opened);
+        (this->*draw_modal)(c, opened);
     }
     list.pop_transform();
     draw_update_notice(c);
@@ -808,7 +754,7 @@ void Launcher::draw(gfx::DrawList &list)
     if (launching)
         draw_launch(c);
     // Closing for the update: the screen goes dark over the last moments.
-    if (modal_shown_ == Modal::update && update_stage_ == UpdateStage::closing)
+    if (dialogs_.shown() == Modal::update && update_stage_ == UpdateStage::closing)
     {
         const float dark = tween::cubic_in_out((update_stage_time_ - 2.2f) / 0.8f);
         if (dark > 0.0f)

@@ -291,7 +291,7 @@ void Launcher::update_install(float dt)
 {
     update_choice_x_.target = static_cast<float>(update_choice_);
     update_choice_x_.update(dt, th().cursor_spring);
-    if (modal_shown_ != Modal::update)
+    if (dialogs_.shown() != Modal::update)
         return;
     const bool buttons = update_stage_ == UpdateStage::offer || update_stage_ == UpdateStage::failed;
     update_height_.target = update_stage_ == UpdateStage::notes ? kNotesHeight : buttons ? kPanel.h : kWorkingHeight;
@@ -310,7 +310,7 @@ void Launcher::update_install(float dt)
         if (phase == UpdatePhase::cancelled)
         {
             services_.finish_update();
-            modal_ = Modal::none;
+            dialogs_.close();
             cue(Cue::modal_close);
             return;
         }
@@ -401,7 +401,7 @@ void Launcher::press_update(Key key)
         if (key == Key::cross || key == Key::circle)
         {
             // Skipped: asked again the next time the app opens.
-            modal_ = Modal::none;
+            dialogs_.close();
             cue(Cue::modal_close);
         }
         return;
@@ -544,7 +544,7 @@ void Launcher::draw_notes(Canvas &c, float height)
     list.push_opacity(arrive);
     for (int i = 0; i < 2; ++i)
         plate_rest(c, row_plate(), button_rect(2, static_cast<float>(i), buttons_top));
-    plate_focus(c, row_plate(), button_rect(2, update_choice_x_.value, buttons_top), 1.0f - 0.25f * press_);
+    plate_focus(c, row_plate(), button_rect(2, update_choice_x_.value, buttons_top), 1.0f - 0.25f * nav_.press);
     static constexpr const char *kLabels[] = {TR("Update now"), TR("Back")};
     for (int i = 0; i < 2; ++i)
     {
@@ -602,7 +602,7 @@ void Launcher::draw_update(Canvas &c, float open)
         const int count = static_cast<int>(labels.size());
         for (int i = 0; i < count; ++i)
             plate_rest(c, row_plate(), button_rect(count, static_cast<float>(i), kButtonsTop));
-        plate_focus(c, row_plate(), button_rect(count, update_choice_x_.value, kButtonsTop), 1.0f - 0.25f * press_);
+        plate_focus(c, row_plate(), button_rect(count, update_choice_x_.value, kButtonsTop), 1.0f - 0.25f * nav_.press);
         int i = 0;
         for (const char *label : labels)
         {

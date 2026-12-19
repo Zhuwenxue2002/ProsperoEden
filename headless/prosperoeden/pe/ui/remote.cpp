@@ -199,10 +199,10 @@ void Launcher::poll_sources(float dt)
     download_fraction_.target = shown != nullptr ? share(*shown) : download_fraction_.target;
     download_fraction_.update(dt, 9.0f);
     // The game being played is started once all of it is there.
-    if (download_open_ && modal_ == Modal::download && shown == nullptr && selected_game_.empty())
+    if (download_open_ && dialogs_.active() == Modal::download && shown == nullptr && selected_game_.empty())
     {
         download_open_ = false;
-        modal_ = Modal::none;
+        dialogs_.close();
         if (services_.game_exists(download_file_))
             launch(download_file_, download_game_.name, download_game_.cover);
         else
@@ -231,7 +231,7 @@ void Launcher::download_from(const Game &game, int source, bool play)
     download_time_ = 0.0f;
     const Download *download = download_of(game.key);
     download_fraction_.snap(download != nullptr ? share(*download) : 0.0f);
-    modal_ = modal_shown_ = Modal::download;
+    dialogs_.show(Modal::download);
     message_.clear();
     cue(Cue::modal_open);
 }
@@ -294,7 +294,7 @@ void Launcher::press_choice(Key key)
     case Key::cross:
     {
         const Game game = choice_game_;
-        modal_ = Modal::none;
+        dialogs_.close();
         download_from(game, choice_rows_.selected, choice_play_);
         return;
     }
@@ -374,7 +374,7 @@ void Launcher::press_download(Key key)
         }
         download_open_ = false;
         say(tr("Download cancelled."));
-        modal_ = Modal::none;
+        dialogs_.close();
         cue(Cue::back);
         return;
     case Key::cross:

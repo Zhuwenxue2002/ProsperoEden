@@ -27,7 +27,7 @@ void Launcher::enter_multiplayer() {
 }
 
 bool Launcher::in_multiplayer() const {
-    return screen_ == Screen::multiplayer && modal_ == Modal::none;
+    return nav_.screen == Screen::multiplayer && dialogs_.active() == Modal::none;
 }
 
 void Launcher::press_multiplayer(Key key) {
@@ -54,7 +54,7 @@ void Launcher::press_multiplayer(Key key) {
             if (next != room_row_) { room_row_ = next; cue(Cue::focus); }
         }
         if (key == Key::cross || key == Key::right) {
-            press_ = 1.0f;
+            nav_.press = 1.0f;
             room_page_ = room_row_ == 0 ? RoomPage::public_rooms : RoomPage::private_room;
             room_row_ = 0;
             room_connection_ = services_.room_connection();
@@ -179,7 +179,7 @@ void Launcher::update_multiplayer() {
         if (room_directory_refresh_ && in_multiplayer() && room_page_ == RoomPage::public_rooms)
             refresh_public_rooms();
     }
-    if (screen_ == Screen::multiplayer) {
+    if (nav_.screen == Screen::multiplayer) {
         auto next = services_.room_status();
         if (next.phase != room_status_.phase && room_page_ != RoomPage::choice) room_row_ = 0;
         room_status_ = std::move(next);
@@ -196,7 +196,7 @@ void Launcher::update_multiplayer() {
         say(tr("The keyboard could not be opened."), true);
         return;
     }
-    if (!answer || room_edit_stop_ || screen_ != Screen::multiplayer) {
+    if (!answer || room_edit_stop_ || nav_.screen != Screen::multiplayer) {
         room_password_join_ = false;
         return;
     }
@@ -368,7 +368,7 @@ void Launcher::draw_multiplayer(Canvas& c) {
             for (int i = 0; i < 2; ++i)
             {
                 const Rect row{kPanelLeft, 120.0f + static_cast<float>(i) * 140.0f, kPanelWidth, 120.0f};
-                const float f = !rail_focus_ && room_row_ == i ? 1.0f : 0.0f;
+                const float f = !nav_.rail_focus && room_row_ == i ? 1.0f : 0.0f;
                 plate(c, tile_plate(), row, f);
                 icon(c, icons[i], row.x + 56.0f, row.y + 60.0f, 48.0f, f > 0 ? t.accent_pale : t.accent);
                 {
@@ -413,10 +413,10 @@ void Launcher::draw_multiplayer(Canvas& c) {
                 {
                     if (idle)
                         primary_button(c, {rect.x, rect.y + 8.0f, 420.0f, 68.0f}, tr(form_labels[row]),
-                                       translate_hint(Pad::cross), f, press_);
+                                       translate_hint(Pad::cross), f, nav_.press);
                     else
                         secondary_button(c, {rect.x, rect.y + 8.0f, 420.0f, 68.0f}, tr(form_labels[row]),
-                                         translate_hint(Pad::cross), f, press_);
+                                         translate_hint(Pad::cross), f, nav_.press);
                     continue;
                 }
                 plate(c, row_plate(), rect, f);
@@ -435,7 +435,7 @@ void Launcher::draw_multiplayer(Canvas& c) {
     }
     draw_room_panel(c, kRoom);
     const float x = kPane.x;
-    const bool own = !rail_focus_;
+    const bool own = !nav_.rail_focus;
     if (room_page_ == RoomPage::choice) {
         const char* labels[]{TR("Public rooms"), TR("Private room")};
         const char* descriptions[]{TR("Browse the public directory and choose a room."),
@@ -444,7 +444,7 @@ void Launcher::draw_multiplayer(Canvas& c) {
         for (int i = 0; i < 2; ++i) {
             const Rect row{x, kPane.y + i * 196.0f, kPane.w, 172};
             const float f = own && room_row_ == i ? 1.0f : 0.0f;
-            const float scale = 1.0f + (0.015f * f - 0.02f * press_ * f) * motion();
+            const float scale = 1.0f + (0.015f * f - 0.02f * nav_.press * f) * motion();
             c.list.push_transform(scale, row.x + row.w * 0.5f, row.y + row.h * 0.5f, 0, 0);
             plate(c, tile_plate(), row, f);
             icon(c, icons[i], row.x + 76, row.y + 86, 64, f > 0 ? t.accent_pale : t.accent);
@@ -496,8 +496,8 @@ void Launcher::draw_multiplayer(Canvas& c) {
         const float f = row == room_row_ ? 1.0f : 0.0f;
         if (row == 4) {
             // The form's action, as a button.
-            if (idle) primary_button(c, {rect.x, rect.y + 8, 420, 76}, tr(labels[row]), translate_hint(Pad::cross), f, press_);
-            else secondary_button(c, {rect.x, rect.y + 8, 420, 76}, tr(labels[row]), translate_hint(Pad::cross), f, press_);
+            if (idle) primary_button(c, {rect.x, rect.y + 8, 420, 76}, tr(labels[row]), translate_hint(Pad::cross), f, nav_.press);
+            else secondary_button(c, {rect.x, rect.y + 8, 420, 76}, tr(labels[row]), translate_hint(Pad::cross), f, nav_.press);
             continue;
         }
         plate(c, row_plate(), rect, f);

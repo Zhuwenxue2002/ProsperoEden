@@ -231,7 +231,7 @@ void Launcher::press_settings(Key key)
             at += 1;
         break;
     case Key::cross:
-        press_ = 1.0f;
+        nav_.press = 1.0f;
         switch (at)
         {
         case kFiles:
@@ -376,7 +376,7 @@ void Launcher::draw_settings(Canvas &c)
         {
             const Rect r = tile_rect(i);
             const float f = tween::clamp01(settings_springs_[static_cast<std::size_t>(i)].value);
-            const float scale = 1.0f + (0.03f * f - 0.035f * press_ * f) * motion();
+            const float scale = 1.0f + (0.03f * f - 0.035f * nav_.press * f) * motion();
             const float here = arrive(i);
             list.push_opacity(here);
             list.push_transform(scale, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f,
@@ -590,18 +590,18 @@ float Launcher::dialog_row_top(Modal modal, int row) const
 
 void Launcher::press_dialog(Key key)
 {
-    const int rows = dialog_rows(modal_);
+    const int rows = dialog_rows(dialogs_.active());
     const bool adjust = key == Key::left || key == Key::right;
     const bool activate = key == Key::cross;
     const int step = key == Key::left ? -1 : 1;
     if (key == Key::circle)
     {
-        if (modal_ == Modal::theme || modal_ == Modal::wallpaper || modal_ == Modal::menu_language)
+        if (dialogs_.active() == Modal::theme || dialogs_.active() == Modal::wallpaper || dialogs_.active() == Modal::menu_language)
         {
             // Back to Appearance, on the row that opened these options.
-            const bool from_language = modal_ == Modal::menu_language;
-            const bool from_wallpaper = modal_ == Modal::wallpaper;
-            modal_ = modal_shown_ = Modal::appearance;
+            const bool from_language = dialogs_.active() == Modal::menu_language;
+            const bool from_wallpaper = dialogs_.active() == Modal::wallpaper;
+            dialogs_.show(Modal::appearance);
             option_ = from_language ? 3 : from_wallpaper ? 2 : 0;
             option_cursor_.snap(dialog_row_top(Modal::appearance, option_));
             message_.clear();
@@ -611,7 +611,7 @@ void Launcher::press_dialog(Key key)
             close_modal();
         return;
     }
-    if ((key == Key::up || key == Key::down) && dialog_layout(modal_).visible > 0)
+    if ((key == Key::up || key == Key::down) && dialog_layout(dialogs_.active()).visible > 0)
     {
         if (dialog_list_.move(key == Key::down ? 1 : -1))
         {
@@ -630,7 +630,7 @@ void Launcher::press_dialog(Key key)
     }
     if (!adjust && !activate)
         return;
-    if (modal_ == Modal::appearance)
+    if (dialogs_.active() == Modal::appearance)
     {
         if (!activate)
             return;
@@ -659,7 +659,7 @@ void Launcher::press_dialog(Key key)
         }
         return;
     }
-    if (modal_ == Modal::theme)
+    if (dialogs_.active() == Modal::theme)
     {
         // The look changes on the spot, and is kept for the next start.
         if (!activate)
@@ -686,7 +686,7 @@ void Launcher::press_dialog(Key key)
         cue(saved ? Cue::saved : Cue::error);
         return;
     }
-    if (modal_ == Modal::accent)
+    if (dialogs_.active() == Modal::accent)
     {
         if (!activate)
             return;
@@ -704,7 +704,7 @@ void Launcher::press_dialog(Key key)
         cue(saved ? Cue::saved : Cue::error);
         return;
     }
-    if (modal_ == Modal::menu_language)
+    if (dialogs_.active() == Modal::menu_language)
     {
         // The language changes on the spot: the frontend reads the setting back and loads its
         // catalog before it draws the next frame (frontend.cpp, ApplyLanguage).
@@ -722,7 +722,7 @@ void Launcher::press_dialog(Key key)
 
     const Preferences before = prefs_;
     Cue sound = Cue::toggle;
-    switch (modal_)
+    switch (dialogs_.active())
     {
     case Modal::video:
         if (option_ == video_renderer)
@@ -890,36 +890,36 @@ void Launcher::press_dialog(Key key)
         return;
     }
     // The launcher's look changes on the spot: that is its own confirmation.
-    if (!save_preferences(modal_ == Modal::accessibility || modal_ == Modal::wallpaper))
+    if (!save_preferences(dialogs_.active() == Modal::accessibility || dialogs_.active() == Modal::wallpaper))
     {
         prefs_ = before;
         sound = Cue::error;
     }
-    else if (modal_ == Modal::video && option_ == video_refresh && prefs_.refresh == 1)
+    else if (dialogs_.active() == Modal::video && option_ == video_refresh && prefs_.refresh == 1)
     {
         // 120 Hz is a request: the display has the last word.
         say(tr("Saved. A display that cannot show 120 Hz stays at 60 Hz."));
     }
-    else if (modal_ == Modal::video && option_ == video_post_processing && prefs_.post_processing > 0)
+    else if (dialogs_.active() == Modal::video && option_ == video_post_processing && prefs_.post_processing > 0)
     {
         // Eden's ReShade FX pass is drawn by the Vulkan renderer; OpenGL shows the game as it is.
         say(prefs_.renderer != 0 ? tr("Saved. Applies when a game starts.")
                                  : tr("Saved. Post-processing needs the Vulkan renderer."));
     }
-    else if (modal_ == Modal::video && option_ == video_astc && prefs_.astc == 1)
+    else if (dialogs_.active() == Modal::video && option_ == video_astc && prefs_.astc == 1)
     {
         // Held decoded, these textures take four times the memory they take compressed.
         say(tr("Saved. Full quality uses four times the graphics memory for these textures and can run out "
                "above 1x."));
     }
-    else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||
+    else if (dialogs_.active() == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||
                                               option_ == speed_slow_row || option_ == speed_turbo_row))
     {
         // The guest's memory is taken, and the speeds set, as a game starts, so this says when the
         // change arrives.
         say(tr("Saved. Applies when a game starts."));
     }
-    else if (modal_ == Modal::diagnostics && option_ == 2)
+    else if (dialogs_.active() == Modal::diagnostics && option_ == 2)
     {
         // Update notices: the check and its answer come as the app opens.
         say(tr("Saved. Applies the next time ProsperoEden opens."));
@@ -933,7 +933,7 @@ void Launcher::press_shortcuts(Key key)
     if (key != Key::circle)
         return;
     // Back to Settings > Controls, on the In-game shortcuts row.
-    modal_ = modal_shown_ = Modal::controls;
+    dialogs_.show(Modal::controls);
     option_ = kControlShortcuts;
     dialog_list_.select(kControlShortcuts);
     option_cursor_.snap(dialog_row_top(Modal::controls, option_));
@@ -1041,8 +1041,9 @@ void Launcher::draw_shortcuts(Canvas &c, float open)
     list.pop_opacity();
 }
 
-void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
+void Launcher::draw_dialog(Canvas &c, float open)
 {
+    const Modal modal = dialogs_.shown();
     gfx::DrawList &list = c.list;
     list.push_opacity(open);
     list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
@@ -1534,7 +1535,7 @@ void Launcher::open_hud()
     hud_rows_.visible = kHudRowsShown;
     hud_rows_.pitch = kVideoRowPitch;
     hud_rows_.reset(kHudRows, 0);
-    modal_ = modal_shown_ = Modal::hud;
+    dialogs_.show(Modal::hud);
     message_.clear();
     cue(Cue::open);
 }
@@ -1547,7 +1548,7 @@ void Launcher::press_hud(Key key)
     if (key == Key::circle)
     {
         // Back to Video, on the row that opened these options (the parent list kept its position).
-        modal_ = modal_shown_ = Modal::video;
+        dialogs_.show(Modal::video);
         option_ = video_overlay_options;
         option_cursor_.snap(dialog_row_top(Modal::video, option_));
         message_.clear();

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "pe/audio/sounds.hpp"
+#include "pe/ui/navigation.hpp"
 #include "pe/ui/qr_code.hpp"
 #include "pe/ui/services.hpp"
 #include "pe/ui/widgets.hpp"
@@ -68,46 +69,6 @@ class Launcher
 
   private:
     bool launcher_picker_ = false;
-    enum class Screen : std::uint8_t
-    {
-        home,
-        library,
-        multiplayer, // rooms: the public directory, a private room, the room joined
-        settings,
-        files,
-        language,
-        about,
-    };
-    enum class Modal : std::uint8_t
-    {
-        none,
-        video,
-        performance,
-        audio,
-        controls,
-        accessibility,
-        diagnostics,
-        game,
-        mods,         // a game's mods, opened from its settings
-        game_options, // one category of a game's own settings, opened from its settings
-        mapping,      // button mapping for all games, one game or the menu
-        shortcuts,    // the fixed in-game shortcuts: Settings > Controls > In-game shortcuts
-        hud,          // the overlay's options: Settings > Video > Overlay options
-        profiles,     // who is playing: Settings > Profiles
-        update,       // a newer release of the app: install it or not (update.cpp)
-        download,     // a game from a download source, started once it is downloaded (remote.cpp)
-        source,       // which source a game is downloaded from, when several have it (remote.cpp)
-        sources,      // Settings > Downloads: the download sources and the queue (remote.cpp)
-        save_sync,    // a game's save data synced before it starts, or a conflict after (save_sync.cpp)
-        sync_setup,   // Settings > Save sync: the profiles and their servers (pairing.cpp)
-        pairing,      // a profile paired with a server by a QR code (pairing.cpp)
-        appearance,   // Settings > Appearance: theme and launcher settings
-        theme,        // Settings > Appearance > Theme: the launcher's look
-        wallpaper,    // Settings > Appearance > Wallpaper: the image behind the screens
-        menu_language, // Settings > Appearance > Menu language: the language of this menu
-        accent,       // Settings > Colour: the accent preset
-        cheats,       // a game's cheats, opened from its settings
-    };
     // The update dialog's steps: the offer, installing, stopping it, closing for the helper to
     // finish, and a failure.
     enum class UpdateStage : std::uint8_t
@@ -128,6 +89,12 @@ class Launcher
     void open(Screen screen, bool forward);
     void open_modal(Modal modal, int selected = 0);
     void close_modal();
+    struct DialogHandlers
+    {
+        void (Launcher::*press)(Key);
+        void (Launcher::*draw)(Canvas &, float); // null for panes drawn as part of the game page
+    };
+    static DialogHandlers dialog_handlers(Modal modal);
     void say(const std::string &text, bool warning = false);
     // Starts a game: its save data is synced first when the profile syncs it (save_sync.cpp).
     void launch(const std::string &file, const std::string &title, const std::string &cover);
@@ -145,9 +112,6 @@ class Launcher
                           float max_width = 0.0f);
 
     // ---- the shell around every screen: the section rail, the clock (shell.cpp) ----
-    static constexpr int kSections = 5; // home, library, multiplayer, settings, about
-    // The section the screen shown belongs to.
-    int section() const;
     // Whether L1 and R1 change the section here: on a section's own screen, with no dialog open.
     bool at_section() const;
     void go_section(int section);
@@ -289,7 +253,7 @@ class Launcher
     void press_settings(Key key);
     void draw_settings(Canvas &c);
     void press_dialog(Key key);
-    void draw_dialog(Canvas &c, Modal modal, float open);
+    void draw_dialog(Canvas &c, float open);
     struct DialogLayout
     {
         float top;
@@ -457,16 +421,8 @@ class Launcher
     std::string clock_;
     std::string version_;
 
-    // navigation
-    Screen screen_ = Screen::home;
-    Screen leaving_ = Screen::home;
-    tween::Timer transition_;
-    bool forward_ = true;
-    Modal modal_ = Modal::none;
-    Modal modal_shown_ = Modal::none; // still drawn while it closes
-    tween::Spring modal_open_;
-    tween::Spring dim_;   // darkness over the art behind full screens
-    float press_ = 0.0f;  // 1 at a confirm, then decays: the focused item dips
+    Navigation nav_;
+    DialogState dialogs_;
     std::string message_; // the last result ("Saved..."), shown where the screen has room
     bool message_warning_ = false;
     float message_age_ = 0.0f;
@@ -499,15 +455,6 @@ class Launcher
     float opening_ = 0.0f; // seconds since it began
     std::string home_session_;        // what the home screen's game runs with (session_line)
     bool home_docked_ = true;         // ... and whether that is docked
-
-    // the rail
-    float screen_time_ = 10.0f;   // seconds since the screen shown was opened
-    bool drawing_shown_ = true;   // the screen being drawn is the one shown (not the one leaving)
-    bool rail_focus_ = false;
-    int rail_index_ = 0;
-    tween::Spring rail_open_;                           // 0 icons only .. 1 with their names
-    std::array<tween::Spring, kSections> rail_springs_{}; // the highlight on each section
-    std::array<tween::Spring, kSections> rail_active_{};  // which section is shown
 
     // library
     std::vector<Game> games_;
