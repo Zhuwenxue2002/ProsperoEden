@@ -7,8 +7,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "common/common_types.h"
-#include "common/scratch_buffer.h"
+import common.types;
+import common.memory;
 #include "performance.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"

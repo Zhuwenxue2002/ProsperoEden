@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <span>
-#include "network/packet.h"
-#include "network/room_member.h"
+import common.types;
+import network;
 
 namespace Eden::Multiplayer {
 // Enough for a compressed UDP datagram or the metadata of 254 room members;

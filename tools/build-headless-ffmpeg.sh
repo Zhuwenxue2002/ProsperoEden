@@ -6,7 +6,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(cat "$root/.local/headless-cache")
 [[ "$(cat "$scratch/owner")" == "$root" ]]
 export PS5_PAYLOAD_SDK="$scratch/sdk"
-source="$scratch/source/.cache/cpm/ffmpeg/c7b5f1537d"
+source="$scratch/source/.cache/cpm/ffmpeg/946fcce07b"
 test -f "$source/configure"
 mkdir -p "$scratch/ffmpeg-native"
 cd "$scratch/ffmpeg-native"

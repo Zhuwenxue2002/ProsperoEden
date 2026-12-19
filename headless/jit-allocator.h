@@ -11,15 +11,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <xbyak/xbyak.h>
-namespace Common {
-void* AllocateMemoryPages(std::size_t) noexcept;
-void FreeMemoryPages(void*) noexcept;
-void* MapExecutableAlias(void*, std::size_t) noexcept;
-// A cache that takes its memory as it fills (src/memory_pages.cpp).
-void* ReserveCodeRange(std::size_t, void** executable) noexcept;
-bool CommitCodeRange(const void* executable, std::size_t bytes) noexcept;
-bool FreeCodeRange(void* executable) noexcept;
-}
+// The Common memory entry points this header calls are exported from module common.memory;
+// include this header only in a TU that imports it (block_of_code.cpp does).
 // Separate RW/NX and RX views avoid changing page permissions per compiled block.
 // Unsupported native JIT allocation falls back to the qualified owned W^X path.
 inline Xbyak::Allocator* EdenJitAllocator() {

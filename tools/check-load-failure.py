@@ -36,7 +36,7 @@ a=s.index('        if (init_result != SystemResultStatus::Success) {')
 b=s.index('        // Waiting for GPU', a)
 branch=s[a:b]
 assert 'process.reset();' in branch and branch.index('process.reset();') < branch.index('ShutdownMainProcess();')
-assert s.count('            process.reset();\n            ShutdownMainProcess();') == 2
+assert s.count('            process.reset();\n            ShutdownMainProcess();') == 3
 with tempfile.TemporaryDirectory(prefix='eden-process-order-') as tmp:
  p=Path(tmp);src=p/'test.cpp';exe=p/'test'
  src.write_text('''#include <memory>

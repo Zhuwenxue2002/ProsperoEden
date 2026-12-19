@@ -18,23 +18,9 @@ namespace Eden::Fastmem {
 // faults for that reason is never taken for a fastmem miss. Null until the service runs.
 inline std::atomic<bool (*)(void*) noexcept> guest_write_fault{nullptr};
 
-// Select before Core::System (and so HostMemory) is constructed.
-void Request(bool enabled) noexcept;
-bool Requested() noexcept;
-// Development A/B (dev-settings fastmem_large=off): keep every alias at 16 KiB.
-void RequestLarge(bool enabled) noexcept;
-
-struct Stats {
-    std::uint64_t window;          // window base, 0 without a window
-    std::uint64_t mapped_pages;    // 4 KiB guest pages mapped inside the window
-    std::uint64_t aliased_chunks;  // 16 KiB chunks aliased into the window
-    std::uint64_t direct_reads, direct_writes; // pages whose loads/stores go direct
-    std::uint64_t map_calls, unmap_calls, protect_calls; // HostMemory requests
-    std::uint64_t kernel_calls, kernel_ns; // mapping system calls and their duration
-    std::uint64_t failures;        // mappings the kernel refused (chunk left unaliased)
-    std::uint64_t large_blocks;    // 2 MiB blocks mapped as one large mapping
-};
-Stats WindowStats() noexcept;
+// Request/Requested/RequestLarge/WindowStats and Stats come from the common.memory module
+// (host_memory.cpp defines them; exported in the derived sparse_large_vector.ixx).
+// The other declarations stay global: fastmem_handler.cpp defines them outside the module.
 
 // JIT faults redirected to an access fallback (dynarmic exception handler): races only.
 std::uint64_t Faults() noexcept;

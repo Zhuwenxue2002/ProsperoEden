@@ -9,7 +9,7 @@
 #include "dynarmic/backend/block_range_information.h"
 
 #include <boost/icl/interval_set.hpp>
-#include "common/common_types.h"
+import common.types;
 
 namespace Dynarmic::Backend {
 

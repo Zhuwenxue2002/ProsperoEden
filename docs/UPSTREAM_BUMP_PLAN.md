@@ -298,6 +298,39 @@ moved, but Eden still pins `c7b5f1537d`, so the port's FFmpeg pin does not move 
 Green means everything Layer 4 required, plus the same smoke set on the console. Builds and host
 checks run on GitHub Actions only; the local checkout is not a build environment.
 
+## Layer 6 — Eden's Named Modules port (2026-12-18, Release build green)
+
+Layer 5 leaves Eden at `8caacfe`. Eden's master is now `8aeb5cdd` (2026-12-06 ~ 12-17, 38
+commits, 1818 files). Two of them are the C++20 Named Modules ports (#4883 common, #4955
+network): 77+8 headers are renamed to `.ixx` (many also moved), and source includes become
+imports. The change touches the paths and exact text the port's glue reads — the 8 Eden
+patches, 24 `headless/*.inc`, 10 `headless/*.cmake` and `tools/prepare-vulkan-port.py` — so
+this layer is L5-like library work, larger.
+
+| Input | Now | Newest | Note |
+|---|---|---|---|
+| Eden (the emulator core) | `8caacfe` 2026-12-05 | `8aeb5cdd` 2026-12-17 | 38 commits; two Named Modules ports, 1818 files |
+
+- **What the port follows.** `tools/eden-patches/01-fast-file-reads.diff` is rewritten
+  (`file.h` → `file.ixx`, include blocks changed); `tools/prepare-vulkan-port.py` follows
+  `emu_window.h` → `emu_window.ixx` and the `common/frontend` import; `headless/CMakeLists.txt`
+  and its cmake helpers read the moved `common/memory`, `common/thread` and `network/*.ixx`
+  files and their new text; `headless`'s own common/network includes become imports.
+- **FFmpeg moves with Eden.** `cpmfile.json` changes the FFmpeg pin `c7b5f1537d` → `946fcce07b`
+  (#4935), so `tools/deps.json`, `tools/prepare-build.sh` and
+  `tools/build-headless-ffmpeg.sh` change too. The Qt version change is desktop-only.
+- **Anchors and module interfaces.** The five broken text anchors were updated against the new
+  text: `kernel.cpp`'s server-manager shutdown block, `gpu_thread.h`'s `CommandQueue`,
+  `gpu.cpp`'s `NotifyShutdown`, the old `common/net/net.cpp` include, and the
+  `network/network.h` include anchors. Upstream #4822 makes the old JIT patch-lookup workaround
+  unnecessary and it is removed. `eden_module_override()` replaces the CXX_MODULES file-set
+  entries for `common.frontend:emu_window`, `common.memory:sparse_large_vector`,
+  `common.memory:page_table` and `common.container:slot_vector` with derived `.ixx` copies.
+- Status: Release build green at `432a071` (run 50286359660). A module-native `memory_pages` cleanup after that awaits its build; PS5 console validation pending.
+- After that green, master moved three more commits to `8aeb5cdd` (#4736 occlusion-query
+  publication order, #4890 per-emulation VFS overlay for native ports, #4926 Android UI); the
+  pin now follows `8aeb5cdd`, and the cleanup and this pin await their Release build.
+
 ## The pin sweep, so nothing is missed
 
 A git input's pin lives in five places in this repository, and `make deps-status` only knows about

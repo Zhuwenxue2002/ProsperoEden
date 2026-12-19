@@ -63,7 +63,7 @@ assert 'GPU::~GPU() { impl->NotifyShutdown(); }' in gpu
 shutdown = gpu.split('    void NotifyShutdown() {', 1)[1].split('    /// Obtain', 1)[0]
 assert 'sync_cv.notify_all();\n        }\n        gpu_thread.Stop();' in shutdown
 assert shutdown.index('gpu_thread.Stop();') < shutdown.index('sync_requests.clear();') < shutdown.index('sync_requests_stopped = true;')
-assert '~Impl() { gpu_thread.Stop(); if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); } }' in gpu
+assert '    ~Impl() {\n        gpu_thread.Stop();\n        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }\n' in gpu
 core = (cache / 'native-local/headless/core.cpp').read_text()
 shutdown_core = core.split('    void ShutdownMainProcess() {', 1)[1].split('    bool IsShuttingDown()', 1)[0]
 assert shutdown_core.index('gpu_core->NotifyShutdown()') < shutdown_core.index('services.reset()') < shutdown_core.index('gpu_core.reset()')
@@ -106,7 +106,7 @@ public:
     ~ThreadManager() { Stop(); }
     void StartThread(VideoCore::RendererBase&, Core::Frontend::GraphicsContext&, Tegra::Control::Scheduler&);
     void Stop();
-    Common::SPSCQueue<int, 4> queue;
+    Common::BoundedSPSCQueue<int, 4> queue;
     std::binary_semaphore ready{0};
     bool finished{};
     std::function<void()> command;
@@ -212,9 +212,16 @@ int main(int argc, char**) {
 with tempfile.TemporaryDirectory(prefix='eden-gpu-thread-') as folder:
     temp = Path(folder)
     (temp / 'check.cpp').write_text(code)
+    # bounded_threadsafe_queue is a module interface now: strip the module declarations so the
+    # host check can include it as a plain header.
+    queue = (upstream / 'common/thread/bounded_threadsafe_queue.ixx').read_text()
+    queue = queue.replace('module;\n', '').replace('export module common.thread:bounded_queue;', '')
+    queue = queue.replace('export namespace Common', 'namespace Common')
+    (temp / 'common').mkdir()
+    (temp / 'common/bounded_threadsafe_queue.h').write_text(queue)
     subprocess.run(['c++', '-std=c++20', '-pthread', '-Wall', '-Wextra', '-Werror',
-                    '-I', str(upstream), '-I', str(root / 'headless'), str(temp / 'check.cpp'),
-                    '-o', str(temp / 'check')], check=True)
+                    '-I', str(temp), '-I', str(upstream), '-I', str(root / 'headless'),
+                    str(temp / 'check.cpp'), '-o', str(temp / 'check')], check=True)
     subprocess.run([str(temp / 'check')], check=True, timeout=15)
     failed = subprocess.run([str(temp / 'check'), 'throw'], capture_output=True, text=True, timeout=15)
     assert failed.returncode != 0 and '[ProsperoEden] GPU worker: injected worker failure' in failed.stderr

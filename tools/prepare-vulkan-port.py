@@ -16,7 +16,7 @@ def adapt(relative, destination, replacements):
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
-adapt('src/common/frontend/emu_window.h', 'include/common/frontend/emu_window.h',
+adapt('src/common/frontend/emu_window.ixx', 'modules/common/frontend/emu_window.ixx',
       [('    Xcb,', '    Xcb,\n    PS5,')])
 adapt('src/video_core/renderer_vulkan/vk_rasterizer.cpp', 'vulkan_rasterizer.cpp', [
     # Compute synchronization (dev_vulkan.h compute_barriers): indirect
@@ -910,9 +910,9 @@ adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.h',
      '    vk::DescriptorSets hud_sets;'),
 ])
 adapt('src/video_core/renderer_vulkan/present/window_adapt_pass.cpp', 'vulkan_window_adapt_pass.cpp', [
-    ('#include "common/frontend/framebuffer_layout.h"',
-     '#include "common/frontend/framebuffer_layout.h"\n#include "hud.h"\n#include "loading_art.h"\n'
-     '#include "vulkan_hud_shaders.h"'),
+    ('import common.frontend;\n',
+     'import common.frontend;\n#include "hud.h"\n#include "loading_art.h"\n'
+     '#include "vulkan_hud_shaders.h"\n'),
     ('const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels) {',
      'const Layout::FramebufferLayout& layout, Frame* dst,\n                           bool overlay_panels, MemoryAllocator* hud_memory) {'),
     ('    scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {',
@@ -1023,8 +1023,8 @@ allocator = allocator.replace(include, include + '#include <atomic>\n#include <c
 path = output / 'vulkan_memory_allocator.cpp'
 if not path.exists() or path.read_text() != allocator:
     path.write_text(allocator)
-adapt('src/video_core/vulkan_common/vulkan.h', 'include/video_core/vulkan_common/vulkan.h',
-      [('#else\n#define VK_USE_PLATFORM_XLIB_KHR', '#elif defined(PS5_NATIVE)\n// Native display-plane presentation, no desktop window-system headers.\n#else\n#define VK_USE_PLATFORM_XLIB_KHR')])
+# vulkan.h's PS5_NATIVE X11 guard is in tools/eden-patches/09-vulkan-no-x11.diff: the source
+# file is picked before include/video_core on the video_core compilation (and clang-scan-deps).
 adapt('src/video_core/vulkan_common/vulkan_instance.cpp', 'vulkan_instance.cpp', [
     ('namespace Vulkan {', 'extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance, const char*);\n\nnamespace Vulkan {'),
     ('    case Core::Frontend::WindowSystemType::Headless:', '    case Core::Frontend::WindowSystemType::PS5:\n        extensions.push_back(VK_KHR_DISPLAY_EXTENSION_NAME);\n        break;\n    case Core::Frontend::WindowSystemType::Headless:'),
@@ -1739,7 +1739,7 @@ for name, index, expected in (
 # Lossless.dll would say so.
 adapt('src/video_core/renderer_vulkan/present/lsfg_shaders.cpp', 'vulkan_lsfg_shaders.cpp', [
     ('#include "video_core/vulkan_common/vulkan_device.h"',
-     '#include <string>\n#include "common/settings.h"\n#include "video_core/vulkan_common/vulkan_device.h"\n#include "diagnostics.h"'),
+     '#include <string>\nimport common.settings;\n#include "video_core/vulkan_common/vulkan_device.h"\n#include "diagnostics.h"'),
     ("""    if (!device.IsVulkanMemoryModelSupported() || !device.HasNullDescriptor() ||
         !device.IsFloat16Supported()) {
         return;

@@ -15,8 +15,7 @@
 #include <vector>
 
 #include <boost/icl/interval_set.hpp>
-#include "common/container/unordered_map.h"
-#include "common/container/unordered_set.h"
+import common.container;
 
 #include "dynarmic/ir/location_descriptor.h"
 

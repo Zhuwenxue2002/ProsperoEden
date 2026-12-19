@@ -37,9 +37,8 @@
 #include <stb_image.h>
 #pragma GCC diagnostic pop
 
-#include "common/fs/path_util.h"
-#include "common/hex_util.h"
-#include "common/string_util.h"
+import common.fs;
+import common;
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"

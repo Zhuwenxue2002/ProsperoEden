@@ -30,8 +30,8 @@
 
 #include <boost/icl/interval_set.hpp>
 
-#include "common/common_types.h"
-#include "common/container/unordered_map.h"
+import common.types;
+import common.container;
 #include "dynarmic/backend/block_range_information.h"
 #include "dynarmic/ir/location_descriptor.h"
 

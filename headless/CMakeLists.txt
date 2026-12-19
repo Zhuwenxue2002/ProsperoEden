@@ -11,6 +11,24 @@ if(PS5_NATIVE AND TARGET hydrocarbon)
     target_compile_definitions(hydrocarbon PRIVATE IPPROTO_TCP=6)
 endif()
 set(PORT_BUILD_DIR "${CMAKE_BINARY_DIR}/headless")
+# Eden's C++20 Named Modules put interface units in a CXX_MODULES file set, not in an include
+# path. Replace one interface unit there by a derived copy (same base name) instead of shadowing
+# a header.
+function(eden_module_override target file_set pattern replacement)
+    get_target_property(module_sources "${target}" "CXX_MODULE_SET_${file_set}")
+    if(NOT module_sources)
+        message(FATAL_ERROR "No CXX_MODULES file set ${file_set} on ${target}")
+    endif()
+    list(FILTER module_sources EXCLUDE REGEX "${pattern}")
+    list(APPEND module_sources "${replacement}")
+    set_property(TARGET "${target}" PROPERTY "CXX_MODULE_SET_${file_set}" "${module_sources}")
+    get_target_property(module_dirs "${target}" "CXX_MODULE_DIRS_${file_set}")
+    if(NOT module_dirs)
+        set(module_dirs "")
+    endif()
+    list(APPEND module_dirs "${PORT_BUILD_DIR}/modules" "${PORT_BUILD_DIR}/multiplayer")
+    set_property(TARGET "${target}" PROPERTY "CXX_MODULE_DIRS_${file_set}" "${module_dirs}")
+endfunction()
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).
 include("${CMAKE_CURRENT_LIST_DIR}/dynarmic/shared-jit.cmake")
 # Register-allocator bookkeeping visits only the host locations in use (compile time).
@@ -21,17 +39,11 @@ if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(EDEN_SHARED_JIT ON)
 endif()
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}")
-file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/recovery/common")
-file(REMOVE "${PORT_BUILD_DIR}/include/common/slot_vector.h")
-set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/slot_vector.h")
-set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/recovery/common/slot_vector.h")
+set(SLOT_VECTOR_INPUT "${PROJECT_SOURCE_DIR}/src/common/container/slot_vector.ixx")
+set(SLOT_VECTOR_OUTPUT "${PORT_BUILD_DIR}/modules/common/container/slot_vector.ixx")
+file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/container")
 include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
-# A distinct public include path also invalidates Ninja's cached dependencies:
-# adding a shadow header under an existing include path alone would not.
-target_include_directories(common BEFORE PUBLIC "${PORT_BUILD_DIR}/recovery")
-# A consumer's own source include path precedes inherited includes. All current
-# SlotVector users live in video_core, so place its override before that path too.
-target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/recovery")
+eden_module_override(common common_modules "(^|/)slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
 file(GLOB overlay_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.inc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${overlay_inputs})
 function(write_derived path content)
@@ -128,7 +140,7 @@ if(PS5_NATIVE AND TARGET reshadefx)
 endif()
 # Use the already-qualified no-arena allocation contract in the full core.
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources host_memory.cpp sparse_large_vector.cpp)
+list(REMOVE_ITEM common_sources memory/host_memory.cpp memory/sparse_large_vector.cpp)
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/src/memory_pages.cpp")
 
@@ -136,7 +148,7 @@ target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/s
 # their vector reserves its range with AllocateSparsePages and announces a first write to
 # CommitSparsePage (src/memory_pages.cpp) where upstream maps anonymous memory and calls
 # mprotect. A dense 39-bit page table alone was 1 GiB of the 12 GiB the CPU shares with the GPU.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/sparse_large_vector.h" sparse_header)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/sparse_large_vector.ixx" sparse_header)
 function(eden_sparse_replace old new count)
     string(REPLACE "${old}" "" without "${sparse_header}")
     string(LENGTH "${sparse_header}" before)
@@ -163,8 +175,6 @@ eden_sparse_replace("inline const u64 HostPageMask = ~(HostPageSize - 1);"
 # Eden tests the result; CommitSparsePage has none (it ends the app when memory runs out).
 eden_sparse_replace("mprotect(reinterpret_cast<void*>(page), HostPageSize, PROT_READ | PROT_WRITE)"
     "(CommitSparsePage(page), 0)" 1)
-eden_sparse_replace("void FreeMemoryPages(void* base, std::size_t size) noexcept;"
-    "void FreeMemoryPages(void* base, std::size_t size) noexcept;\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\nbool SparseTablesAvailable() noexcept;" 1)
 # A vector can carry a mirror mirror_index entries further on (the JIT's direct page table,
 # headless/jit-page-table.cmake): committing a page of the first part commits its mirror first,
 # so a write of an entry may always write its mirror.
@@ -172,7 +182,23 @@ eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {
     "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n" 1)
 eden_sparse_replace("    std::size_t alloc_size{};\n"
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
-write_derived("${PORT_BUILD_DIR}/sparse/common/sparse_large_vector.h" "${sparse_header}")
+file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
+string(REPLACE "import common.types;\n" "import common.types;\nimport :eden_memory;\n" sparse_header "${sparse_header}")
+string(FIND "${sparse_header}" "import :eden_memory;" sparse_eden_memory_at)
+if(sparse_eden_memory_at LESS 0)
+    message(FATAL_ERROR "Pinned sparse_large_vector.ixx imports changed")
+endif()
+write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
+eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
+# common.memory's PE partition: the memory backend's exported API (headless/eden_memory.ixx).
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/memory_module.ixx" memory_module_source)
+string(REPLACE "export import :host_memory;" "export import :host_memory;\nexport import :eden_memory;" memory_module_source "${memory_module_source}")
+if(NOT memory_module_source MATCHES "export import :eden_memory;")
+    message(FATAL_ERROR "Pinned common.memory module interface changed")
+endif()
+write_derived("${PORT_BUILD_DIR}/modules/common/memory/memory_module.ixx" "${memory_module_source}")
+eden_module_override(common common_modules "(^|/)memory_module\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/memory_module.ixx")
+target_sources(common PUBLIC FILE_SET common_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/eden_memory.ixx")
 include("${EDEN_PORT_DIR}/jit-page-table.cmake")
 
 # A pixel shader's colour that is not a number (NaN) is written as zero. The guest's shaders
@@ -203,7 +229,7 @@ target_sources(shader_recompiler PRIVATE "${PORT_BUILD_DIR}/emit_spirv_context_g
 # log, then SIGSEGV on nvservices). It is reserved like the other large tables instead, sparse
 # (AllocateSparsePages, src/memory_pages.cpp), and each first-level chunk is committed when the
 # table reserves it for a mapping (AllocateLevel), which is the only way a mapping is written.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/multi_level_page_table.inc" mlpt_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/multi_level_page_table.cpp" mlpt_source)
 foreach(mlpt_site
         "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
         "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
@@ -221,26 +247,25 @@ string(REPLACE "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
 string(REPLACE "#else\n    void* base = ptr;\n#endif\n"
     "#else\n    void* base = ptr;\n    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.\n    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);\n    const auto chunk_end = chunk_begin + first_level_chunk_size;\n    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)\n        CommitSparsePage(page);\n    CommitSparsePage(chunk_end - 1);\n#endif\n"
     mlpt_source "${mlpt_source}")
-string(REPLACE "namespace Common {\n"
-    "namespace Common {\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\n"
+string(REPLACE "export namespace Common {\n"
+    "export namespace Common {\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\n"
     mlpt_source "${mlpt_source}")
-string(PREPEND mlpt_source "#include <cstdint>\n")
-file(READ "${PROJECT_SOURCE_DIR}/src/common/multi_level_page_table.cpp" mlpt_unit)
-string(REPLACE "#include \"common/multi_level_page_table.inc\"\n" "${mlpt_source}\n" mlpt_unit "${mlpt_unit}")
+string(REPLACE "module;\n" "module;\n\n#include <cstdint>\n" mlpt_source "${mlpt_source}")
+set(mlpt_unit "${mlpt_source}")
 string(FIND "${mlpt_unit}" "AllocateSparsePages(alloc_size)" mlpt_done)
 if(mlpt_done LESS 0)
     message(FATAL_ERROR "Pinned multi_level_page_table.cpp changed; it no longer includes the .inc as expected.")
 endif()
 write_derived("${PORT_BUILD_DIR}/multi_level_page_table.cpp" "${mlpt_unit}")
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources multi_level_page_table.cpp)
+list(REMOVE_ITEM common_sources memory/multi_level_page_table.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/multi_level_page_table.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 
 # An abandoned fiber stack is not unwound. Empty the by-value weak reference
 # before switching; jump_fcontext returns the live destination supplied by the
 # resumer, under that fiber's guard, just as the initial entry trampoline does.
-file(READ "${PROJECT_SOURCE_DIR}/src/common/fiber.cpp" fiber_source)
+file(READ "${PROJECT_SOURCE_DIR}/src/common/thread/fiber.cpp" fiber_source)
 string(REPLACE "    to.impl->previous_fiber = weak_from.lock();"
     "    to.impl->previous_fiber = weak_from.lock();\n    ASSERT(to.impl->previous_fiber);\n    weak_from.reset();" fiber_source "${fiber_source}")
 string(REPLACE "    // \"from\" might no longer be valid if the thread was killed\n    if (auto from = weak_from.lock()) {"
@@ -271,13 +296,14 @@ string(REPLACE "${old_error_flush}" [=[            if (write_limit_exceeded)
                 file->Flush();
             }]=] logging_source "${logging_source}")
 string(REPLACE "${old_log_file}" "    std::optional<FS::IOFile> file;\n    std::atomic<long long> error_flushed_ms{-1000};  // when an error line was last flushed" logging_source "${logging_source}")
-write_derived("${PORT_BUILD_DIR}/logging.cpp" "#include <atomic>\n#include <chrono>\n${logging_source}")
+string(REPLACE "module;\n" "module;\n\n#include <atomic>\n#include <chrono>\n" logging_source "${logging_source}")
+write_derived("${PORT_BUILD_DIR}/logging.cpp" "${logging_source}")
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources logging.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/logging.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources fiber.cpp)
+list(REMOVE_ITEM common_sources thread/fiber.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/fiber.cpp")
 set_property(TARGET common PROPERTY SOURCES "${common_sources}")
 
@@ -306,7 +332,7 @@ target_include_directories(dynarmic BEFORE PUBLIC "${PORT_BUILD_DIR}/include")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${code_relative}.cpp" code_source)
 include("${EDEN_PORT_DIR}/jit-alias.cmake")
     string(REPLACE "#include \"dynarmic/backend/x64/block_of_code.h\""
-        "#include \"dynarmic/backend/x64/block_of_code.h\"\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
+        "#include \"dynarmic/backend/x64/block_of_code.h\"\nimport common.memory;\n#include \"${EDEN_PORT_DIR}/jit-allocator.h\"" code_source "${code_source}")
     string(REPLACE "        , nullptr)\n    , constant_pool"
         "        , EdenJitAllocator())\n    , constant_pool" code_source "${code_source}")
 if(PS5_NATIVE)
@@ -430,16 +456,9 @@ if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     eden_fast_paths_sources()
 endif()
 
-# Patch lookup must not create a large empty record for every compiled block.
-# Keep the upstream implementation and change only its absent-target path.
+# Upstream #4822 now does the sparse patch lookup itself (find, not operator[]): the old
+# workaround that changed its absent-target path is gone.
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/emit_x64.cpp" emitter)
-set(patch_lookup "    const PatchInformation& patch_info = patch_information[target_desc];")
-string(FIND "${emitter}" "${patch_lookup}" patch_lookup_offset)
-if(patch_lookup_offset LESS 0)
-    message(FATAL_ERROR "Pinned JIT patch lookup changed")
-endif()
-string(REPLACE "${patch_lookup}"
-    "    const auto patch = patch_information.find(target_desc);\n    if (patch == patch_information.end()) return;\n    const PatchInformation& patch_info = patch->second;" emitter "${emitter}")
 if(PS5_NATIVE)
     # PS5 has no perf-map writer. Its no-op still evaluates the formatted name.
     string(REPLACE "    PerfMapRegister(entrypoint, code.getCurr(), LocationDescriptorToFriendlyName(descriptor));"
@@ -1393,7 +1412,7 @@ if(PS5_NATIVE)
     string(PREPEND system_source "#include \"${EDEN_PORT_DIR}/diagnostics.h\"\n")
 endif()
 # Failed Load still owns a Process wrapper whose destructor touches the kernel.
-# Destroy it before kernel.Shutdown tears down its mutexes (both failure paths).
+# Destroy it before kernel.Shutdown tears down its mutexes (every failure path).
 string(REPLACE "            ShutdownMainProcess();\n            return"
     "            process.reset();\n            ShutdownMainProcess();\n            return"
     system_source "${system_source}")
@@ -1917,9 +1936,9 @@ endif()
 string(REPLACE "${guest_backing_site}"
     "        DeriveInitialMemoryLayout();\n        for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {\n            const u64 dram = Core::DramMemoryMap::Base;\n            if (region.IsDerivedFrom(KMemoryRegionType_DramUserPool) || region.GetLastAddress() < dram) continue;\n            const u64 start = std::max<u64>(region.GetAddress(), dram);\n            ::Common::CommitGuestMemory(start - dram, region.GetLastAddress() - start + 1);\n        }\n        Init::InitializeSlabHeaps(system, *memory_layout);"
     kernel_source "${kernel_source}")
-string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nnamespace Common { void CommitGuestMemory(std::uint64_t offset, std::size_t bytes) noexcept; }\n")
+string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_memory_manager.cpp" pool_source)
-string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nnamespace Common { void CommitGuestMemoryOnHandOut(std::uint64_t offset, std::size_t bytes) noexcept; void FillGuestMemory(std::uint8_t* at, int fill, std::size_t bytes) noexcept; }\n")
+string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nimport common.memory;\n")
 # Its two places: a run of pages in one piece, and the blocks of a page group.
 set(continuous_site "    // If we failed to allocate, quit now.\n    if (allocated_block == 0) {\n        return 0;\n    }\n")
 set(group_site "                KPhysicalAddress allocated_block = cur_manager->AllocateBlock(index, random);\n                if (allocated_block == 0) {\n                    break;\n                }\n")
@@ -1955,7 +1974,7 @@ endif()
 string(REPLACE "${page_heap_free_site}"
     "${page_heap_free_site}    ::Common::GuestMemoryFreed(GetInteger(addr) - Core::DramMemoryMap::Base, num_pages * PageSize);\n"
     page_heap_source "${page_heap_source}")
-string(PREPEND page_heap_source "#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nnamespace Common { void GuestMemoryFreed(std::uint64_t offset, std::size_t bytes) noexcept; }\n")
+string(PREPEND page_heap_source "#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 write_derived("${PORT_BUILD_DIR}/k_page_heap.cpp" "${page_heap_source}")
 get_target_property(pool_core_sources core SOURCES)
 list(REMOVE_ITEM pool_core_sources hle/kernel/k_memory_manager.cpp hle/kernel/k_page_heap.cpp)
@@ -1967,7 +1986,7 @@ string(REPLACE "    ASSERT(R_SUCCEEDED(thread->Run(*this)));\n}"
 string(REPLACE "    std::mutex server_lock;" "    std::vector<KThread*> service_threads;\n    bool services_closing = false;\n    std::mutex server_lock;" kernel_source "${kernel_source}")
 string(REPLACE "    void Initialize(KernelCore& kernel) {"
     "    void Initialize(KernelCore& kernel) {\n        services_closing = false;" kernel_source "${kernel_source}")
-string(REPLACE "        std::scoped_lock lk{server_lock};\n        server_managers.clear();"
+string(REPLACE "        {\n            std::scoped_lock lk{server_lock};\n            server_managers.clear();\n        }"
     "        decltype(server_managers) closing_managers;\n        {\n            std::scoped_lock lk{server_lock};\n            services_closing = true;\n            closing_managers.swap(server_managers);\n        }\n        for (auto& manager : closing_managers) manager->RequestStop();\n        closing_managers.clear();\n        for (auto* thread : service_threads) {\n            s32 index;\n            KSynchronizationObject* objects[] = {thread};\n            ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());\n            thread->Close(system.Kernel());\n        }\n        service_threads.clear();" kernel_source "${kernel_source}")
 if(EDEN_DEV_PROFILE)
     # Development: time the service shutdown phases and every slow manager destruction, named by
@@ -2342,13 +2361,16 @@ add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_hap
     "${PROJECT_SOURCE_DIR}/src/input_common/drivers/virtual_gamepad.cpp")
 target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(eden-pad PUBLIC common)
-target_compile_options(eden-pad PRIVATE -fno-rtti $<$<BOOL:${PS5_NATIVE}>:-femulated-tls>)
-target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp")
+target_compile_options(eden-pad PRIVATE -fno-rtti -fwrapv $<$<BOOL:${PS5_NATIVE}>:-femulated-tls> -mcx16)
+set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp" "${EDEN_PORT_DIR}/audio_volume.cpp")
+# A named module for the PS5 audio adapter: see headless/audio.cpp.
+target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
 target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}")
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_details.cpp" sink_source)
 string(REPLACE "    return GetOutputSinkDetails(sink_id).factory(device_id);"
     "    if (device_id == \"ps5\") return std::make_unique<Eden::AudioSink>();\n    return GetOutputSinkDetails(sink_id).factory(device_id);" sink_source "${sink_source}")
-write_derived("${PORT_BUILD_DIR}/sink_details.cpp" "#include \"devices.h\"\n${sink_source}")
+write_derived("${PORT_BUILD_DIR}/sink_details.cpp" "#include \"audio_devices.h\"\n${sink_source}")
 # Mirror mono PCM into both hardware channels in the existing upmix path.
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_stream.cpp" stream_source)
 string(REPLACE "    if (type == StreamType::In)\n        return;"
@@ -2592,8 +2614,8 @@ if(EDEN_PS5_OPENGL)
     # 256 entries (upstream: 4096). With 8, a heavy scene (a 3D platformer, ~37 submissions a
     # frame) filled the queue mid-frame: the guest's render thread waited 0.6-0.8 s of every 5 s
     # while the GPU worker sat idle 44% of the time, and the game dropped to 40-45 FPS.
-    string(REPLACE "using CommandQueue = Common::SPSCQueue<CommandDataContainer>;"
-        "using CommandQueue = Common::SPSCQueue<CommandDataContainer, 256>;"
+    string(REPLACE "using CommandQueue = Common::BoundedSPSCQueue<CommandDataContainer>;"
+        "using CommandQueue = Common::BoundedSPSCQueue<CommandDataContainer, 256>;"
         gpu_thread_header "${gpu_thread_header}")
     string(REPLACE "    ~ThreadManager();" "    ~ThreadManager();\n    void Stop() { thread.request_stop(); if (thread.joinable()) thread.join(); }" gpu_thread_header "${gpu_thread_header}")
     if(PS5_NATIVE)
@@ -2676,18 +2698,25 @@ if(EDEN_PS5_OPENGL)
     string(PREPEND gpu_source "#include <glad/glad.h>\n")
     write_derived("${PORT_BUILD_DIR}/include/video_core/gpu_thread.h" "${gpu_thread_header}")
     target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
-    string(REPLACE "    ~Impl() = default;" "    ~Impl() { gpu_thread.Stop(); if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); } }" gpu_source "${gpu_source}")
+    set(old_gpu_destructor "    ~Impl() {\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }")
+    string(FIND "${gpu_source}" "${old_gpu_destructor}" gpu_destructor_offset)
+    if(gpu_destructor_offset LESS 0)
+        message(FATAL_ERROR "Pinned GPU destructor changed")
+    endif()
+    string(REPLACE "${old_gpu_destructor}"
+        "    ~Impl() {\n        gpu_thread.Stop();\n        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }"
+        gpu_source "${gpu_source}")
     # Join before unique_ptr destruction clears GPU::impl: queued draws call back
     # through GPU::TickWork. NotifyShutdown also protects service-owned state.
     # Eden joins its worker first; here the waiters are woken first, so that a guest thread waiting
     # on the worker cannot keep it from ending.
-    set(old_gpu_shutdown "    void NotifyShutdown() {\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
+    set(old_gpu_shutdown "    void NotifyShutdown() {\n        shutting_down = true;\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
     string(FIND "${gpu_source}" "${old_gpu_shutdown}" gpu_shutdown_offset)
     if(gpu_shutdown_offset LESS 0)
         message(FATAL_ERROR "Pinned GPU shutdown changed")
     endif()
     string(REPLACE "${old_gpu_shutdown}"
-        "    void NotifyShutdown() {\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
+        "    void NotifyShutdown() {\n        shutting_down = true;\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
     # In-flight guest waits must also unwind before Stop can join the worker. VideoCore::Host
     # carries no shutdown flag of its own; it offers IsPoweredOn, which upstream's own
     # DmaPusher::DispatchCalls loop uses for the same purpose, and Core::System clears it in
@@ -2912,15 +2941,15 @@ if(PS5_NATIVE)
         "#elif defined(PS5_NATIVE)\n        GenerateLegacyPath(EmuPath::RyujinxDir, eden_path / RYUJINX_DIR);\n#else\n        // In Ryujinx's infinite wisdom" paths_source "${paths_source}")
     # Eden's user folder follows the storage layout (storage_paths.h: /data/prosperoeden/user with
     # filesystem access, the sandbox's download0 without).
-    set(paths_source "#include \"${EDEN_PORT_DIR}/storage_paths.h\"
-${paths_source}")
+    string(REPLACE "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/storage_paths.h\"\n" paths_source "${paths_source}")
     write_derived("${PORT_BUILD_DIR}/path_util.cpp" "${paths_source}")
     get_target_property(common_sources common SOURCES)
-    file(READ "${PROJECT_SOURCE_DIR}/src/common/thread.cpp" thread_source)
+    file(READ "${PROJECT_SOURCE_DIR}/src/common/thread/thread.cpp" thread_source)
     string(REPLACE "void SetCurrentThreadName(const char* name) {"
         "void SetCurrentThreadName(const char* name) {\n    ::Eden::Performance::RegisterWorker(name);" thread_source "${thread_source}")
-    write_derived("${PORT_BUILD_DIR}/thread.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${thread_source}")
-    list(REMOVE_ITEM common_sources thread.cpp)
+    string(REPLACE "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/performance.h\"\n" thread_source "${thread_source}")
+    write_derived("${PORT_BUILD_DIR}/thread.cpp" "${thread_source}")
+    list(REMOVE_ITEM common_sources thread/thread.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/thread.cpp")
     # PS5 advertises invariant TSC but no CPUID leaf0x15. The original fallback
     # was inside that leaf's branch, leaving frequency zero on this hardware.
@@ -2938,7 +2967,7 @@ ${paths_source}")
     list(APPEND common_sources "${PORT_BUILD_DIR}/cpu_features.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/common/fs/fs.cpp" fs_source)
     string(REPLACE "fs::directory_iterator(path, ec)" "Eden::ReadNativeDirectory(path, ec)" fs_source "${fs_source}")
-    string(PREPEND fs_source "#include \"${EDEN_PORT_DIR}/native_directory.h\"\n")
+    string(REPLACE "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/native_directory.h\"\n" fs_source "${fs_source}")
     write_derived("${PORT_BUILD_DIR}/fs.cpp" "${fs_source}")
     list(REMOVE_ITEM common_sources fs/fs.cpp)
     list(APPEND common_sources "${PORT_BUILD_DIR}/fs.cpp")
@@ -2947,7 +2976,7 @@ ${paths_source}")
     # The console SDK's libc++ cannot format the hydrocarbon module's enum types through
     # std::format (the host libc++ can): log the numeric values instead.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/net/net.cpp" net_source)
-    string(REPLACE "#include \"net.h\"" "#include \"common/net/net.h\"" net_source "${net_source}")
+    # common.net is a named module now; the old net.h include no longer exists.
     string(REPLACE "res.error()" "static_cast<int>(res.error())" net_source "${net_source}")
     string(REPLACE "res->status_code, url" "static_cast<int>(res->status_code), url" net_source "${net_source}")
     write_derived("${PORT_BUILD_DIR}/net.cpp" "${net_source}")
@@ -2957,6 +2986,14 @@ ${paths_source}")
     # Prefer this build's matching decoder headers over the C dependency
     # bundle's older FFmpeg headers exposed through OpenSSL's include root.
     target_include_directories(video_core BEFORE PRIVATE "${FFmpeg_INCLUDE_DIR}")
+    # Generated override headers must win for quoted includes inside the port's own headers
+    # and sources; -iquote is searched before all -I directories (and before -isystem).
+    target_compile_options(video_core PRIVATE "-iquote${PORT_BUILD_DIR}/include")
+    # Same for the core target's generated header overrides (server_manager.h etc.).
+    target_compile_options(core PRIVATE "-iquote${PORT_BUILD_DIR}/include")
+    # Generated video_core headers (window_adapt_pass.h, vk_blit_screen.h, renderer_vulkan.h)
+    # are included by absolute path from the generated adapters (prepare-vulkan-port.py);
+    # source headers still include the source tree's own declarations.
     # The older SDK omits DCCP's IP protocol name (wire value 33, also used by
     # Service::Sockets::Protocol). socket() still decides runtime support.
     get_target_property(core_sources core SOURCES)
@@ -2973,7 +3010,9 @@ ${paths_source}")
     eden_patch(bis_source
         "    return GetOrCreateDirectoryRelative(load_root, std::format(\"/{:016X}\", title_id));\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot"
         "    const auto wanted = std::format(\"{:016X}\", title_id);\n    VirtualDir shared;\n    if (load_root != nullptr)\n        for (const auto& folder : load_root->GetSubdirectories())\n            if (Common::ToUpper(folder->GetName()) == wanted) shared = folder;\n    // With the game's own folder's mods and the cheats/ folders' cheats (game_folder_vfs.h).\n    return Eden::GameFolderMods::Root(std::move(shared), title_id, wanted);\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot")
-    string(PREPEND bis_source "#include \"common/string_util.h\"\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"\n")
+    # game_folder_vfs.h pulls settings_store.h (nlohmann/json, <ranges>): after the module imports,
+    # so the imported common.container headers are parsed first (no zip_view duplicate).
+    string(REPLACE "import common.fs;" "import common.fs;\nimport common;\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"" bis_source "${bis_source}")
     write_derived("${PORT_BUILD_DIR}/bis_factory.cpp" "${bis_source}")
     list(REMOVE_ITEM core_sources file_sys/bis_factory.cpp)
     list(APPEND core_sources "${PORT_BUILD_DIR}/bis_factory.cpp")
@@ -3147,16 +3186,28 @@ target_link_libraries(eden-headless PRIVATE core eden-pad)
 # A game's text entry on the PS5's own on-screen keyboard (system_keyboard.h, keyboard_applet.h).
 target_sources(eden-headless PRIVATE "${EDEN_PORT_DIR}/system_keyboard.cpp")
 target_sources(eden-headless PRIVATE "${EDEN_PORT_DIR}/multiplayer.cpp")
+target_sources(eden-headless PRIVATE "${EDEN_PORT_DIR}/graphics_prefs.cpp")
 target_include_directories(eden-headless BEFORE PRIVATE "${MULTIPLAYER_SOCKET_HEADERS}" "${MULTIPLAYER_OUTPUT}")
 if(PS5_NATIVE)
     target_link_libraries(eden-headless PRIVATE
         "${sdk}/target/lib/libSceImeDialog.so" "${sdk}/target/lib/libSceSysmodule.so"
         "${PORT_ROOT}/build/stubs/libSceCommonDialog.so")
 endif()
+add_library(eden-gamefolder STATIC "${EDEN_PORT_DIR}/game_folder_vfs.cpp" "${EDEN_PORT_DIR}/assets_path_bridge.cpp")
+target_include_directories(eden-gamefolder PRIVATE "${EDEN_PORT_DIR}" "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(eden-gamefolder PRIVATE core)
+set_property(TARGET eden-gamefolder PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_options(eden-gamefolder PRIVATE -fno-rtti -fwrapv -mcx16)
+if(PS5_NATIVE)
+    target_compile_options(eden-gamefolder PRIVATE -femulated-tls)
+endif()
+target_link_libraries(eden-headless PRIVATE eden-gamefolder)
 add_library(eden-metadata STATIC "${EDEN_PORT_DIR}/metadata_bridge.cpp")
 target_include_directories(eden-metadata PUBLIC "${EDEN_PORT_DIR}" PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(eden-metadata PUBLIC core stb PRIVATE ZLIB::ZLIB)
 target_compile_options(eden-metadata PRIVATE -fno-rtti -Wall -Wextra -Werror -Wno-unused-parameter)
+set_property(TARGET eden-metadata PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_options(eden-metadata PRIVATE -fwrapv -mcx16)
 if(PS5_NATIVE)
     target_compile_options(eden-metadata PRIVATE -femulated-tls)
 endif()
@@ -3175,6 +3226,8 @@ if(EDEN_HOST_ASAN)
     target_link_options(eden-headless PRIVATE -fsanitize=address)
 endif()
 target_compile_options(eden-headless PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter -fwrapv $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+set_property(TARGET eden-headless PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_options(eden-headless PRIVATE -mcx16)
 if(PS5_NATIVE)
     target_compile_options(eden-headless PRIVATE -femulated-tls)
     option(EDEN_DEVICE_FRONTEND "Enable the unqualified native controller/audio frontend" OFF)

@@ -21,7 +21,7 @@ function(multiplayer_remove_between variable begin_marker end_marker)
     set(${variable} "${prefix}${suffix}" PARENT_SCOPE)
 endfunction()
 
-file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.h" packet_header)
+file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.ixx" packet_header)
 multiplayer_replace(packet_header "#include <array>" "#include <array>\n#include <string>")
 multiplayer_replace(packet_header [=[    out_data.resize(size);
 
@@ -56,21 +56,21 @@ multiplayer_replace(packet_source "read_pos + size <= data.size()"
     "read_pos <= data.size() && size <= data.size() - read_pos")
 
 file(MAKE_DIRECTORY "${MULTIPLAYER_OUTPUT}/network")
-file(WRITE "${MULTIPLAYER_OUTPUT}/network/packet.h.in" "${packet_header}")
-configure_file("${MULTIPLAYER_OUTPUT}/network/packet.h.in"
-    "${MULTIPLAYER_OUTPUT}/network/packet.h" COPYONLY)
+file(WRITE "${MULTIPLAYER_OUTPUT}/network/packet.ixx.in" "${packet_header}")
+configure_file("${MULTIPLAYER_OUTPUT}/network/packet.ixx.in"
+    "${MULTIPLAYER_OUTPUT}/network/packet.ixx" COPYONLY)
 file(WRITE "${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${packet_source}")
 configure_file("${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${MULTIPLAYER_OUTPUT}/packet.cpp" COPYONLY)
 
-file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.h" member_header)
+file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.ixx" member_header)
 multiplayer_replace(member_header "    State GetState() const;"
     "    State GetState() const;\n    int GetPingMilliseconds() const;")
 multiplayer_replace(member_header "#include <functional>" "#include <functional>\n#include <stop_token>")
 multiplayer_replace(member_header "const std::string& password = \"\", const std::string& token = \"\");"
     "const std::string& password = \"\", const std::string& token = \"\",\n              std::stop_token stop = {});")
-file(WRITE "${MULTIPLAYER_OUTPUT}/network/room_member.h.in" "${member_header}")
-configure_file("${MULTIPLAYER_OUTPUT}/network/room_member.h.in"
-    "${MULTIPLAYER_OUTPUT}/network/room_member.h" COPYONLY)
+file(WRITE "${MULTIPLAYER_OUTPUT}/network/room_member.ixx.in" "${member_header}")
+configure_file("${MULTIPLAYER_OUTPUT}/network/room_member.ixx.in"
+    "${MULTIPLAYER_OUTPUT}/network/room_member.ixx" COPYONLY)
 file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.cpp" member_source)
 multiplayer_replace(member_source "    ENetHost* client = nullptr;"
     "    std::atomic<int> ping_ms{-1};\n    ENetHost* client = nullptr;")
@@ -300,7 +300,7 @@ configure_file("${MULTIPLAYER_OUTPUT}/socket_network.cpp.in" "${MULTIPLAYER_OUTP
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/network_interface.cpp" interface_source)
 multiplayer_replace(interface_source "#include <algorithm>"
-    "#include <algorithm>\n#include <cstring>\n#include \"network/network.h\"")
+    "#include <algorithm>\n#include <cstring>")
 multiplayer_replace(interface_source "std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {"
     [=[std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
     // Room addresses belong to the virtual /16, independent of host adapter discovery.
@@ -457,8 +457,8 @@ multiplayer_replace(bsd_source [=[    if (auto room_member = Network::GetRoomMem
     } else {
         LOG_ERROR(Service, "Network isn't initialized");
     }]=] "    ++live_instances; // Proxy sockets own their receive subscriptions.")
-multiplayer_replace(bsd_source "#include \"network/network.h\""
-    "#include \"network/network.h\"\n#include \"multiplayer_session.h\"")
+multiplayer_replace(bsd_source "import network;"
+    "import network;\n#include \"multiplayer_session.h\"")
 multiplayer_remove_between(bsd_source "std::pair<s32, Errno> BSD_USA::SocketImpl("
     "Errno BSD_USA::BindImpl(")
 multiplayer_remove_between(bsd_source "Errno BSD_USA::CloseImpl("
@@ -480,10 +480,12 @@ if(TARGET network)
         "${MULTIPLAYER_OUTPUT}/room_member.cpp")
     target_include_directories(network BEFORE PUBLIC "${MULTIPLAYER_OUTPUT}")
     target_include_directories(network PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+    eden_module_override(network network_modules "(^|/)packet\\.ixx$" "${MULTIPLAYER_OUTPUT}/network/packet.ixx")
+    eden_module_override(network network_modules "(^|/)room_member\\.ixx$" "${MULTIPLAYER_OUTPUT}/network/room_member.ixx")
     # Direct-mode ccache can miss a new header shadowing one in the upstream tree.
     if(CMAKE_CXX_COMPILER_LAUNCHER)
         set_property(TARGET network PROPERTY CXX_COMPILER_LAUNCHER
-            "${CMAKE_COMMAND};-E;env;CCACHE_EXTRAFILES=${MULTIPLAYER_OUTPUT}/network/room_member.h:${MULTIPLAYER_OUTPUT}/network/packet.h;${CMAKE_CXX_COMPILER_LAUNCHER}")
+            "${CMAKE_COMMAND};-E;env;CCACHE_EXTRAFILES=${MULTIPLAYER_OUTPUT}/network/room_member.ixx:${MULTIPLAYER_OUTPUT}/network/packet.ixx;${CMAKE_CXX_COMPILER_LAUNCHER}")
     endif()
 endif()
 if(TARGET core)

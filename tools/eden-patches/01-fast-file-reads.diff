@@ -1,6 +1,6 @@
---- a/src/common/fs/file.h
-+++ b/src/common/fs/file.h
-@@ -300,6 +300,11 @@
+--- a/src/common/fs/file.ixx
++++ b/src/common/fs/file.ixx
+@@ -304,6 +304,11 @@
          return IsOpen() ? std::fwrite(data.data(), sizeof(T), data.size(), file) : 0;
      }
  
@@ -14,17 +14,17 @@
      * This function reads from the current position of the file pointer and
 --- a/src/common/fs/file.cpp
 +++ b/src/common/fs/file.cpp
-@@ -4,6 +4,9 @@
- // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
- // SPDX-License-Identifier: GPL-2.0-or-later
+@@ -7,6 +7,9 @@
+ module;
  
+ #include <cstring>
 +#if defined(__PROSPERO__)
 +#include <cerrno>
 +#endif
  #include <vector>
- 
- #include "common/assert.h"
-@@ -395,11 +398,13 @@
+ #include <filesystem>
+ #include <span>
+@@ -413,11 +416,13 @@
  #elif defined(__HAIKU__) || defined(__managarm__) || defined(__OPENORBIS__) || defined(__APPLE__)
      file = std::fopen(path.c_str(), AccessModeToStr(mode, type));
  #elif defined(__unix__)
@@ -38,11 +38,10 @@
      if (mmap_fd == -1) {
          file = std::fopen(path.c_str(), AccessModeToStr(mode, type)); // mmap(2) failed or simply we can't use it
      }
-@@ -536,6 +541,28 @@
-     }
+@@ -555,6 +560,28 @@
      return 0;
  }
-+
+ 
 +#if defined(__PROSPERO__)
 +size_t IOFile::ReadAt(void* data, size_t length, s64 offset) const {
 +    if (!file) {
@@ -64,9 +63,10 @@
 +    return done;
 +}
 +#endif
- 
++
  bool IOFile::Seek(s64 offset, SeekOrigin origin) const {
      if (IsMappedFile()) {
+         // fuck you to whoever made this method const
 --- a/src/core/file_sys/vfs/vfs_real.h
 +++ b/src/core/file_sys/vfs/vfs_real.h
 @@ -10,6 +10,9 @@
@@ -76,10 +76,10 @@
 +#if defined(__PROSPERO__)
 +#include <vector>
 +#endif
- #include "common/intrusive_list.h"
  #include "core/file_sys/fs_filesystem.h"
  #include "core/file_sys/vfs/vfs.h"
-@@ -22,6 +25,16 @@
+ 
+@@ -21,6 +24,16 @@
  
  struct FileReference : public Common::IntrusiveListBaseNode<FileReference> {
      std::shared_ptr<Common::FS::IOFile> file{};
@@ -98,7 +98,7 @@
  class RealVfsFile;
 --- a/src/core/file_sys/vfs/vfs_real.cpp
 +++ b/src/core/file_sys/vfs/vfs_real.cpp
-@@ -6,12 +6,18 @@
+@@ -6,6 +6,9 @@
  
  #include <algorithm>
  #include <cstddef>
@@ -107,17 +107,16 @@
 +#endif
  #include <iterator>
  #include <utility>
- #include "common/assert.h"
- #include "common/fs/file.h"
- #include "common/fs/fs.h"
- #include "common/fs/path_util.h"
-+#if defined(__PROSPERO__)
-+#include "common/literals.h"
-+#endif
- #include "common/logging.h"
- #include "core/file_sys/vfs/vfs.h"
- #include "core/file_sys/vfs/vfs_real.h"
-@@ -331,8 +337,55 @@
+ #include <filesystem>
+@@ -27,6 +30,7 @@
+ #endif
+ 
+ import common.fs;
++import common;
+ 
+ namespace FileSys {
+ 
+@@ -332,8 +336,55 @@
      return True(perms & OpenMode::Read);
  }
  

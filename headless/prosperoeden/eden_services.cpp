@@ -5,7 +5,7 @@
 #include "crash_report.h"
 #include "diagnostics.h"
 #include "multiplayer_logging.h"
-#include "network/room.h"
+import network;
 #include "metadata_bridge.h"
 #include "mods.h"
 #include "profiles.h"
@@ -23,7 +23,7 @@
 #include "version.h"
 #include "video_core/post_processing/fx_preset.h"
 #include "../system_keyboard.h"
-#include "common/string_util.h"
+import common;
 
 #include <algorithm>
 #include <stdexcept>

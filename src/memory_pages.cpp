@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+module;
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,6 +25,8 @@
 #include <vector>
 
 #include "fastmem.h"
+
+module common.memory;
 
 #ifdef PS5_NATIVE
 // Keep CPU heaps/tables and JIT views out of RADV's high-word-2 GPU window.

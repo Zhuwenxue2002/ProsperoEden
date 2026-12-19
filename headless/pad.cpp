@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
-#include "common/input.h"
+import common;
 #include "common/logging.h"
 #include "gameplay_test.h"
 #include "input_common/input_poller.h"
