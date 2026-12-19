@@ -91,7 +91,7 @@ assert 'EDEN_GUEST_MEMORY sparse refused bytes=%zu step=%s' in pages
 # language already says "Memory" (the overlay's piece of the same name), and the sizes are numbers,
 # so the row adds no text a catalog has to translate.
 ui = (root / 'headless/prosperoeden/pe/ui/settings.cpp').read_text()
-launcher = (root / 'headless/prosperoeden/pe/ui/services.hpp').read_text()
+launcher = (root / 'headless/prosperoeden/pe/ui/service_models.hpp').read_text()
 assert 'int memory_layout = 0;' in launcher
 assert 'speed_memory_layout, // the memory a game\'s console is told it has' in ui
 assert 'constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};' in ui

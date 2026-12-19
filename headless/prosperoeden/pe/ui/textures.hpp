@@ -29,7 +29,7 @@ struct Cover
 class Textures
 {
   public:
-    Textures(gfx::GlBatch &batch, Services &services) : batch_(batch), services_(services) {}
+    Textures(gfx::GlBatch &batch, ImageService &services) : batch_(batch), services_(services) {}
     Textures(const Textures &) = delete;
     Textures &operator=(const Textures &) = delete;
     ~Textures();
@@ -119,7 +119,7 @@ class Textures
     std::uint32_t create(const gfx::Image &image);
 
     gfx::GlBatch &batch_;
-    Services &services_;
+    ImageService &services_;
     std::uint32_t backdrop_ = 0;
     std::uint32_t backdrop_blur_ = 0;
     std::uint32_t wallpaper_ = 0;

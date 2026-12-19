@@ -6,6 +6,7 @@
 
 #include "pe/audio/sounds.hpp"
 #include "pe/ui/qr_code.hpp"
+#include "pe/ui/services.hpp"
 #include "pe/ui/widgets.hpp"
 
 #include <array>

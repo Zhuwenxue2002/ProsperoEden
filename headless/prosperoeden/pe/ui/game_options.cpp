@@ -160,7 +160,7 @@ struct Context
 {
     const GameSettings &game;
     const Preferences &prefs;
-    Services &services;
+    SettingsService &services;
     std::string (*hertz)(int);
     bool frame_gen_locked = false;
 };

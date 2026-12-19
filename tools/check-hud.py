@@ -51,7 +51,7 @@ assert 'ValidHudFields(hud_fields)' in store
 # The three places that name the line's default all say the same: every piece, and the CPU piece
 # read as each of the four cores (bit 8 clear).
 assert 'std::atomic<int> hud_fields{0x2ff};' in graphics
-assert 'int hud_fields = 0x2ff;' in (root/'headless/prosperoeden/pe/ui/services.hpp').read_text()
+assert 'int hud_fields = 0x2ff;' in (root/'headless/prosperoeden/pe/ui/service_models.hpp').read_text()
 launcher = (root/'headless/prosperoeden/pe/ui/settings.cpp').read_text()
 assert 'hud_resolution_row' in launcher and 'TR("Resolution")' in launcher
 assert '1 << (row - hud_backend_row)' in launcher
