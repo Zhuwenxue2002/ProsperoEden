@@ -6,6 +6,7 @@
 
 #include "pe/audio/sounds.hpp"
 #include "pe/ui/library_pages.hpp"
+#include "pe/ui/multiplayer_page.hpp"
 #include "pe/ui/navigation.hpp"
 #include "pe/ui/qr_code.hpp"
 #include "pe/ui/services.hpp"
@@ -322,31 +323,16 @@ class Launcher
     void draw_save_sync(Canvas &c, float open);
     void draw_save_sync_notice(Canvas &c);
 
-    // ---- Settings > Save sync and pairing (pairing.cpp) ----
-    void open_sync_setup();
-    void enter_multiplayer();
-    // Whether the multiplayer screen has the buttons (no dialog over it).
-    bool in_multiplayer() const;
+    // ---- public and private rooms (multiplayer.cpp) ----
     void press_multiplayer(Key key);
     void update_multiplayer();
     void draw_multiplayer(Canvas& c);
     void refresh_public_rooms();
     void draw_public_rooms(Canvas& c, const Rect& pane);
     void draw_room_panel(Canvas& c, const Rect& pane);
-    enum class RoomPage { choice, private_room, public_rooms };
-    RoomPage room_page_ = RoomPage::choice;
-    Eden::Multiplayer::RoomDirectory room_directory_;
-    std::atomic<bool> room_directory_stop_{false};
-    std::future<Eden::Multiplayer::RoomDirectory> room_directory_request_;
-    bool room_directory_loaded_ = false;
-    bool room_directory_refresh_ = false;
-    bool room_password_join_ = false;
-    Eden::Multiplayer::Connection room_connection_;
-    Eden::Multiplayer::Snapshot room_status_;
-    int room_row_ = 0;
-    int room_edit_field_ = 0;
-    std::atomic<bool> room_edit_stop_{false};
-    std::future<std::optional<std::string>> room_edit_;
+
+    // ---- Settings > Save sync and pairing (pairing.cpp) ----
+    void open_sync_setup();
     // Reads the profiles' servers again (save-sync.json) while Settings shows them.
     void refresh_sync_setup(float dt);
     void press_sync_setup(Key key);
@@ -437,6 +423,7 @@ class Launcher
     HomePage home_;
     LibraryPage library_;
     GamePage game_;
+    MultiplayerPage rooms_{services_};
 
     float intro_ = 0.0f;
     bool first_start_ = true;
@@ -461,7 +448,6 @@ class Launcher
     std::vector<std::string> wallpaper_files_;
     MappingTarget mapping_target_ = MappingTarget::all_games;
     ListView mapping_rows_;
-    ListView room_rows_;         // Multiplayer > Public rooms: the rooms (room_row_ - 1 is the one chosen)
     std::vector<Profile> profiles_; // the people who play on this console
     std::string playing_;           // the one games start as
     ListView profile_rows_;

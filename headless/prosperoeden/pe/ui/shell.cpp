@@ -51,7 +51,7 @@ bool Launcher::at_section() const
     if (dialogs_.active() != Modal::none || !selected_game_.empty())
         return false;
     if (nav_.screen == Screen::multiplayer)
-        return room_page_ == RoomPage::choice && !room_edit_.valid();
+        return rooms_.at_root();
     return nav_.screen == Screen::home || nav_.screen == Screen::library || nav_.screen == Screen::settings ||
            nav_.screen == Screen::about;
 }
@@ -74,7 +74,7 @@ void Launcher::go_section(int target)
         enter_library();
         break;
     case Screen::multiplayer:
-        enter_multiplayer();
+        rooms_.enter();
         break;
     case Screen::settings:
         prefs_ = services_.preferences();

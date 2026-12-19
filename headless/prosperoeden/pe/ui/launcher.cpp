@@ -57,10 +57,7 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
 
 Launcher::~Launcher()
 {
-    room_directory_stop_ = true;
-    if (room_directory_request_.valid()) room_directory_request_.wait();
-    room_edit_stop_ = true;
-    if (room_edit_.valid()) room_edit_.wait();
+    rooms_.stop();
     game_.close_keyboard();
     library_.wait_for_scan();
 }
@@ -380,7 +377,7 @@ void Launcher::update(float dt)
     language_.update(dt);
     dialog_list_.update(dt);
     mapping_rows_.update(dt);
-    room_rows_.update(dt);
+    rooms_.rows.update(dt);
     hud_rows_.update(dt);
     profile_rows_.update(dt);
     source_rows_.update(dt);
