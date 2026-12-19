@@ -11,10 +11,14 @@
 namespace pe::ui::launcher_updates {
 using Json = nlohmann::json;
 
+inline constexpr char kHostContract[] = "launcher-v1.0";
+inline constexpr int kApiMajor = 1;
+inline constexpr int kApiMinor = 1;
+
 struct Host {
     std::string version;
-    std::string contract = "launcher-v1.0";
-    int api_major = 1, api_minor = 1;
+    std::string contract = kHostContract;
+    int api_major = kApiMajor, api_minor = kApiMinor;
     std::set<std::string> capabilities;
 };
 

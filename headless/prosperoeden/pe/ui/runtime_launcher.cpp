@@ -31,16 +31,17 @@ extern "C" {
 namespace pe::ui {
 using Json = nlohmann::json;
 namespace {
+using launcher_updates::kApiMajor;
+using launcher_updates::kApiMinor;
+using launcher_updates::kHostContract;
+constexpr std::size_t kImageBytes = 96 * 1024 * 1024;
 constexpr std::size_t kScriptBytes = 2 * 1024 * 1024;
 constexpr std::size_t kStateBytes = 128 * 1024;
 constexpr std::size_t kVmBytes = 16 * 1024 * 1024;
 constexpr int kInstructions = 300000;
+constexpr int kHookInterval = 1000;
 const std::set<std::string> kCapabilities{"draw.atlas.v1", "actions.launch.v1", "audio.named-events.v1", "loading.scene.v1", "state.v1", "updates.launcher-packs.v1", "updates.launcher-packs.view.v1"};
-bool identifier(std::string_view text) {
-    return !text.empty() && text.size() <= 48 && std::all_of(text.begin(), text.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-    });
-}
+
 std::string pack_path(const std::string& root, const std::string& relative) {
     return runtime_fs::resource_path(root, relative);
 }
@@ -128,15 +129,36 @@ Rect rect(const Json& p) { return {p.value("x",0.0f),p.value("y",0.0f),p.value("
 
 struct RuntimeLauncher::Impl {
     struct Pack {
-        Impl* host{}; std::string id, folder; Json manifest, state = Json::object();
-        lua_State* lua{}; int module = LUA_NOREF, instructions{}; std::size_t memory{}; bool live{};
+        Impl* host{};
+        std::string id, folder;
+        Json manifest, state = Json::object();
+        lua_State* lua{};
+        int module = LUA_NOREF, instructions{};
+        std::size_t memory{};
+        bool live{};
         std::map<std::string, std::uint32_t> textures;
         gfx::Font font; std::uint32_t font_texture{};
         std::map<std::string, std::unique_ptr<audio::DecodedWav>> recordings;
         std::map<std::string, audio::Clip> clips;
         std::unique_ptr<RuntimeLoadingScene> loading;
         std::uint64_t audio_fence{};
-        ~Pack() { if (host) { for(const auto& [id,texture]:textures) host->batch.delete_texture(texture); host->batch.delete_texture(font_texture); } if (lua) { lua_sethook(lua, nullptr, 0, 0); lua_close(lua); } }
+
+        void release_textures() {
+            for (auto& [name, texture] : textures) {
+                host->batch.delete_texture(texture);
+                texture = 0;
+            }
+            host->batch.delete_texture(font_texture);
+            font_texture = 0;
+        }
+
+        ~Pack() {
+            if (host) release_textures();
+            if (lua) {
+                lua_sethook(lua, nullptr, 0, 0);
+                lua_close(lua);
+            }
+        }
     };
     #include "pe/ui/runtime_update_view.inc"
     std::unique_ptr<launcher_updates::Manager> pack_updates;
@@ -185,7 +207,7 @@ struct RuntimeLauncher::Impl {
         std::string details;
         try {
             for (const auto& id : runtime_fs::entries(root)) {
-                if (id=="builtin" || !identifier(id) || installed.size() >= 64) continue;
+                if (!launcher_updates::valid_id(id) || installed.size() >= 64) continue;
                 try {
                     const auto folder = root + "/" + id;
                     runtime_fs::check(folder, runtime_fs::Kind::directory);
@@ -213,8 +235,13 @@ struct RuntimeLauncher::Impl {
     }
     static void hook(lua_State* lua, lua_Debug*) {
         auto* p = *static_cast<Pack**>(lua_getextraspace(lua));
-        if ((p->instructions -= 1000) <= 0) luaL_error(lua, "Launcher callback exceeded its instruction budget");
+        if ((p->instructions -= kHookInterval) <= 0) luaL_error(lua, "Launcher callback exceeded its instruction budget");
     }
+    static void begin_script(Pack& p) {
+        p.instructions = kInstructions;
+        lua_sethook(p.lua, hook, LUA_MASKCOUNT, kHookInterval);
+    }
+
     struct Invocation { Pack* pack; const char* method; const Json* argument; bool required; };
     static int invoke_callback(lua_State* lua) {
         const auto* call=static_cast<Invocation*>(lua_touserdata(lua,1));
@@ -230,12 +257,17 @@ struct RuntimeLauncher::Impl {
     bool call(Pack& p, const char* method, const Json& argument = Json::object(), bool required = false) {
         const int base = lua_gettop(p.lua);
         Invocation invocation{&p,method,&argument,required};
-        p.instructions = kInstructions; lua_sethook(p.lua, hook, LUA_MASKCOUNT, 1000);
+        begin_script(p);
         // Argument/table allocation is also protected against VM memory exhaustion.
         lua_pushcfunction(p.lua,invoke_callback);lua_pushlightuserdata(p.lua,&invocation);
-        const int rc = lua_pcall(p.lua, 1, 0, 0); lua_sethook(p.lua, nullptr, 0, 0);
-        if (rc != LUA_OK) { const char* error = lua_tostring(p.lua, -1); last_error = error ? error : "Launcher callback failed"; lua_settop(p.lua, base); return false; }
-        lua_settop(p.lua, base); return true;
+        const int rc = lua_pcall(p.lua, 1, 0, 0);
+        lua_sethook(p.lua, nullptr, 0, 0);
+        if (rc != LUA_OK) {
+            const char* error = lua_tostring(p.lua, -1);
+            last_error = error ? error : "Launcher callback failed";
+        }
+        lua_settop(p.lua, base);
+        return rc == LUA_OK;
     }
     static int bridge(lua_State* lua) {
         auto* p = static_cast<Pack*>(lua_touserdata(lua, lua_upvalueindex(1)));
@@ -252,92 +284,207 @@ struct RuntimeLauncher::Impl {
         push_json(lua, result); return 1;
     }
     void register_api(Pack& p) {
-        luaL_requiref(p.lua, "_G", luaopen_base, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "math", luaopen_math, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "table", luaopen_table, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "string", luaopen_string, 1); lua_pop(p.lua, 1);
-        luaL_requiref(p.lua, "utf8", luaopen_utf8, 1); lua_pop(p.lua, 1);
-        for (const char* unsafe : {"load","loadfile","dofile","pcall","xpcall","collectgarbage","print","setmetatable"}) { lua_pushnil(p.lua); lua_setglobal(p.lua, unsafe); }
+        const luaL_Reg libraries[] = {
+            {"_G", luaopen_base}, {"math", luaopen_math}, {"table", luaopen_table},
+            {"string", luaopen_string}, {"utf8", luaopen_utf8},
+        };
+        for (const auto& library : libraries) {
+            luaL_requiref(p.lua, library.name, library.func, 1);
+            lua_pop(p.lua, 1);
+        }
+        for (const char* unsafe : {"load", "loadfile", "dofile", "pcall", "xpcall", "collectgarbage", "print", "setmetatable"}) {
+            lua_pushnil(p.lua);
+            lua_setglobal(p.lua, unsafe);
+        }
         lua_newtable(p.lua);
-        for (int op = 0; op < 3; ++op) { lua_pushlightuserdata(p.lua, &p); lua_pushinteger(p.lua, op); lua_pushcclosure(p.lua, bridge, 2); lua_setfield(p.lua, -2, op == 0 ? "query" : op == 1 ? "action" : "draw"); }
+        int operation = 0;
+        for (const char* name : {"query", "action", "draw"}) {
+            lua_pushlightuserdata(p.lua, &p);
+            lua_pushinteger(p.lua, operation++);
+            lua_pushcclosure(p.lua, bridge, 2);
+            lua_setfield(p.lua, -2, name);
+        }
         lua_setglobal(p.lua, "host");
     }
     void release_textures() {
-        const auto release = [&](Pack& p) { for (auto& [id, texture] : p.textures) { batch.delete_texture(texture); texture = 0; } batch.delete_texture(p.font_texture); p.font_texture = 0; };
-        if (pack) release(*pack);
-        if(retained_update_view) release(*retained_update_view);
-        for (auto& p : retired) release(*p);
+        if (pack) pack->release_textures();
+        if (retained_update_view) retained_update_view->release_textures();
+        for (auto& p : retired) p->release_textures();
     }
+
+    void shutdown_pack() {
+        call(*pack, "shutdown");
+        write_json(state_path(pack->id), pack->state);
+    }
+
     void load_textures(Pack& p) {
         std::size_t decoded = 0;
-        for (auto it = p.manifest.at("assets").begin(); it != p.manifest.at("assets").end(); ++it) {
+        const auto& assets = p.manifest.at("assets");
+        for (auto it = assets.begin(); it != assets.end(); ++it) {
             if (p.textures.size() >= 32) throw std::runtime_error("Too many pack images");
             const auto path = pack_path(p.folder, it.value().get<std::string>());
-            const auto image = load_runtime_image(path,4096,8192,96*1024*1024-decoded);
-            decoded += image.rgba.size(); if (decoded > 96 * 1024 * 1024) throw std::runtime_error("Launcher images exceed resource budget");
+            const auto image = load_runtime_image(path, 4096, 8192, kImageBytes - decoded);
+            decoded += image.rgba.size();
+            if (decoded > kImageBytes) throw std::runtime_error("Launcher images exceed resource budget");
             const auto texture = batch.create_texture(image.width, image.height, image.rgba.data());
             if (!texture) throw std::runtime_error("Launcher texture upload failed");
             p.textures[it.key()] = texture;
         }
-        p.font_texture = batch.create_font_texture(p.font); if (!p.font_texture) throw std::runtime_error("Launcher font upload failed");
+        p.font_texture = batch.create_font_texture(p.font);
+        if (!p.font_texture) throw std::runtime_error("Launcher font upload failed");
     }
+
+    void load_sounds(Pack& p) {
+        const auto folder = p.manifest.value("sounds", std::string{});
+        if (folder.empty()) return;
+        const auto sounds = pack_path(p.folder, folder);
+        if (sounds.empty()) return;
+        std::size_t pcm = 0;
+        for (const auto& name : runtime_fs::entries(sounds)) {
+            if (!name.ends_with(".wav") || p.recordings.size() >= 128) continue;
+            std::string bytes;
+            if (!pe::read_file(pack_path(p.folder, folder + "/" + name), &bytes, 4 * 1024 * 1024)) continue;
+            auto wav = std::make_unique<audio::DecodedWav>(audio::decode_wav(bytes));
+            if (!wav->ok()) continue;
+            pcm += wav->samples.size() * sizeof(float);
+            if (pcm > 32 * 1024 * 1024) throw std::runtime_error("Launcher audio exceeds budget");
+            const auto cue = name.substr(0, name.size() - 4);
+            p.clips[cue] = {wav->samples.data(), wav->samples.size() / 2};
+            p.recordings[cue] = std::move(wav);
+        }
+    }
+
+    void load_script(Pack& p) {
+        p.lua = lua_newstate(allocate, &p);
+        if (!p.lua) throw std::runtime_error("Cannot create launcher runtime");
+        *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p;
+        register_api(p);
+        std::string script;
+        if (!pe::read_file(pack_path(p.folder, p.manifest.at("entry")), &script, kScriptBytes))
+            throw std::runtime_error("Cannot read launcher script");
+        begin_script(p);
+        const int loaded = luaL_loadbufferx(p.lua, script.data(), script.size(), "launcher", "t");
+        if (loaded != LUA_OK || lua_pcall(p.lua, 0, 1, 0) != LUA_OK || !lua_istable(p.lua, -1)) {
+            const auto* error = lua_tostring(p.lua, -1);
+            throw std::runtime_error(error ? error : "Launcher must return its callback table");
+        }
+        lua_sethook(p.lua, nullptr, 0, 0);
+        p.module = luaL_ref(p.lua, LUA_REGISTRYINDEX);
+        if (!call(p, "init", {{"state", p.state}, {"first_start", first_start},
+                              {"api_major", kApiMajor}, {"api_minor", kApiMinor}}, true))
+            throw std::runtime_error(last_error);
+    }
+
+    std::unique_ptr<Pack> load_pack(const std::string& id) {
+        auto candidate = std::make_unique<Pack>();
+        auto& p = *candidate;
+        p.host = this;
+        p.id = id;
+        p.folder = data_root + "/launchers/" + id;
+        runtime_fs::check(data_root + "/launchers", runtime_fs::Kind::directory);
+        runtime_fs::check(p.folder, runtime_fs::Kind::directory);
+        p.manifest = read_json(pack_path(p.folder, "manifest.json"));
+        const auto& manifest = p.manifest;
+        if (manifest.at("id") != id || manifest.at("schema") != 1 || manifest.at("api").at("major") != kApiMajor ||
+            manifest.at("api").value("min_minor", 0) < 0 || manifest.at("api").value("min_minor", 0) > kApiMinor ||
+            manifest.value("host_contract", "") != kHostContract)
+            throw std::runtime_error("Launcher API is incompatible");
+        for (const auto& capability : manifest.value("required_capabilities", Json::array()))
+            if (!kCapabilities.contains(capability.get<std::string>()))
+                throw std::runtime_error("Required launcher capability is unavailable");
+
+        std::string blob;
+        if (!pe::read_file(pack_path(p.folder, manifest.at("font")), &blob, 16 * 1024 * 1024) || !p.font.load(blob))
+            throw std::runtime_error("Invalid launcher font");
+        if (configure_font) configure_font(p.font);
+        try {
+            p.state = read_json(state_path(id), kStateBytes);
+        } catch (...) {
+            // A missing or unreadable state file leaves the pack at its initial state.
+        }
+        if (!p.state.is_object()) p.state = Json::object();
+        load_textures(p);
+        if (manifest.contains("loading_scene")) {
+            const auto model = read_json(pack_path(p.folder, manifest.at("loading_scene")));
+            p.loading = std::make_unique<RuntimeLoadingScene>(prepare_loading_scene(model, [&](const std::string& name) {
+                return pack_path(p.folder, name);
+            }));
+        }
+        load_sounds(p);
+        load_script(p);
+        return candidate;
+    }
+
+    static bool update_finished(UpdatePhase phase) {
+        return phase == UpdatePhase::failed || phase == UpdatePhase::cancelled;
+    }
+
     bool select(const std::string& id, bool save = true) {
-        if(save && updates_page) { last_error="Close launcher updates before changing launchers";return false; }
-        if(save && pack_updates->busy() && pack_updates->status("").value("phase","")=="checking") pack_updates->cancel();
-        else if(save && pack_updates->busy()) { last_error="Finish the launcher update before changing launchers"; return false; }
-        if (launch.value("stage", "idle") != "idle" || exit_update) { last_error = "Finish the pending operation before changing launchers"; return false; }
-        const auto updating=services.update_status().phase;
-        if(save && updating!=UpdatePhase::idle && updating!=UpdatePhase::failed && updating!=UpdatePhase::cancelled) { last_error="Finish or cancel the update before switching launchers";return false; }
-        if(save && (updating==UpdatePhase::failed || updating==UpdatePhase::cancelled)) services.finish_update();
-        if (id != "builtin" && !identifier(id)) return false;
-        if(retired.size()>=8) { last_error="Audio output is not releasing the previous launcher"; return false; }
+        if (save && updates_page) {
+            last_error = "Close launcher updates before changing launchers";
+            return false;
+        }
+        if (save && pack_updates->busy() && pack_updates->status("").value("phase", "") == "checking") {
+            pack_updates->cancel();
+        } else if (save && pack_updates->busy()) {
+            last_error = "Finish the launcher update before changing launchers";
+            return false;
+        }
+        if (launch.value("stage", "idle") != "idle" || exit_update) {
+            last_error = "Finish the pending operation before changing launchers";
+            return false;
+        }
+        const auto updating = services.update_status().phase;
+        if (save && updating != UpdatePhase::idle && !update_finished(updating)) {
+            last_error = "Finish or cancel the update before switching launchers";
+            return false;
+        }
+        if (save && update_finished(updating)) services.finish_update();
+        if (id != "builtin" && !launcher_updates::valid_id(id)) return false;
+        if (retired.size() >= 8) {
+            last_error = "Audio output is not releasing the previous launcher";
+            return false;
+        }
         try {
             query_cache.clear();
             std::unique_ptr<Pack> candidate;
-            if (id != "builtin") {
-                candidate = std::make_unique<Pack>(); auto& p = *candidate; p.host = this; p.id = id; p.folder = data_root + "/launchers/" + id;
-                runtime_fs::check(data_root + "/launchers", runtime_fs::Kind::directory);
-                runtime_fs::check(p.folder, runtime_fs::Kind::directory);
-                p.manifest = read_json(pack_path(p.folder,"manifest.json"));
-                if (p.manifest.at("id") != id || p.manifest.at("schema") != 1 || p.manifest.at("api").at("major") != 1 || (p.manifest.at("api").value("min_minor",0) < 0 || p.manifest.at("api").value("min_minor",0) > 1) || p.manifest.value("host_contract","")!="launcher-v1.0") throw std::runtime_error("Launcher API is incompatible");
-                for (const auto& capability : p.manifest.value("required_capabilities", Json::array())) if (!kCapabilities.contains(capability.get<std::string>())) throw std::runtime_error("Required launcher capability is unavailable");
-                std::string blob; if (!pe::read_file(pack_path(p.folder,p.manifest.at("font")), &blob, 16 * 1024 * 1024) || !p.font.load(blob)) throw std::runtime_error("Invalid launcher font");
-                if(configure_font) configure_font(p.font);
-                try { p.state = read_json(state_path(id),kStateBytes); } catch (...) {}
-                if(!p.state.is_object()) p.state=Json::object();
-                load_textures(p);
-                if(p.manifest.contains("loading_scene")) {
-                    const auto model=read_json(pack_path(p.folder,p.manifest.at("loading_scene")));
-                    p.loading=std::make_unique<RuntimeLoadingScene>(prepare_loading_scene(model,[&](const std::string& name){return pack_path(p.folder,name);}));
-                }
-                const auto sound_name=p.manifest.value("sounds",std::string{});
-                const auto sounds = sound_name.empty()?std::string{}:pack_path(p.folder,sound_name); std::size_t pcm = 0;
-                if (!sounds.empty()) {
-                    for (const auto& name : runtime_fs::entries(sounds)) {
-                        if (name.size() < 4 || !name.ends_with(".wav") || p.recordings.size() >= 128) continue;
-                        std::string bytes; if (!pe::read_file(pack_path(p.folder,p.manifest.at("sounds").get<std::string>()+"/"+name), &bytes, 4 * 1024 * 1024)) continue;
-                        auto wav = std::make_unique<audio::DecodedWav>(audio::decode_wav(bytes)); if (!wav->ok()) continue;
-                        pcm += wav->samples.size()*sizeof(float); if (pcm > 32 * 1024 * 1024) throw std::runtime_error("Launcher audio exceeds budget");
-                        const auto cue = name.substr(0,name.size()-4); p.clips[cue] = {wav->samples.data(),wav->samples.size()/2}; p.recordings[cue] = std::move(wav);
-                    }
-                }
-                p.lua = lua_newstate(allocate,&p); if (!p.lua) throw std::runtime_error("Cannot create launcher runtime");
-                *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p; register_api(p);
-                std::string script; if (!pe::read_file(pack_path(p.folder,p.manifest.at("entry")), &script, kScriptBytes)) throw std::runtime_error("Cannot read launcher script");
-                p.instructions = kInstructions; lua_sethook(p.lua,hook,LUA_MASKCOUNT,1000);
-                const int loaded = luaL_loadbufferx(p.lua,script.data(),script.size(),"launcher","t");
-                if (loaded != LUA_OK || lua_pcall(p.lua,0,1,0) != LUA_OK || !lua_istable(p.lua,-1)) throw std::runtime_error(lua_tostring(p.lua,-1) ? lua_tostring(p.lua,-1) : "Launcher must return its callback table");
-                lua_sethook(p.lua,nullptr,0,0); p.module = luaL_ref(p.lua,LUA_REGISTRYINDEX);
-                if (!call(p,"init",{{"state",p.state},{"first_start",first_start},{"api_major",1},{"api_minor",1}},true)) throw std::runtime_error(last_error);
+            if (id != "builtin") candidate = load_pack(id);
+            if (save && !write_json(data_root + "/config/launcher.json", {{"schema", 1}, {"selected", id}}))
+                throw std::runtime_error("Could not save launcher selection");
+
+            if (pack) {
+                shutdown_pack();
+                release_textures();
+                pack->audio_fence = mixer ? mixer->stop_all_fenced() : 0;
+                retired.push_back(std::move(pack));
             }
-            if (save && !write_json(data_root + "/config/launcher.json",{{"schema",1},{"selected",id}})) throw std::runtime_error("Could not save launcher selection");
-            if (pack) { call(*pack,"shutdown"); write_json(state_path(pack->id),pack->state); release_textures(); pack->audio_fence=mixer?mixer->stop_all_fenced():0; retired.push_back(std::move(pack)); }
-            builtin.reset(); pack = std::move(candidate); active = id; picker = false; next_id.clear();
-            if (pack) { pack->live = true; if(catalog.empty()) refresh(); } else { catalog.release_cached_views(); use_theme(services.preferences().theme); builtin = std::make_unique<Launcher>(services,covers,fonts,first_start); if(offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>()); }
-            if(save) { last_error.clear(); auto_checked=false; }
-            std::fprintf(stderr,"PE_LAUNCHER_SELECTED id=%s\n",id.c_str()); return true;
-        } catch (const std::exception& error) { last_error = error.what(); std::fprintf(stderr,"PE_LAUNCHER_REJECTED id=%s reason=%s\n",id.c_str(),last_error.c_str()); return false; }
+            builtin.reset();
+            pack = std::move(candidate);
+            active = id;
+            picker = false;
+            next_id.clear();
+            if (pack) {
+                pack->live = true;
+                if (catalog.empty()) refresh();
+            } else {
+                catalog.release_cached_views();
+                use_theme(services.preferences().theme);
+                builtin = std::make_unique<Launcher>(services, covers, fonts, first_start);
+                if (offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>());
+            }
+            if (save) {
+                last_error.clear();
+                auto_checked = false;
+            }
+            std::fprintf(stderr, "PE_LAUNCHER_SELECTED id=%s\n", id.c_str());
+            return true;
+        } catch (const std::exception& error) {
+            last_error = error.what();
+            std::fprintf(stderr, "PE_LAUNCHER_REJECTED id=%s reason=%s\n", id.c_str(), last_error.c_str());
+            return false;
+        }
     }
+
     void fallback() {
         // Preserve the saved selection for later repair; do not repeatedly reload it this session.
         stop=true;
@@ -401,7 +548,7 @@ struct RuntimeLauncher::Impl {
     Json query(Pack& p, const std::string& name, const Json& args) {
         if (name == "launcher_updates") return pack_updates->status(p.id);
         if (name == "runtime")
-            return {{"api_major", 1}, {"api_minor", 1}, {"host_contract", "launcher-v1.0"}, {"capabilities", kCapabilities}};
+            return {{"api_major", kApiMajor}, {"api_minor", kApiMinor}, {"host_contract", kHostContract}, {"capabilities", kCapabilities}};
         if (name == "state") return p.state;
         if (name == "home") return services.home();
         if (name == "profiles") {
@@ -698,7 +845,7 @@ struct RuntimeLauncher::Impl {
             ok = write_json(state_path(p.id), p.state);
         } else if (name == "launcher.select") {
             const auto id = args.at("id").get<std::string>();
-            if (id != "builtin" && !identifier(id)) throw std::runtime_error("Invalid launcher ID");
+            if (id != "builtin" && !launcher_updates::valid_id(id)) throw std::runtime_error("Invalid launcher ID");
             next_id = id;
         } else if (name == "launcher.picker") {
             discover();
@@ -845,7 +992,7 @@ struct RuntimeLauncher::Impl {
     bool update_available() {
         const auto phase=services.update_status().phase;
         return launch.value("stage","idle")=="idle" && !exit_update &&
-            (phase==UpdatePhase::idle || phase==UpdatePhase::failed || phase==UpdatePhase::cancelled) &&
+            (phase == UpdatePhase::idle || update_finished(phase)) &&
             !(builtin && builtin->done());
     }
     void open_updates(const std::string& id) {
