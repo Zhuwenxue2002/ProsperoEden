@@ -1105,27 +1105,89 @@ struct RuntimeLauncher::Impl {
         constexpr const char* faces[]{"Cross","Circle","Square","Triangle"}; const auto binding=cached_preferences.menu_bind;
         text(std::string{tr(faces[binding[0]])}+": "+tr("Confirm")+"    "+tr(faces[binding[1]])+": "+tr("Back")+" / "+tr("Cancel")+"    "+tr(faces[binding[2]])+": "+tr("Rollback")+"    "+tr(faces[binding[3]])+": "+tr("Check")+"    "+tr("Options")+": "+tr("Automatic checks"),1000,22);
     }
-    void update(float dt) {
-        time+=dt; poll+=dt; catalog_poll+=dt; update_packs(dt);
-        if(pack && catalog_poll>=2.0f) { catalog_poll=0; const auto sources=services.sources(); if(sources.generation!=source_generation) { source_generation=sources.generation; refresh(); } }
-        if(scan.valid() && scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try { catalog.replace(scan.get()); } catch(const std::exception& e) {last_error=e.what();} }
-        if(directory.valid() && directory.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {room_directory=directory.get();}catch(const std::exception& e){room_directory.error=e.what();} }
-        if(keyboard.valid() && keyboard.wait_for(std::chrono::seconds(0))==std::future_status::ready) { try {const auto text=keyboard.get(); keyboard_status={{"ready",true},{"cancelled",!text},{"text",text.value_or("")}};}catch(const std::exception& e){keyboard_status={{"ready",true},{"error",e.what()}};} }
-        const bool poll_services=poll>=0.25f;
-        if(poll_services) { poll=0; cached_preferences=services.preferences(); }
-        const auto& prefs=cached_preferences; look()={prefs.large_text,prefs.high_contrast,prefs.reduce_motion}; covers.pump(dt);
-        for(auto it=retired.begin();it!=retired.end();) {
-            if(mixer && !(*it)->audio_fence) (*it)->audio_fence=mixer->stop_all_fenced();
-            if(!mixer || ((*it)->audio_fence && mixer->completed_fence()>=(*it)->audio_fence)) it=retired.erase(it); else ++it;
+    void poll_workers() {
+        if (pack && catalog_poll >= 2.0f) {
+            catalog_poll = 0;
+            const auto sources = services.sources();
+            if (sources.generation != source_generation) {
+                source_generation = sources.generation;
+                refresh();
+            }
         }
+
+        const auto ready = [](const auto& task) {
+            return task.valid() && task.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
+        };
+        if (ready(scan)) {
+            try {
+                catalog.replace(scan.get());
+            } catch (const std::exception& error) {
+                last_error = error.what();
+            }
+        }
+        if (ready(directory)) {
+            try {
+                room_directory = directory.get();
+            } catch (const std::exception& error) {
+                room_directory.error = error.what();
+            }
+        }
+        if (ready(keyboard)) {
+            try {
+                const auto text = keyboard.get();
+                keyboard_status = {{"ready", true}, {"cancelled", !text}, {"text", text.value_or("")}};
+            } catch (const std::exception& error) {
+                keyboard_status = {{"ready", true}, {"error", error.what()}};
+            }
+        }
+    }
+
+    void collect_retired() {
+        // A pack's clips must outlive the mixer's last reference to them.
+        for (auto it = retired.begin(); it != retired.end();) {
+            auto& fence = (*it)->audio_fence;
+            if (mixer && !fence) fence = mixer->stop_all_fenced();
+            if (!mixer || (fence && mixer->completed_fence() >= fence))
+                it = retired.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    void update(float dt) {
+        time += dt;
+        poll += dt;
+        catalog_poll += dt;
+        update_packs(dt);
+        poll_workers();
+        const bool poll_services = poll >= 0.25f;
+        if (poll_services) {
+            poll = 0;
+            cached_preferences = services.preferences();
+        }
+        const auto& prefs = cached_preferences;
+        look() = {prefs.large_text, prefs.high_contrast, prefs.reduce_motion};
+        covers.pump(dt);
+        collect_retired();
         advance_launch();
-        finish_update_close();sync_update_view();
-        if(updates_page || commit_started) return;
-        if(pack) {
-            if(poll_services) { UpdateOffer found; if(services.take_update(&found)) offer=found; }
-            if(!call(*pack,"update",{{"dt",std::min(dt,0.05f)},{"time",time}})) fallback();
-            if(!next_id.empty()) { const auto next=next_id; next_id.clear(); select(next); }
-        } else if(builtin) builtin->update(dt);
+        finish_update_close();
+        sync_update_view();
+        if (updates_page || commit_started) return;
+
+        if (!pack) {
+            if (builtin) builtin->update(dt);
+            return;
+        }
+        if (poll_services) {
+            UpdateOffer found;
+            if (services.take_update(&found)) offer = found;
+        }
+        if (!call(*pack, "update", {{"dt", std::min(dt, 0.05f)}, {"time", time}})) fallback();
+        if (!next_id.empty()) {
+            const auto next = next_id;
+            next_id.clear();
+            select(next);
+        }
     }
     void draw(gfx::DrawList& list) {
         if(updates_page || commit_started) { if(!draw_update_view(list)) draw_updates(list); return; }

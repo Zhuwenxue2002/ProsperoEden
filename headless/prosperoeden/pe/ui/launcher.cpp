@@ -236,9 +236,8 @@ void Launcher::press(Key key)
     }
 }
 
-void Launcher::update(float dt)
+void Launcher::update_opening(float dt)
 {
-    time_ += dt;
     intro_ += dt;
     if (opening_on_)
     {
@@ -252,21 +251,10 @@ void Launcher::update(float dt)
             textures_.drop_splash();
         }
     }
-    nav_.elapsed += dt;
-    message_age_ += dt;
-    // Settings > Appearance > Menu language loaded another catalog: the text the screens keep
-    // from their last read is read again — the home screen's status and last game, and the
-    // Library's language labels (a scan reads them for the language chosen here).
-    if (menu_language_generation_ != pe::catalog().generation())
-    {
-        menu_language_generation_ = pe::catalog().generation();
-        // read_home() takes the metadata reader's lock, which a running scan holds for its whole
-        // run: the frame would stop until it ends. Both are done below once no scan runs.
-        home_.text_stale = true;
-        // The games' language labels came from a scan that read the old catalog: scan again once
-        // no scan is in flight, so they are read in the language chosen here.
-        library_.language_rescan = true;
-    }
+}
+
+void Launcher::update_background(float dt)
+{
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
     // nothing, so the choice is only read when it changed.
@@ -285,6 +273,10 @@ void Launcher::update(float dt)
             textures_.clear_game_backdrop();
     }
     textures_.pump(dt);
+}
+
+void Launcher::poll_pages(float dt)
+{
     finish_scan(false);
     if (!library_.scanning())
     {
@@ -315,6 +307,10 @@ void Launcher::update(float dt)
     // One sound however many changed at once. Keep it quiet while a game starts.
     if (const auto sound = home_.update_controllers(dt, services_.controllers()); sound && selected_game_.empty())
         cue(*sound);
+}
+
+void Launcher::animate_pages(float dt)
+{
     const Theme &t = th();
     nav_.update(dt, t.top_nav, t.focus_spring);
     dialogs_.update(dt);
@@ -322,8 +318,9 @@ void Launcher::update(float dt)
     settings_.update(dt, nav_.rail_focus, t.focus_spring);
     library_.update(dt, t.cursor_spring);
     const Modal active = dialogs_.active();
-    game_.update(dt, active == Modal::game_options || active == Modal::mods || active == Modal::cheats ||
-                         (active == Modal::mapping && mapping_.target == MappingTarget::game));
+    const bool game_pane = active == Modal::game_options || active == Modal::mods || active == Modal::cheats ||
+                           (active == Modal::mapping && mapping_.target == MappingTarget::game);
+    game_.update(dt, game_pane);
     browser_.rows.update(dt);
     options_.update(dt, dialogs_, prefs_, t.cursor_spring);
     mapping_.rows.update(dt);
@@ -333,8 +330,12 @@ void Launcher::update(float dt)
     remote_.choices.update(dt);
     sync_.rows.update(dt);
     pair_.rows.update(dt);
-    if (!library_.details_read && (nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home)) &&
-        library_.detail.value > 0.5f)
+}
+
+void Launcher::update_library_details(float dt)
+{
+    const bool visible = nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home);
+    if (!library_.details_read && visible && library_.detail.value > 0.5f)
         read_selected_details();
 
     // Games removed from the game files folder while the menu is open leave it within a moment.
@@ -344,7 +345,27 @@ void Launcher::update(float dt)
         library_.presence_wait = 0.0f;
         check_games_present();
     }
+}
 
+void Launcher::update(float dt)
+{
+    time_ += dt;
+    update_opening(dt);
+    nav_.elapsed += dt;
+    message_age_ += dt;
+
+    // Refresh cached home text and library labels once the current scan releases the reader.
+    if (menu_language_generation_ != pe::catalog().generation())
+    {
+        menu_language_generation_ = pe::catalog().generation();
+        home_.text_stale = true;
+        library_.language_rescan = true;
+    }
+
+    update_background(dt);
+    poll_pages(dt);
+    animate_pages(dt);
+    update_library_details(dt);
     update_release(dt);
 
     clock_wait_ += dt;

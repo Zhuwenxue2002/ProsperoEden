@@ -17,7 +17,6 @@
 
 #include <array>
 #include <cstddef>
-#include <future>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,8 +75,6 @@ class Launcher
     }
 
   private:
-    bool launcher_picker_ = false;
-
     // ---- shell (launcher.cpp) ----
     void cue(audio::Cue value)
     {
@@ -97,6 +94,11 @@ class Launcher
     void launch(const std::string &file, const std::string &title, const std::string &cover);
     // Starts it now.
     void start_game(const std::string &file, const std::string &title, const std::string &cover);
+    void update_opening(float dt);
+    void update_background(float dt);
+    void poll_pages(float dt);
+    void animate_pages(float dt);
+    void update_library_details(float dt);
     void draw_screen(Canvas &c, Screen screen);
     // A screen's title and the line beside it, at the top; its hints at the bottom, with what the
     // menu last said (or `status`) at their right.
@@ -320,6 +322,7 @@ class Launcher
     void draw_about(Canvas &c);
 
     Services &services_;
+    bool launcher_picker_ = false;
     Textures &textures_;
     Fonts fonts_;
     Backdrop backdrop_;
