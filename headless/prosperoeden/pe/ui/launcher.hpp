@@ -218,7 +218,10 @@ class Launcher
     // A refresh rate setting as the player reads it: 0 is "60 Hz", 1 is "120 Hz".
     static std::string hertz(int refresh);
     void enter_library();
-    void press_library(Key key);
+    // The library grid is also shown on the minimal home screen.
+    void press_game_grid(Key key);
+    void open_game_settings(Game &game, bool from_home);
+    void report_game_save(bool saved);
     void draw_library(Canvas &c);
     void refresh_selected_game();
     void press_game(Key key);

@@ -279,7 +279,7 @@ void Launcher::press(Key key)
     case Screen::home:
         return press_home(key);
     case Screen::library:
-        return press_library(key);
+        return press_game_grid(key);
     case Screen::multiplayer:
         return press_multiplayer(key);
     case Screen::settings:
@@ -540,30 +540,7 @@ void Launcher::draw_screen(Canvas &c, Screen screen)
     {
         draw_home(c);
         if (screen == Screen::home)
-        {
-            draw_library(c);
-            return;
-        }
-        {
-            switch (screen)
-            {
-            case Screen::library:
-                return draw_library(c);
-            case Screen::multiplayer:
-                return draw_multiplayer(c);
-            case Screen::settings:
-                return draw_settings(c);
-            case Screen::files:
-                return draw_files(c);
-            case Screen::language:
-                return draw_language(c);
-            case Screen::about:
-                return draw_about(c);
-            default:
-                break;
-            }
-        }
-        return;
+            return draw_library(c);
     }
     switch (screen)
     {

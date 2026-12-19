@@ -28,9 +28,6 @@ constexpr int kRecentsIcons = 6;  // Signal minimal: small cover icons (fits the
 constexpr int kRecents = kRecentsIcons;
 constexpr int kViewAll = kFirstRecent + kRecents;
 
-// The library grid on the home screen shares these with library.cpp.
-constexpr int kGridColumns = 4;
-
 // The words at the left, the cover at the right.
 constexpr float kWords = 1120.0f;
 constexpr Rect kCover{1384.0f, 176.0f, 440.0f, 440.0f};
@@ -69,8 +66,7 @@ void Launcher::open_game_settings_from_home(const std::string &file)
         library_.reset(library_.count, i);
         refresh_selected_game();
         sync_grid(true);
-        press_library(Key::triangle);
-        game_from_home_ = modal_ == Modal::game;
+        open_game_settings(games_[static_cast<std::size_t>(i)], true);
         return;
     }
     // Not in the list any more: the Library shows what there is.
@@ -83,112 +79,7 @@ void Launcher::press_home(Key key)
     const int count = static_cast<int>(games_.size());
 
     if (minimal && home_on_grid_)
-    {
-        const auto go = [&](int next)
-        {
-            library_.selected = next;
-            refresh_selected_game();
-            sync_grid(false);
-            cue(Cue::focus);
-        };
-        switch (key)
-        {
-        case Key::up:
-        case Key::down:
-        {
-            if (count == 0)
-                return;
-            int next = library_.selected + (key == Key::down ? kGridColumns : -kGridColumns);
-            if (next >= count && library_.selected / kGridColumns < (count - 1) / kGridColumns)
-                next = count - 1;
-            if (next >= 0 && next < count)
-                go(next);
-            return;
-        }
-        case Key::left:
-            if (count == 0 || library_.selected % kGridColumns == 0)
-            {
-                home_on_grid_ = false;
-                cue(Cue::focus);
-                return;
-            }
-            go(library_.selected - 1);
-            return;
-        case Key::right:
-            if (count > 0 && library_.selected % kGridColumns != kGridColumns - 1 && library_.selected + 1 < count)
-                go(library_.selected + 1);
-            return;
-        case Key::cross:
-        {
-            if (count == 0 || !ready)
-            {
-                cue(Cue::error);
-                return;
-            }
-            press_ = 1.0f;
-            const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-            if (game.remote)
-            {
-                queue_remote(game);
-                return;
-            }
-            launch(game.file, game.name, game.cover);
-            return;
-        }
-        case Key::triangle:
-        {
-            if (count == 0)
-                return;
-            const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-            if (game.remote || game.title_id == 0)
-            {
-                cue(Cue::error);
-                return;
-            }
-            game_settings_ = services_.game_settings(game.title_id);
-            game_docked_ = selected_docked_;
-            game_from_home_ = true;
-            import_source_ = services_.save_transfer_available() ?
-                                 services_.save_import_source(game.title_id) : SaveSource::none;
-            import_armed_ = false;
-            delete_armed_ = false;
-            read_mods(games_[static_cast<std::size_t>(library_.selected)]);
-            open_modal(Modal::game);
-            pane_.snap(0.0f);
-            game_rows_.visible = 11;
-            game_rows_.pitch = game_kind_pitch();
-            game_rows_.reset(dialog_rows(Modal::game), 0);
-            return;
-        }
-        case Key::square:
-        {
-            if (count == 0)
-                return;
-            const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-            if (game.remote)
-            {
-                queue_remote(game);
-                return;
-            }
-            if (game.title_id == 0 || game.mods == 0)
-            {
-                cue(Cue::error);
-                return;
-            }
-            Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
-            const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
-            if (saved)
-                count_mods(chosen, game_mods(chosen.title_id));
-            say(saved ? tr("Saved for this game. Applies on next launch.") :
-                        tr("Could not save. Please try again."),
-                !saved);
-            cue(saved ? Cue::toggle : Cue::error);
-            return;
-        }
-        default:
-            return;
-        }
-    }
+        return press_game_grid(key);
 
     if (minimal)
     {
