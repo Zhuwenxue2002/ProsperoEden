@@ -51,6 +51,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -183,12 +184,6 @@ struct Preferences {
     std::string menu_language;
 };
 
-inline int KeyIndex(const std::string& value, const char* const* keys, int count, int fallback) {
-    for (int i = 0; i < count; ++i)
-        if (value == keys[i]) return i;
-    return fallback;
-}
-
 // A game's file as the Library names it: its path in the game files folder's roms/, either its
 // name ("Game.nsp") or a game folder and its name ("Game/Game.nsp", the game's update and DLC
 // beside it). Readable characters, one folder at most, never a hidden folder, "." or "..". The
@@ -233,6 +228,17 @@ inline std::string SettingsFile() { return ConfigFile("prosperoeden.json"); }
 
 namespace Settings {
 using Json = nlohmann::json;
+using Keys = std::span<const char* const>;
+
+inline int KeyIndex(std::string_view value, Keys keys, int fallback = -1) {
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        if (value == keys[i]) return static_cast<int>(i);
+    return fallback;
+}
+
+inline bool ValidIndex(int index, Keys keys) {
+    return index >= 0 && static_cast<std::size_t>(index) < keys.size();
+}
 
 inline std::string Folder(const std::string& file) {
     const auto slash = file.find_last_of('/');
@@ -354,6 +360,18 @@ inline Json Load(const std::string& file) {
     return view;
 }
 
+inline Json LoadForWrite(const std::string& file) {
+    Json document = Load(file);
+    document["version"] = 1;
+    return document;
+}
+
+inline Json& GameObject(Json& document, uint64_t title_id) {
+    auto& game = document["games"][TitleKey(title_id)];
+    if (!game.is_object()) game = Json::object();
+    return game;
+}
+
 // Writes the playing profile's settings back into the file, and with them what is shared.
 inline bool Write(const Json& document, const std::string& file) {
     Json whole = LoadWhole(file);
@@ -374,47 +392,42 @@ inline bool Write(const Json& document, const std::string& file) {
     return WriteWhole(whole, file);
 }
 
-// A button mapping as the file names it: the default with the buttons it names (button_mapping.h).
-// One that names a DualSense button twice, or none it knows, is the fallback.
-inline ButtonMapping Mapping(const Json& document, const Json::json_pointer& at, const ButtonMapping& fallback) {
+// Both mappings store only differences from their defaults. Reject the whole mapping on
+// an unknown name, a duplicate button or a button outside the allowed set (button_mapping.h).
+template <class Binding>
+inline Binding ReadBinding(const Json& document, const Json::json_pointer& at, const Binding& fallback,
+                           Keys actions, const Binding& defaults, bool (*valid)(const Binding&)) {
     if (!document.contains(at) || !document.at(at).is_object()) return fallback;
-    ButtonMapping result = kDefaultMapping;
+    Binding result = defaults;
     for (const auto& [name, value] : document.at(at).items()) {
-        const int game = KeyIndex(name, kGameButtonKeys, kGameButtons, -1);
-        const int pad = value.is_string() ? KeyIndex(value.get<std::string>(), kPadButtonKeys, kPadButtons, -1) : -1;
-        if (game < 0 || pad < 0) return fallback;
-        result[game] = pad;
-    }
-    return ValidMapping(result) ? result : fallback;
-}
-// What differs from the default, by name.
-inline Json MappingJson(const ButtonMapping& mapping) {
-    Json result = Json::object();
-    for (int game = 0; game < kGameButtons; ++game)
-        if (mapping[game] != kDefaultMapping[game]) result[kGameButtonKeys[game]] = kPadButtonKeys[mapping[game]];
-    return result;
-}
-
-// A menu button binding as the file names it: the default with the actions it names. One that names
-// a face button twice, or none of the four, is the fallback.
-inline MenuBinding MenuMapping(const Json& document, const Json::json_pointer& at, const MenuBinding& fallback) {
-    if (!document.contains(at) || !document.at(at).is_object()) return fallback;
-    MenuBinding result = kDefaultMenuBinding;
-    for (const auto& [name, value] : document.at(at).items()) {
-        const int action = KeyIndex(name, kMenuActionKeys, kMenuActions, -1);
-        const int pad = value.is_string() ? KeyIndex(value.get<std::string>(), kPadButtonKeys, kMenuActions, -1) : -1;
+        const int action = KeyIndex(name, actions);
+        const int pad = value.is_string() ? KeyIndex(value.get<std::string>(), kPadButtonKeys) : -1;
         if (action < 0 || pad < 0) return fallback;
         result[action] = pad;
     }
-    return ValidMenuBinding(result) ? result : fallback;
+    return valid(result) ? result : fallback;
 }
-// What differs from the default, by name.
-inline Json MenuMappingJson(const MenuBinding& binding) {
+
+template <class Binding>
+inline Json BindingJson(const Binding& binding, Keys actions, const Binding& defaults) {
     Json result = Json::object();
-    for (int action = 0; action < kMenuActions; ++action)
-        if (binding[action] != kDefaultMenuBinding[action])
-            result[kMenuActionKeys[action]] = kPadButtonKeys[binding[action]];
+    for (std::size_t i = 0; i < binding.size(); ++i)
+        if (binding[i] != defaults[i]) result[actions[i]] = kPadButtonKeys[binding[i]];
     return result;
+}
+
+inline ButtonMapping Mapping(const Json& document, const Json::json_pointer& at, const ButtonMapping& fallback) {
+    return ReadBinding(document, at, fallback, kGameButtonKeys, kDefaultMapping, ValidMapping);
+}
+inline Json MappingJson(const ButtonMapping& mapping) {
+    return BindingJson(mapping, kGameButtonKeys, kDefaultMapping);
+}
+
+inline MenuBinding MenuMapping(const Json& document, const Json::json_pointer& at, const MenuBinding& fallback) {
+    return ReadBinding(document, at, fallback, kMenuActionKeys, kDefaultMenuBinding, ValidMenuBinding);
+}
+inline Json MenuMappingJson(const MenuBinding& binding) {
+    return BindingJson(binding, kMenuActionKeys, kDefaultMenuBinding);
 }
 
 inline bool Bool(const Json& document, const Json::json_pointer& at, bool fallback) {
@@ -425,6 +438,17 @@ inline int Int(const Json& document, const Json::json_pointer& at, int fallback)
 }
 inline std::string String(const Json& document, const Json::json_pointer& at) {
     return document.contains(at) && document.at(at).is_string() ? document.at(at).get<std::string>() : std::string{};
+}
+
+// Leave the current value (the default or a value inherited from Settings) on an unknown key.
+inline void ReadChoice(const Json& document, const std::string& path, Keys keys, int& index) {
+    index = KeyIndex(String(document, Json::json_pointer(path)), keys, index);
+}
+
+inline bool ValidThemeId(std::string_view id) {
+    return id.size() <= 32 && std::all_of(id.begin(), id.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+    });
 }
 } // namespace Settings
 
@@ -442,10 +466,8 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     const Json document = Settings::Load(file);
     Preferences result;
     result.hud = Settings::Bool(document, Json::json_pointer("/video/fps_overlay"), result.hud);
-    result.hud_size = KeyIndex(Settings::String(document, Json::json_pointer("/video/fps_overlay_size")),
-                               kHudSizeKeys, int(std::size(kHudSizeKeys)), result.hud_size);
-    result.hud_corner = KeyIndex(Settings::String(document, Json::json_pointer("/video/fps_overlay_corner")),
-                                 kHudCornerKeys, int(std::size(kHudCornerKeys)), result.hud_corner);
+    Settings::ReadChoice(document, "/video/fps_overlay_size", kHudSizeKeys, result.hud_size);
+    Settings::ReadChoice(document, "/video/fps_overlay_corner", kHudCornerKeys, result.hud_corner);
     result.hud_colors = Settings::Bool(document, Json::json_pointer("/video/fps_overlay_colors"),
                                        result.hud_colors);
     const int hud_fields =
@@ -460,40 +482,24 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     if (menu_volume >= 0 && menu_volume <= 100) result.menu_volume = menu_volume;
     // A theme's id is a short plain word; anything else reads as the default.
     const std::string theme = Settings::String(document, Json::json_pointer("/launcher/theme"));
-    if (!theme.empty() && theme.size() <= 32 &&
-        std::all_of(theme.begin(), theme.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
-        result.theme = theme;
+    if (!theme.empty() && Settings::ValidThemeId(theme)) result.theme = theme;
     const std::string accent = Settings::String(document, Json::json_pointer("/launcher/accent"));
-    if (accent.size() <= 32 &&
-        std::all_of(accent.begin(), accent.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
-        result.accent = accent;
+    if (Settings::ValidThemeId(accent)) result.accent = accent;
     const std::string wallpaper = Settings::String(document, Json::json_pointer("/launcher/wallpaper"));
     if (ValidWallpaperName(wallpaper)) result.wallpaper = wallpaper;
     result.detailed_logging = Settings::Bool(document, Json::json_pointer("/diagnostics/detailed_logging"),
                                              result.detailed_logging);
     result.immediate_logs = Settings::Bool(document, Json::json_pointer("/diagnostics/immediate_logs"),
                                            result.immediate_logs);
-    result.resolution = KeyIndex(Settings::String(document, Json::json_pointer("/video/resolution")),
-                                 kResolutionKeys, int(std::size(kResolutionKeys)), result.resolution);
-    result.upscaling_filter = KeyIndex(Settings::String(document, Json::json_pointer("/video/upscaling_filter")),
-                                       kUpscalingFilterKeys, int(std::size(kUpscalingFilterKeys)),
-                                       result.upscaling_filter);
-    result.astc_textures = KeyIndex(Settings::String(document, Json::json_pointer("/video/astc_textures")),
-                                    kAstcTextureKeys, int(std::size(kAstcTextureKeys)), result.astc_textures);
-    result.refresh = KeyIndex(Settings::String(document, Json::json_pointer("/video/refresh_rate")),
-                              kRefreshKeys, int(std::size(kRefreshKeys)), result.refresh);
-    result.output = KeyIndex(Settings::String(document, Json::json_pointer("/video/output_resolution")),
-                             kOutputKeys, int(std::size(kOutputKeys)), result.output);
+    Settings::ReadChoice(document, "/video/resolution", kResolutionKeys, result.resolution);
+    Settings::ReadChoice(document, "/video/upscaling_filter", kUpscalingFilterKeys, result.upscaling_filter);
+    Settings::ReadChoice(document, "/video/astc_textures", kAstcTextureKeys, result.astc_textures);
+    Settings::ReadChoice(document, "/video/refresh_rate", kRefreshKeys, result.refresh);
+    Settings::ReadChoice(document, "/video/output_resolution", kOutputKeys, result.output);
     result.frame_gen = Settings::Bool(document, Json::json_pointer("/video/frame_gen"), result.frame_gen);
-    result.frame_gen_method = KeyIndex(
-        Settings::String(document, Json::json_pointer("/video/frame_gen_method")), kFrameGenMethodKeys,
-        int(std::size(kFrameGenMethodKeys)), result.frame_gen_method);
-    result.frame_gen_target = KeyIndex(
-        Settings::String(document, Json::json_pointer("/video/frame_gen_target")), kFrameGenTargetKeys,
-        int(std::size(kFrameGenTargetKeys)), result.frame_gen_target);
-    result.frame_gen_multiplier = KeyIndex(
-        Settings::String(document, Json::json_pointer("/video/frame_gen_multiplier")),
-        kFrameGenMultiplierKeys, int(std::size(kFrameGenMultiplierKeys)), result.frame_gen_multiplier);
+    Settings::ReadChoice(document, "/video/frame_gen_method", kFrameGenMethodKeys, result.frame_gen_method);
+    Settings::ReadChoice(document, "/video/frame_gen_target", kFrameGenTargetKeys, result.frame_gen_target);
+    Settings::ReadChoice(document, "/video/frame_gen_multiplier", kFrameGenMultiplierKeys, result.frame_gen_multiplier);
     if (const auto preset = Settings::String(document, Json::json_pointer("/video/post_processing"));
         ValidPostProcessing(preset))
         result.post_processing = preset;
@@ -502,8 +508,7 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     result.vibration_strength = std::clamp(
         Settings::Int(document, Json::json_pointer("/controls/vibration_strength"), result.vibration_strength), 25,
         100) / 25 * 25;
-    result.language = KeyIndex(Settings::String(document, Json::json_pointer("/system/language")),
-                               kLanguageKeys, int(std::size(kLanguageKeys)), result.language);
+    Settings::ReadChoice(document, "/system/language", kLanguageKeys, result.language);
     const std::string menu_language = Settings::String(document, Json::json_pointer("/launcher/menu_language"));
     if (ValidMenuLanguageTag(menu_language)) result.menu_language = menu_language;
     result.update_notices = Settings::Bool(document, Json::json_pointer("/system/update_notices"),
@@ -520,20 +525,19 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
 inline bool SavePreferences(const Preferences& value, const std::string& file = SettingsFile()) {
     if (value.volume < 0 || value.volume > 100 || value.menu_volume < 0 || value.menu_volume > 100 ||
         (value.backend != GraphicsBackend::OpenGL && value.backend != GraphicsBackend::Vulkan) ||
-        value.resolution < 0 || value.resolution >= int(std::size(kResolutionKeys)) ||
-        value.upscaling_filter < 0 || value.upscaling_filter >= int(std::size(kUpscalingFilterKeys)) ||
-        value.astc_textures < 0 || value.astc_textures >= int(std::size(kAstcTextureKeys)) ||
-        value.refresh < 0 || value.refresh >= int(std::size(kRefreshKeys)) ||
-        value.output < 0 || value.output >= int(std::size(kOutputKeys)) ||
-        value.language < 0 || value.language >= int(std::size(kLanguageKeys)) ||
-        value.hud_size < 0 || value.hud_size >= int(std::size(kHudSizeKeys)) ||
-        value.hud_corner < 0 || value.hud_corner >= int(std::size(kHudCornerKeys)) ||
+        !Settings::ValidIndex(value.resolution, kResolutionKeys) ||
+        !Settings::ValidIndex(value.upscaling_filter, kUpscalingFilterKeys) ||
+        !Settings::ValidIndex(value.astc_textures, kAstcTextureKeys) ||
+        !Settings::ValidIndex(value.refresh, kRefreshKeys) ||
+        !Settings::ValidIndex(value.output, kOutputKeys) ||
+        !Settings::ValidIndex(value.language, kLanguageKeys) ||
+        !Settings::ValidIndex(value.hud_size, kHudSizeKeys) ||
+        !Settings::ValidIndex(value.hud_corner, kHudCornerKeys) ||
         !ValidHudFields(value.hud_fields) || !ValidMapping(value.mapping) ||
         !ValidMenuBinding(value.menu_bind) || !ValidWallpaperName(value.wallpaper) ||
         !ValidMenuLanguageTag(value.menu_language) ||
         !ValidPostProcessing(value.post_processing)) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
+    Settings::Json document = Settings::LoadForWrite(file);
     document["video"]["renderer"] = value.backend == GraphicsBackend::Vulkan ? "vulkan" : "opengl";
     document["video"]["fps_overlay"] = value.hud;
     document["video"]["fps_overlay_size"] = kHudSizeKeys[value.hud_size];
@@ -571,12 +575,9 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
     document["launcher"]["wallpaper"] = value.wallpaper;
     if (value.menu_language.empty()) document["launcher"].erase("menu_language");
     else document["launcher"]["menu_language"] = value.menu_language;
-    if (document["launcher"].contains("wallpaper_blur"))
-        document["launcher"].erase("wallpaper_blur"); // a switch this build no longer has
-    if (!value.accent.empty())
-        document["launcher"]["accent"] = value.accent;
-    else if (document["launcher"].contains("accent"))
-        document["launcher"].erase("accent");
+    document["launcher"].erase("wallpaper_blur"); // a switch this build no longer has
+    if (value.accent.empty()) document["launcher"].erase("accent");
+    else document["launcher"]["accent"] = value.accent;
     return Settings::Write(document, file);
 }
 
@@ -596,8 +597,7 @@ inline bool LoadGameDocked(uint64_t title_id, const std::string& file = Settings
 
 inline bool SaveGameDocked(uint64_t title_id, bool docked, const std::string& file = SettingsFile()) {
     if (!title_id) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
+    Settings::Json document = Settings::LoadForWrite(file);
     document["games"][Settings::TitleKey(title_id)]["console_mode"] = docked ? "docked" : "handheld";
     return Settings::Write(document, file);
 }
@@ -693,33 +693,62 @@ inline constexpr const char* kRendererKeys[] = {"opengl", "vulkan"};
 // first (controller_applet.h).
 inline constexpr const char* kControllerKeys[] = {"pro", "handheld", "dual_joycons", "left_joycon", "right_joycon"};
 
+namespace Settings {
+// Each choice has one name and one list of valid keys for reading, validation and writing.
+// A negative index inherits the global setting and is absent from the file.
+struct GameChoice {
+    const char* name;
+    int GameSettings::*field;
+    Keys keys;
+};
+inline constexpr GameChoice kGameChoices[] = {
+    {"renderer", &GameSettings::renderer, kRendererKeys},
+    {"resolution", &GameSettings::resolution, kResolutionKeys},
+    {"upscaling_filter", &GameSettings::upscaling_filter, kUpscalingFilterKeys},
+    {"astc_textures", &GameSettings::astc_textures, kAstcTextureKeys},
+    {"refresh_rate", &GameSettings::refresh, kRefreshKeys},
+    {"fps_overlay_size", &GameSettings::hud_size, kHudSizeKeys},
+    {"fps_overlay_corner", &GameSettings::hud_corner, kHudCornerKeys},
+    {"frame_gen_method", &GameSettings::frame_gen_method, kFrameGenMethodKeys},
+    {"frame_gen_target", &GameSettings::frame_gen_target, kFrameGenTargetKeys},
+    {"frame_gen_multiplier", &GameSettings::frame_gen_multiplier, kFrameGenMultiplierKeys},
+    {"language", &GameSettings::language, kLanguageKeys},
+    {"controller", &GameSettings::controller, kControllerKeys},
+};
+inline constexpr GameChoice kGameSpeedChoices[] = {
+    {"speed_limit", &GameSettings::speed_limit, kSpeedLimitKeys},
+    {"slow_speed", &GameSettings::slow_speed, kSlowSpeedKeys},
+    {"turbo_speed", &GameSettings::turbo_speed, kTurboSpeedKeys},
+};
+
+inline bool ValidChoices(const GameSettings& value, std::span<const GameChoice> choices) {
+    for (const auto& choice : choices)
+        if (value.*choice.field >= static_cast<int>(choice.keys.size())) return false;
+    return true;
+}
+
+inline void WriteChoices(Json& owner, const GameSettings& value, std::span<const GameChoice> choices) {
+    for (const auto& choice : choices) {
+        const int index = value.*choice.field;
+        if (index < 0) owner.erase(choice.name);
+        else owner[choice.name] = choice.keys[index];
+    }
+}
+} // namespace Settings
+
 inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file = SettingsFile()) {
     GameSettings result;
     if (!title_id) return result;
     using Settings::Json;
     const Json document = Settings::Load(file);
     const std::string base = "/games/" + Settings::TitleKey(title_id);
-    const auto key = [&](const char* name) { return Settings::String(document, Json::json_pointer(base + "/" + name)); };
-    result.renderer = KeyIndex(key("renderer"), kRendererKeys, int(std::size(kRendererKeys)), -1);
-    result.resolution = KeyIndex(key("resolution"), kResolutionKeys, int(std::size(kResolutionKeys)), -1);
-    result.upscaling_filter = KeyIndex(key("upscaling_filter"), kUpscalingFilterKeys,
-                                       int(std::size(kUpscalingFilterKeys)), -1);
-    result.astc_textures = KeyIndex(key("astc_textures"), kAstcTextureKeys, int(std::size(kAstcTextureKeys)), -1);
+    for (const auto& choice : Settings::kGameChoices)
+        Settings::ReadChoice(document, base + "/" + choice.name, choice.keys, result.*choice.field);
+    for (const auto& choice : Settings::kGameSpeedChoices)
+        Settings::ReadChoice(document, base + "/performance/" + choice.name, choice.keys, result.*choice.field);
     if (const Json::json_pointer at(base + "/post_processing");
         document.contains(at) && document.at(at).is_string() && ValidPostProcessing(document.at(at).get<std::string>()))
         result.post_processing = document.at(at).get<std::string>();
-    result.refresh = KeyIndex(key("refresh_rate"), kRefreshKeys, int(std::size(kRefreshKeys)), -1);
-    result.hud_size = KeyIndex(key("fps_overlay_size"), kHudSizeKeys, int(std::size(kHudSizeKeys)), -1);
-    result.hud_corner = KeyIndex(key("fps_overlay_corner"), kHudCornerKeys,
-                                 int(std::size(kHudCornerKeys)), -1);
-    result.frame_gen_method = KeyIndex(key("frame_gen_method"), kFrameGenMethodKeys,
-                                       int(std::size(kFrameGenMethodKeys)), -1);
-    result.frame_gen_target = KeyIndex(key("frame_gen_target"), kFrameGenTargetKeys,
-                                       int(std::size(kFrameGenTargetKeys)), -1);
-    result.frame_gen_multiplier = KeyIndex(key("frame_gen_multiplier"), kFrameGenMultiplierKeys,
-                                           int(std::size(kFrameGenMultiplierKeys)), -1);
-    result.language = KeyIndex(key("language"), kLanguageKeys, int(std::size(kLanguageKeys)), -1);
-    result.controller = KeyIndex(key("controller"), kControllerKeys, int(std::size(kControllerKeys)), -1);
     const auto flag = [&](const std::string& path) {
         const Json::json_pointer at(base + path);
         return document.contains(at) && document.at(at).is_boolean() ? int(document.at(at).get<bool>()) : -1;
@@ -730,12 +759,6 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
     result.vibration = flag("/vibration");
     for (int i = 0; i < kPerformanceSwitches; ++i)
         result.performance[i] = flag(std::string("/performance/") + kPerformanceKeys[i]);
-    result.speed_limit = KeyIndex(key("performance/speed_limit"), kSpeedLimitKeys,
-                                  int(std::size(kSpeedLimitKeys)), -1);
-    result.slow_speed = KeyIndex(key("performance/slow_speed"), kSlowSpeedKeys,
-                                 int(std::size(kSlowSpeedKeys)), -1);
-    result.turbo_speed = KeyIndex(key("performance/turbo_speed"), kTurboSpeedKeys,
-                                  int(std::size(kTurboSpeedKeys)), -1);
     result.rtc_enabled = flag("/custom_rtc") == 1;
     result.rtc_offset_minutes = std::clamp(
         Settings::Int(document, Json::json_pointer(base + "/rtc_offset_minutes"), 0),
@@ -758,21 +781,9 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
 
 inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const std::string& file = SettingsFile()) {
     const auto flag_ok = [](int flag) { return flag >= -1 && flag <= 1; };
-    if (!title_id || value.renderer >= int(std::size(kRendererKeys)) ||
-        value.resolution >= int(std::size(kResolutionKeys)) ||
-        value.upscaling_filter >= int(std::size(kUpscalingFilterKeys)) ||
-        value.astc_textures >= int(std::size(kAstcTextureKeys)) ||
-        value.refresh >= int(std::size(kRefreshKeys)) || value.language >= int(std::size(kLanguageKeys)) ||
-        value.controller >= int(std::size(kControllerKeys)) ||
-        value.frame_gen_method >= int(std::size(kFrameGenMethodKeys)) ||
-        value.frame_gen_target >= int(std::size(kFrameGenTargetKeys)) ||
-        value.frame_gen_multiplier >= int(std::size(kFrameGenMultiplierKeys)) ||
+    if (!title_id || !Settings::ValidChoices(value, Settings::kGameChoices) ||
+        !Settings::ValidChoices(value, Settings::kGameSpeedChoices) ||
         value.volume > 100 || value.rng_seed < -1 || value.rng_seed > 0xffffffffLL ||
-        value.hud_size >= int(std::size(kHudSizeKeys)) ||
-        value.hud_corner >= int(std::size(kHudCornerKeys)) ||
-        value.speed_limit >= int(std::size(kSpeedLimitKeys)) ||
-        value.slow_speed >= int(std::size(kSlowSpeedKeys)) ||
-        value.turbo_speed >= int(std::size(kTurboSpeedKeys)) ||
         value.rtc_offset_minutes < -kRtcOffsetLimitMinutes ||
         value.rtc_offset_minutes > kRtcOffsetLimitMinutes ||
         !flag_ok(value.hud) || !flag_ok(value.frame_gen) ||
@@ -781,28 +792,11 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
         !std::all_of(value.performance.begin(), value.performance.end(), flag_ok) ||
         (value.post_processing && !ValidPostProcessing(*value.post_processing)) ||
         (value.own_mapping && !ValidMapping(value.mapping))) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
-    auto& game = document["games"][Settings::TitleKey(title_id)];
-    if (!game.is_object()) game = Settings::Json::object();
-    const auto store = [&](const char* name, int index, const char* const* keys) {
-        if (index < 0) game.erase(name);
-        else game[name] = keys[index];
-    };
-    store("renderer", value.renderer, kRendererKeys);
-    store("resolution", value.resolution, kResolutionKeys);
-    store("upscaling_filter", value.upscaling_filter, kUpscalingFilterKeys);
-    store("astc_textures", value.astc_textures, kAstcTextureKeys);
-    store("refresh_rate", value.refresh, kRefreshKeys);
-    store("fps_overlay_size", value.hud_size, kHudSizeKeys);
-    store("fps_overlay_corner", value.hud_corner, kHudCornerKeys);
-    store("frame_gen_method", value.frame_gen_method, kFrameGenMethodKeys);
-    store("frame_gen_target", value.frame_gen_target, kFrameGenTargetKeys);
-    store("frame_gen_multiplier", value.frame_gen_multiplier, kFrameGenMultiplierKeys);
+    Settings::Json document = Settings::LoadForWrite(file);
+    auto& game = Settings::GameObject(document, title_id);
+    Settings::WriteChoices(game, value, Settings::kGameChoices);
     if (value.post_processing) game["post_processing"] = *value.post_processing;
     else game.erase("post_processing");
-    store("language", value.language, kLanguageKeys);
-    store("controller", value.controller, kControllerKeys);
     const auto flag = [](Settings::Json& owner, const char* name, int value) {
         if (value < 0) owner.erase(name);
         else owner[name] = value == 1;
@@ -820,12 +814,7 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
     auto& performance = game["performance"];
     if (!performance.is_object()) performance = Settings::Json::object();
     for (int i = 0; i < kPerformanceSwitches; ++i) flag(performance, kPerformanceKeys[i], value.performance[i]);
-    if (value.speed_limit < 0) performance.erase("speed_limit");
-    else performance["speed_limit"] = kSpeedLimitKeys[value.speed_limit];
-    if (value.slow_speed < 0) performance.erase("slow_speed");
-    else performance["slow_speed"] = kSlowSpeedKeys[value.slow_speed];
-    if (value.turbo_speed < 0) performance.erase("turbo_speed");
-    else performance["turbo_speed"] = kTurboSpeedKeys[value.turbo_speed];
+    Settings::WriteChoices(performance, value, Settings::kGameSpeedChoices);
     if (performance.empty()) game.erase("performance");
     // The offset is kept while the switch is off, so the value the menu showed stays after the
     // game is opened again and is there when the switch is turned on. Only the switch itself is
@@ -892,8 +881,9 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
     const Json document = Settings::Load(file);
     PerformanceSettings result;
     const auto read = [&](const std::string& base) {
+        const std::string path = base + "/performance/";
         const auto value = [&](const char* name, bool& out) {
-            out = Settings::Bool(document, Json::json_pointer(base + "/performance/" + name), out);
+            out = Settings::Bool(document, Json::json_pointer(path + name), out);
         };
         value("block_list", result.block_list);
         value("async_shaders", result.async_shaders);
@@ -903,19 +893,10 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
         value("reactive_flushing", result.reactive_flushing);
         value("skip_invalidation", result.skip_invalidation);
         value("compact_memory", result.compact_memory);
-        // A name that is not one of the layouts leaves the value the general settings gave.
-        result.memory_layout = KeyIndex(Settings::String(document,
-                                                         Json::json_pointer(base + "/performance/memory_layout")),
-                                        kMemoryLayoutKeys, int(std::size(kMemoryLayoutKeys)), result.memory_layout);
-        result.speed_limit = KeyIndex(Settings::String(document,
-                                                       Json::json_pointer(base + "/performance/speed_limit")),
-                                      kSpeedLimitKeys, int(std::size(kSpeedLimitKeys)), result.speed_limit);
-        result.slow_speed = KeyIndex(Settings::String(document,
-                                                      Json::json_pointer(base + "/performance/slow_speed")),
-                                     kSlowSpeedKeys, int(std::size(kSlowSpeedKeys)), result.slow_speed);
-        result.turbo_speed = KeyIndex(Settings::String(document,
-                                                       Json::json_pointer(base + "/performance/turbo_speed")),
-                                      kTurboSpeedKeys, int(std::size(kTurboSpeedKeys)), result.turbo_speed);
+        Settings::ReadChoice(document, path + "memory_layout", kMemoryLayoutKeys, result.memory_layout);
+        Settings::ReadChoice(document, path + "speed_limit", kSpeedLimitKeys, result.speed_limit);
+        Settings::ReadChoice(document, path + "slow_speed", kSlowSpeedKeys, result.slow_speed);
+        Settings::ReadChoice(document, path + "turbo_speed", kTurboSpeedKeys, result.turbo_speed);
     };
     read("");
     if (title_id) read("/games/" + Settings::TitleKey(title_id));
@@ -925,14 +906,12 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
 // Title 0 saves the general values.
 inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
                             const std::string& file = SettingsFile()) {
-    if (value.memory_layout < 0 || value.memory_layout >= int(std::size(kMemoryLayoutKeys)) ||
-        value.speed_limit < 0 || value.speed_limit >= int(std::size(kSpeedLimitKeys)) ||
-        value.slow_speed < 0 || value.slow_speed >= int(std::size(kSlowSpeedKeys)) ||
-        value.turbo_speed < 0 || value.turbo_speed >= int(std::size(kTurboSpeedKeys))) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
-    auto& owner = title_id ? document["games"][Settings::TitleKey(title_id)] : document;
-    if (!owner.is_object()) owner = Settings::Json::object();
+    if (!Settings::ValidIndex(value.memory_layout, kMemoryLayoutKeys) ||
+        !Settings::ValidIndex(value.speed_limit, kSpeedLimitKeys) ||
+        !Settings::ValidIndex(value.slow_speed, kSlowSpeedKeys) ||
+        !Settings::ValidIndex(value.turbo_speed, kTurboSpeedKeys)) return false;
+    Settings::Json document = Settings::LoadForWrite(file);
+    auto& owner = title_id ? Settings::GameObject(document, title_id) : document;
     owner["performance"] = {{"block_list", value.block_list}, {"async_shaders", value.async_shaders},
                             {"fast_gpu", value.fast_gpu}, {"unsafe_cpu", value.unsafe_cpu},
                             {"unsafe_dma", value.unsafe_dma}, {"reactive_flushing", value.reactive_flushing},
@@ -945,37 +924,41 @@ inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
     return Settings::Write(document, file);
 }
 
-// Library > Game settings > Mods: the names of the game's mods that are switched off (mods.h). A
-// mod is on unless it is listed, so one added later is used without a visit to the launcher.
-inline std::vector<std::string> LoadDisabledMods(uint64_t title_id, const std::string& file = SettingsFile()) {
+namespace Settings {
+// Mod and cheat lists keep the first occurrence of each string, in file order.
+inline std::vector<std::string> LoadGameList(uint64_t title_id, const char* key, const std::string& file) {
     std::vector<std::string> names;
     if (!title_id) return names;
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const Json::json_pointer at("/games/" + Settings::TitleKey(title_id) + "/mods_off");
+    const Json document = Load(file);
+    const Json::json_pointer at("/games/" + TitleKey(title_id) + "/" + key);
     if (!document.contains(at) || !document.at(at).is_array()) return names;
-    for (const auto& entry : document.at(at))
-        if (entry.is_string() && std::find(names.begin(), names.end(), entry.get<std::string>()) == names.end())
-            names.push_back(entry.get<std::string>());
+    for (const auto& entry : document.at(at)) {
+        if (!entry.is_string()) continue;
+        const auto& name = entry.get_ref<const std::string&>();
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
     return names;
 }
 
-inline bool SaveModEnabled(uint64_t title_id, std::string_view name, bool enabled,
-                           const std::string& file = SettingsFile()) {
-    if (!title_id || name.empty() || name.size() > 255) return false;
-    auto names = LoadDisabledMods(title_id, file);
-    names.erase(std::remove(names.begin(), names.end(), name), names.end());
-    if (!enabled) names.emplace_back(name);
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
-    auto& game = document["games"][Settings::TitleKey(title_id)];
-    if (!game.is_object()) game = Settings::Json::object();
-    if (names.empty()) game.erase("mods_off");
-    else game["mods_off"] = names;
-    return Settings::Write(document, file);
+inline bool SaveGameList(uint64_t title_id, const char* key, const std::vector<std::string>& names,
+                         const std::string& file) {
+    if (!title_id) return false;
+    Json document = LoadForWrite(file);
+    auto& game = GameObject(document, title_id);
+    if (names.empty()) game.erase(key);
+    else game[key] = names;
+    return Write(document, file);
 }
 
-namespace Settings {
+inline bool SetGameListEntry(uint64_t title_id, const char* key, std::string_view name, bool listed,
+                             const std::string& file) {
+    if (!title_id) return false;
+    auto names = LoadGameList(title_id, key, file);
+    std::erase(names, name);
+    if (listed) names.emplace_back(name);
+    return SaveGameList(title_id, key, names, file);
+}
+
 // A game's switch that is on unless the player turned it off (`key`: false).
 inline bool LoadGameSwitch(uint64_t title_id, const char* key, const std::string& file) {
     if (!title_id) return true;
@@ -984,15 +967,24 @@ inline bool LoadGameSwitch(uint64_t title_id, const char* key, const std::string
 
 inline bool SaveGameSwitch(uint64_t title_id, const char* key, bool enabled, const std::string& file) {
     if (!title_id) return false;
-    Json document = Load(file);
-    document["version"] = 1;
-    auto& game = document["games"][TitleKey(title_id)];
-    if (!game.is_object()) game = Json::object();
+    Json document = LoadForWrite(file);
+    auto& game = GameObject(document, title_id);
     if (enabled) game.erase(key);
     else game[key] = false;
     return Write(document, file);
 }
 } // namespace Settings
+
+// A mod is on unless it is listed, so one added later is used without a visit to the launcher.
+inline std::vector<std::string> LoadDisabledMods(uint64_t title_id, const std::string& file = SettingsFile()) {
+    return Settings::LoadGameList(title_id, "mods_off", file);
+}
+
+inline bool SaveModEnabled(uint64_t title_id, std::string_view name, bool enabled,
+                           const std::string& file = SettingsFile()) {
+    if (name.empty() || name.size() > 255) return false;
+    return Settings::SetGameListEntry(title_id, "mods_off", name, !enabled, file);
+}
 
 // The Library's Mods switch: one switch for all of a game's mods, on unless the player turned it
 // off ("mods": false). The mods' own switches (mods_off) keep their state behind it.
@@ -1018,58 +1010,24 @@ inline bool SaveCheatsEnabled(uint64_t title_id, bool enabled, const std::string
 // The cheats chosen for a game, each as "<mod>#<cheat>" (mods.h). A mod that lists several cheats
 // has them chosen one by one, and none runs until it is chosen.
 inline std::vector<std::string> LoadChosenCheats(uint64_t title_id, const std::string& file = SettingsFile()) {
-    std::vector<std::string> ids;
-    if (!title_id) return ids;
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const Json::json_pointer at("/games/" + Settings::TitleKey(title_id) + "/cheats_on");
-    if (!document.contains(at) || !document.at(at).is_array()) return ids;
-    for (const auto& entry : document.at(at))
-        if (entry.is_string() && std::find(ids.begin(), ids.end(), entry.get<std::string>()) == ids.end())
-            ids.push_back(entry.get<std::string>());
-    return ids;
+    return Settings::LoadGameList(title_id, "cheats_on", file);
 }
 
 inline bool SaveChosenCheats(uint64_t title_id, const std::vector<std::string>& ids,
                              const std::string& file = SettingsFile()) {
-    if (!title_id) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
-    auto& game = document["games"][Settings::TitleKey(title_id)];
-    if (!game.is_object()) game = Settings::Json::object();
-    if (ids.empty()) game.erase("cheats_on");
-    else game["cheats_on"] = ids;
-    return Settings::Write(document, file);
+    return Settings::SaveGameList(title_id, "cheats_on", ids, file);
 }
 
 // The single cheats of mods that also patch the code or replace files, switched off on their own
 // in the Cheats list, each as "<mod>#<cheat>" (cheats.h). They run unless listed, as before the
 // Cheats list had them.
 inline std::vector<std::string> LoadCheatsOff(uint64_t title_id, const std::string& file = SettingsFile()) {
-    std::vector<std::string> keys;
-    if (!title_id) return keys;
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const Json::json_pointer at("/games/" + Settings::TitleKey(title_id) + "/cheats_off");
-    if (!document.contains(at) || !document.at(at).is_array()) return keys;
-    for (const auto& entry : document.at(at))
-        if (entry.is_string() && std::find(keys.begin(), keys.end(), entry.get<std::string>()) == keys.end())
-            keys.push_back(entry.get<std::string>());
-    return keys;
+    return Settings::LoadGameList(title_id, "cheats_off", file);
 }
 
 inline bool SaveCheatOff(uint64_t title_id, std::string_view key, bool off, const std::string& file = SettingsFile()) {
-    if (!title_id || key.empty() || key.size() > 512) return false;
-    auto keys = LoadCheatsOff(title_id, file);
-    keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
-    if (off) keys.emplace_back(key);
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
-    auto& game = document["games"][Settings::TitleKey(title_id)];
-    if (!game.is_object()) game = Settings::Json::object();
-    if (keys.empty()) game.erase("cheats_off");
-    else game["cheats_off"] = keys;
-    return Settings::Write(document, file);
+    if (key.empty() || key.size() > 512) return false;
+    return Settings::SetGameListEntry(title_id, "cheats_off", key, off, file);
 }
 
 inline std::string LoadLastGame(const std::string& file = SettingsFile()) {
@@ -1080,8 +1038,7 @@ inline std::string LoadLastGame(const std::string& file = SettingsFile()) {
 
 inline bool SaveLastGame(std::string_view name, const std::string& file = SettingsFile()) {
     if (!ValidRomPath(name)) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
+    Settings::Json document = Settings::LoadForWrite(file);
     document["library"]["last_game"] = std::string(name);
     return Settings::Write(document, file);
 }
@@ -1104,11 +1061,10 @@ inline std::vector<std::string> LoadRecentGames(const std::string& file = Settin
 inline bool SaveRecentGame(std::string_view name, const std::string& file = SettingsFile()) {
     if (!ValidRomPath(name)) return false;
     auto recent = LoadRecentGames(file);
-    recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
+    std::erase(recent, name);
     recent.insert(recent.begin(), std::string(name));
     if (recent.size() > 8) recent.resize(8);
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
+    Settings::Json document = Settings::LoadForWrite(file);
     document["library"]["recent"] = recent;
     return Settings::Write(document, file);
 }
@@ -1121,8 +1077,7 @@ inline std::string LoadSavedAssetsDir(const std::string& file = SettingsFile()) 
 
 inline bool SaveAssetsDir(std::string_view directory, const std::string& file = SettingsFile()) {
     if (!ValidAssetsDir(directory)) return false;
-    Settings::Json document = Settings::Load(file);
-    document["version"] = 1;
+    Settings::Json document = Settings::LoadForWrite(file);
     document["game_files"] = std::string(directory);
     return Settings::Write(document, file);
 }
