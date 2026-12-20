@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <string_view>
 #include <sys/stat.h>

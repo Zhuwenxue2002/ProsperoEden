@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace pe::ui
 {

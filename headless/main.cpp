@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include "assets_dir.h"
 #include "forwarded_launch.h"
@@ -27,9 +29,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
+#include <vector>
 #include <bit>
 #include <new>
 #include <string>

@@ -5,6 +5,8 @@
 #include <charconv>
 #include <chrono>
 #include <exception>
+#include <future>
+#include <system_error>
 #include <utility>
 
 namespace pe::ui {

@@ -10,10 +10,12 @@
 #include "remote/backends.h"
 #include "remote/save_sync.h"
 #include "save_sync_config.h"
+#include "settings_store.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 namespace {
