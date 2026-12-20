@@ -2,6 +2,14 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.007
+
+Beta 6 updates the Eden core to `8aeb5cdd` (L6). PS5 hardware validation is pending.
+
+- Recent games now retain the subfolder path under `roms/`.
+- Added missing Simplified Chinese shortcut translations and corrected HUD prompts.
+- Reorganized the launcher settings and save handlers.
+
 ## v1.005.006
 
 Beta 5 of the L5 rebuild. PS5 hardware validation is pending for this package.
