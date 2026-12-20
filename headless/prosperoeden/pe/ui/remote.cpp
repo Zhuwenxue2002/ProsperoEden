@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace pe::ui
 {
@@ -110,17 +112,112 @@ void Launcher::remote_cover(Canvas &c, const std::string &path, const Rect &r, f
     cloud(c.list, cx, cy - size * 0.04f, size * 0.60f, th().accent_pale);
 }
 
-const Download *Launcher::download_of(const std::string &key) const
+void DownloadsPage::initialize()
 {
-    for (const Download &download : downloads_)
+    sources = service_.sources();
+    generation_ = sources.generation;
+    queue = service_.downloads();
+}
+
+int DownloadsPage::row_count() const
+{
+    return static_cast<int>(sources.list.size() + queue.size());
+}
+
+void DownloadsPage::reset_rows(int selected)
+{
+    const int count = row_count();
+    rows.reset(count, std::min(selected, std::max(0, count - 1)));
+}
+
+void DownloadsPage::open()
+{
+    queue = service_.downloads();
+    sources = service_.sources();
+    rows.visible = kRowsShown;
+    rows.pitch = kRowPitch;
+    reset_rows(0);
+}
+
+void DownloadsPage::refresh()
+{
+    service_.refresh_sources();
+    sources = service_.sources();
+    refreshing = true;
+}
+
+bool DownloadsPage::poll(float dt)
+{
+    wait_ += dt;
+    elapsed += dt;
+    if (wait_ < kPollSeconds)
+        return false;
+    wait_ = 0.0f;
+    queue = service_.downloads();
+    sources = service_.sources();
+    if (sources.generation != generation_)
+    {
+        generation_ = sources.generation;
+        rescan = true;
+    }
+    const int count = row_count();
+    if (rows.count != count)
+        rows.reset(count, std::min(rows.selected, count - 1));
+    if (!refreshing || std::any_of(sources.list.begin(), sources.list.end(),
+                                   [](const SourceInfo &source) { return source.refreshing; }))
+        return false;
+    refreshing = false;
+    return true;
+}
+
+const Download *DownloadsPage::find(const std::string &key) const
+{
+    for (const Download &download : queue)
         if (!key.empty() && download.key == key)
             return &download;
     return nullptr;
 }
 
+int DownloadsPage::source_index(const Game &game, const Download &download)
+{
+    const auto at = std::find(game.sources.begin(), game.sources.end(), download.source);
+    return at != game.sources.end() ? static_cast<int>(at - game.sources.begin()) : 0;
+}
+
+bool DownloadsPage::cancel(const std::string &key)
+{
+    const bool cancelled = service_.cancel_download(key);
+    queue = service_.downloads();
+    return cancelled;
+}
+
+void DownloadsPage::follow(const Game &game)
+{
+    current = game;
+    file = game.file;
+    following = true;
+    elapsed = 0.0f;
+    const Download *download = find(game.key);
+    fraction.snap(download != nullptr ? share(*download) : 0.0f);
+}
+
+bool DownloadsPage::update_progress(float dt)
+{
+    const Download *shown = following ? find(current.key) : nullptr;
+    if (shown != nullptr)
+    {
+        // Use the file name on the source actually serving the download.
+        if (!shown->file.empty())
+            file = shown->file;
+        fraction.target = share(*shown);
+    }
+    fraction.update(dt, 9.0f);
+    return following && shown == nullptr;
+}
+
 std::string Launcher::remote_state(const Game &game, Color *color) const
 {
-    const Download *download = download_of(game.key);
+    const Download *download = remote_.find(game.key);
     if (download == nullptr)
     {
         // Where it is: its source, or how many have it.
@@ -148,63 +245,38 @@ std::string Launcher::remote_state(const Game &game, Color *color) const
 
 void Launcher::poll_sources(float dt)
 {
-    sources_wait_ += dt;
-    download_time_ += dt;
-    if (sources_wait_ >= kPollSeconds)
+    if (remote_.poll(dt))
     {
-        sources_wait_ = 0.0f;
-        downloads_ = services_.downloads();
-        sources_ = services_.sources();
-        // A source's games, a cover or a downloaded game changed: the Library reads its list again.
-        if (sources_.generation != sources_generation_)
+        int games = 0;
+        std::vector<const SourceInfo *> failed;
+        for (const SourceInfo &source : remote_.sources.list)
         {
-            sources_generation_ = sources_.generation;
-            rescan_ = true;
-        }
-        if (source_rows_.count != source_row_count())
-            source_rows_.reset(source_row_count(), std::min(source_rows_.selected, source_row_count() - 1));
-        // The lists the player asked for are in: what came of them.
-        if (lists_asked_ && std::none_of(sources_.list.begin(), sources_.list.end(),
-                                         [](const SourceInfo &source) { return source.refreshing; }))
-        {
-            lists_asked_ = false;
-            int games = 0;
-            std::vector<const SourceInfo *> failed;
-            for (const SourceInfo &source : sources_.list)
-            {
-                if (source.online)
-                    games += source.games;
-                else
-                    failed.push_back(&source);
-            }
-            if (failed.empty())
-                say(fill(games == 1 ? tr("The game lists are read: {0} game.") : tr("The game lists are read: {0} games."),
-                         {std::to_string(games)}));
-            else if (failed.size() == 1)
-                say(fill(tr("The game list of {0} could not be read."), {failed.front()->name}), true);
+            if (source.online)
+                games += source.games;
             else
-                say(fill(tr("{0} game lists could not be read."), {std::to_string(failed.size())}), true);
+                failed.push_back(&source);
         }
+        if (failed.empty())
+            say(fill(games == 1 ? tr("The game lists are read: {0} game.") : tr("The game lists are read: {0} games."),
+                     {std::to_string(games)}));
+        else if (failed.size() == 1)
+            say(fill(tr("The game list of {0} could not be read."), {failed.front()->name}), true);
+        else
+            say(fill(tr("{0} game lists could not be read."), {std::to_string(failed.size())}), true);
     }
     // The new list once the one being read is in.
-    if (rescan_ && games_loaded_ && !scan_.valid())
+    if (remote_.rescan && library_.loaded && !library_.scanning())
     {
-        rescan_ = false;
+        remote_.rescan = false;
         start_scan();
     }
-    const Download *shown = download_open_ ? download_of(download_game_.key) : nullptr;
-    // The file it comes as: the name it has on the source it comes from.
-    if (shown != nullptr && !shown->file.empty())
-        download_file_ = shown->file;
-    download_fraction_.target = shown != nullptr ? share(*shown) : download_fraction_.target;
-    download_fraction_.update(dt, 9.0f);
-    // The game being played is started once all of it is there.
-    if (download_open_ && modal_ == Modal::download && shown == nullptr && selected_game_.empty())
+    // A game no longer in the queue may have finished or been cancelled.
+    if (remote_.update_progress(dt) && dialogs_.active() == Modal::download && selected_game_.empty())
     {
-        download_open_ = false;
-        modal_ = Modal::none;
-        if (services_.game_exists(download_file_))
-            launch(download_file_, download_game_.name, download_game_.cover);
+        remote_.following = false;
+        dialogs_.close();
+        if (services_.game_exists(remote_.file))
+            launch(remote_.file, remote_.current.name, remote_.current.cover);
         else
             cue(Cue::modal_close); // cancelled in the meantime
     }
@@ -218,20 +290,15 @@ void Launcher::download_from(const Game &game, int source, bool play)
         cue(Cue::error);
         return;
     }
-    downloads_ = services_.downloads();
+    remote_.queue = services_.downloads();
     if (!play)
     {
         say(tr("Added to the downloads. Settings, Downloads shows the queue."));
         cue(Cue::select);
         return;
     }
-    download_game_ = game;
-    download_file_ = game.file;
-    download_open_ = true;
-    download_time_ = 0.0f;
-    const Download *download = download_of(game.key);
-    download_fraction_.snap(download != nullptr ? share(*download) : 0.0f);
-    modal_ = modal_shown_ = Modal::download;
+    remote_.follow(game);
+    dialogs_.show(Modal::download);
     message_.clear();
     cue(Cue::modal_open);
 }
@@ -239,10 +306,9 @@ void Launcher::download_from(const Game &game, int source, bool play)
 void Launcher::play_remote(const Game &game)
 {
     // Already coming: from the source it comes from, now first.
-    if (const Download *download = download_of(game.key))
+    if (const Download *download = remote_.find(game.key))
     {
-        const auto at = std::find(game.sources.begin(), game.sources.end(), download->source);
-        download_from(game, at != game.sources.end() ? static_cast<int>(at - game.sources.begin()) : 0, true);
+        download_from(game, DownloadsPage::source_index(game, *download), true);
         return;
     }
     if (game.sources.size() > 1)
@@ -253,10 +319,9 @@ void Launcher::play_remote(const Game &game)
 
 void Launcher::queue_remote(const Game &game)
 {
-    if (download_of(game.key) != nullptr)
+    if (remote_.find(game.key) != nullptr)
     {
-        const bool cancelled = services_.cancel_download(game.key);
-        downloads_ = services_.downloads();
+        const bool cancelled = remote_.cancel(game.key);
         say(cancelled ? tr("Download cancelled.") : tr("Could not cancel the download."), !cancelled);
         cue(cancelled ? Cue::back : Cue::error);
         return;
@@ -271,12 +336,12 @@ void Launcher::queue_remote(const Game &game)
 
 void Launcher::choose_source(const Game &game, bool play)
 {
-    choice_game_ = game;
-    choice_play_ = play;
+    remote_.choice = game;
+    remote_.play_choice = play;
     open_modal(Modal::source);
-    choice_rows_.visible = kRowsShown;
-    choice_rows_.pitch = kRowPitch;
-    choice_rows_.reset(static_cast<int>(game.sources.size()), 0);
+    remote_.choices.visible = kRowsShown;
+    remote_.choices.pitch = kRowPitch;
+    remote_.choices.reset(static_cast<int>(game.sources.size()), 0);
 }
 
 void Launcher::press_choice(Key key)
@@ -288,14 +353,14 @@ void Launcher::press_choice(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (choice_rows_.move(key == Key::down ? 1 : -1))
+        if (remote_.choices.move(key == Key::down ? 1 : -1))
             cue(Cue::focus);
         return;
     case Key::cross:
     {
-        const Game game = choice_game_;
-        modal_ = Modal::none;
-        download_from(game, choice_rows_.selected, choice_play_);
+        const Game game = remote_.choice;
+        dialogs_.close();
+        download_from(game, remote_.choices.selected, remote_.play_choice);
         return;
     }
     default:
@@ -312,32 +377,32 @@ void Launcher::draw_choice(Canvas &c, float open)
     glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
     text_shrink(c, tr("Download from"), 592.0f, baseline(218.0f, 62.0f, th().size_display), th().size_display,
                 th().title, 736.0f);
-    text_fit(c, choice_game_.name, 592.0f, baseline(291.0f, 32.0f, th().size_small), th().size_small,
+    text_fit(c, remote_.choice.name, 592.0f, baseline(291.0f, 32.0f, th().size_small), th().size_small,
              th().copy, 736.0f);
     text_shrink(c, tr("Several sources have this game. Which one should it come from?"), 592.0f,
                 baseline(328.0f, 34.0f, th().size_small), th().size_small, th().copy, 736.0f);
 
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - choice_rows_.scroll(); };
-    for (int row = choice_rows_.first_row(); row <= choice_rows_.last_row(); ++row)
+    { return kRowsTop + static_cast<float>(row) * kRowPitch - remote_.choices.scroll(); };
+    for (int row = remote_.choices.first_row(); row <= remote_.choices.last_row(); ++row)
     {
-        list.push_opacity(choice_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(remote_.choices.row_alpha(row, kRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
         list.pop_opacity();
     }
     plate_focus(c, row_plate(),
-                {592.0f, kRowsTop + choice_rows_.cursor() - choice_rows_.scroll(), 736.0f, kRowHeight}, 1.0f);
-    for (int row = choice_rows_.first_row(); row <= choice_rows_.last_row(); ++row)
+                {592.0f, kRowsTop + remote_.choices.cursor() - remote_.choices.scroll(), 736.0f, kRowHeight}, 1.0f);
+    for (int row = remote_.choices.first_row(); row <= remote_.choices.last_row(); ++row)
     {
-        if (row >= static_cast<int>(choice_game_.sources.size()))
+        if (row >= static_cast<int>(remote_.choice.sources.size()))
             continue;
-        const std::string &name = choice_game_.sources[static_cast<std::size_t>(row)];
+        const std::string &name = remote_.choice.sources[static_cast<std::size_t>(row)];
         const float top = row_top(row);
-        list.push_opacity(choice_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(remote_.choices.row_alpha(row, kRowHeight));
         // Its name, and where it is under it.
         std::string address;
-        for (const SourceInfo &source : sources_.list)
+        for (const SourceInfo &source : remote_.sources.list)
             if (source.name == name)
                 address = source.address;
         text_fit(c, name, 628.0f, baseline(top + 14.0f, 38.0f, th().size_text), th().size_text, th().value, 664.0f);
@@ -345,7 +410,7 @@ void Launcher::draw_choice(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, choice_rows_, 1340.0f, kWindow.y, kWindow.h);
+    scrollbar(c, remote_.choices, 1340.0f, kWindow.y, kWindow.h);
 
     static constexpr Hint kChoice[] = {
         {Pad::updown, TR("Select")}, {Pad::cross, TR("Download")}, {Pad::circle, TR("Back")}};
@@ -358,36 +423,29 @@ void Launcher::draw_choice(Canvas &c, float open)
 
 void Launcher::press_download(Key key)
 {
-    const Download *download = download_of(download_game_.key);
+    const Download *download = remote_.find(remote_.current.key);
     switch (key)
     {
     case Key::circle:
         // It goes on in the background; the game is not started.
-        download_open_ = false;
+        remote_.following = false;
         close_modal();
         return;
     case Key::square:
         if (download != nullptr)
-        {
-            (void)services_.cancel_download(download_game_.key);
-            downloads_ = services_.downloads();
-        }
-        download_open_ = false;
+            (void)remote_.cancel(remote_.current.key);
+        remote_.following = false;
         say(tr("Download cancelled."));
-        modal_ = Modal::none;
+        dialogs_.close();
         cue(Cue::back);
         return;
     case Key::cross:
         if (download != nullptr && download->state == DownloadState::failed)
         {
             // From the source it came from.
-            const auto at = std::find(download_game_.sources.begin(), download_game_.sources.end(), download->source);
-            (void)services_.download(download_game_,
-                                     at != download_game_.sources.end() ?
-                                         static_cast<int>(at - download_game_.sources.begin()) : 0,
-                                     true);
-            downloads_ = services_.downloads();
-            download_time_ = 0.0f;
+            (void)services_.download(remote_.current, DownloadsPage::source_index(remote_.current, *download), true);
+            remote_.queue = services_.downloads();
+            remote_.elapsed = 0.0f;
             cue(Cue::select);
         }
         return;
@@ -404,7 +462,7 @@ void Launcher::draw_download(Canvas &c, float open)
                         (1.0f - open) * 30.0f * motion());
     glass(c, kPanel, 28.0f, th().panel.with_alpha(0.97f), th().accent.with_alpha(0.38f), 1.8f);
     const float hints = kPanel.y + kPanel.h - 54.0f;
-    const Download *download = download_of(download_game_.key);
+    const Download *download = remote_.find(remote_.current.key);
     const bool failed = download != nullptr && download->state == DownloadState::failed;
     const bool checking = download != nullptr && download->state == DownloadState::verifying;
     const bool running = download != nullptr && (download->state == DownloadState::downloading || checking);
@@ -415,16 +473,16 @@ void Launcher::draw_download(Canvas &c, float open)
     // The game's cover in the ring, the ring filling as it downloads.
     list.circle(kCenterX, kRingY, kRingRadius - kRingWidth, th().base.with_alpha(0.55f));
     list.ring(kCenterX, kRingY, kRingRadius, kRingWidth, th().panel_edge.with_alpha(0.22f));
-    const float amount = tween::clamp01(download_fraction_.value);
+    const float amount = tween::clamp01(remote_.fraction.value);
     if (running || failed)
         arc(list, kCenterX, kRingY, kRingRadius, kRingWidth, -kPi * 0.5f, 2.0f * kPi * amount, accent);
     else
-        arc(list, kCenterX, kRingY, kRingRadius, kRingWidth, download_time_ * 4.2f,
-            kPi * (0.55f + 0.45f * std::sin(download_time_ * 2.1f)), accent);
+        arc(list, kCenterX, kRingY, kRingRadius, kRingWidth, remote_.elapsed * 4.2f,
+            kPi * (0.55f + 0.45f * std::sin(remote_.elapsed * 2.1f)), accent);
     const float art = (kRingRadius - kRingWidth) * 2.0f * 0.70710678f;
-    cover(c, download_game_.cover, {kCenterX - art * 0.5f, kRingY - art * 0.5f, art, art}, 12.0f);
+    cover(c, remote_.current.cover, {kCenterX - art * 0.5f, kRingY - art * 0.5f, art, art}, 12.0f);
 
-    centred(download_game_.name, 506.0f, 46.0f, th().size_heading, th().title);
+    centred(remote_.current.name, 506.0f, 46.0f, th().size_heading, th().title);
     std::string state;
     if (failed)
         state = tr("The download stopped");
@@ -436,7 +494,7 @@ void Launcher::draw_download(Canvas &c, float open)
     {
         // Another game is downloading first.
         std::string other;
-        for (const Download &before : downloads_)
+        for (const Download &before : remote_.queue)
             if (before.state == DownloadState::downloading || before.state == DownloadState::verifying)
                 other = before.name;
         state = other.empty() ? std::string{tr("Waiting to download")} : fill(tr("Waiting for {0}"), {other});
@@ -492,20 +550,10 @@ void Launcher::draw_download(Canvas &c, float open)
 
 // ---------------------------------------------------------------- Settings > Downloads
 
-int Launcher::source_row_count() const
-{
-    // The sources (Cross reads their lists again), then the downloads.
-    return static_cast<int>(sources_.list.size() + downloads_.size());
-}
-
 void Launcher::open_sources()
 {
-    downloads_ = services_.downloads();
-    sources_ = services_.sources();
+    remote_.open();
     open_modal(Modal::sources);
-    source_rows_.visible = kRowsShown;
-    source_rows_.pitch = kRowPitch;
-    source_rows_.reset(source_row_count(), 0);
 }
 
 void Launcher::press_sources(Key key)
@@ -517,7 +565,7 @@ void Launcher::press_sources(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (source_rows_.move(key == Key::down ? 1 : -1))
+        if (remote_.rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -529,42 +577,35 @@ void Launcher::press_sources(Key key)
     default:
         return;
     }
-    const int row = source_rows_.selected;
-    const int sources = static_cast<int>(sources_.list.size());
+    const int row = remote_.rows.selected;
+    const int sources = static_cast<int>(remote_.sources.list.size());
     if (row < sources)
     {
         if (key != Key::cross)
             return;
-        services_.refresh_sources();
-        sources_ = services_.sources();
-        lists_asked_ = true;
+        remote_.refresh();
         say(tr("Reading the game lists..."));
         cue(Cue::select);
         return;
     }
-    if (row - sources >= static_cast<int>(downloads_.size()))
+    if (row - sources >= static_cast<int>(remote_.queue.size()))
         return;
-    const Download download = downloads_[static_cast<std::size_t>(row - sources)];
+    const Download download = remote_.queue[static_cast<std::size_t>(row - sources)];
     if (key == Key::square)
     {
-        const bool cancelled = services_.cancel_download(download.key);
-        downloads_ = services_.downloads();
-        source_rows_.reset(source_row_count(), std::min(row, std::max(0, source_row_count() - 1)));
+        const bool cancelled = remote_.cancel(download.key);
+        remote_.reset_rows(row);
         say(cancelled ? tr("Download cancelled.") : tr("Could not cancel the download."), !cancelled);
         cue(cancelled ? Cue::back : Cue::error);
     }
     else if (download.state == DownloadState::failed)
     {
         // Again, from the source it came from.
-        for (const Game &game : games_)
+        for (const Game &game : library_.games)
             if (game.key == download.key)
-            {
-                const auto at = std::find(game.sources.begin(), game.sources.end(), download.source);
-                (void)services_.download(game, at != game.sources.end() ? static_cast<int>(at - game.sources.begin()) : 0,
-                                         false);
-            }
-        downloads_ = services_.downloads();
-        source_rows_.reset(source_row_count(), std::min(row, std::max(0, source_row_count() - 1)));
+                (void)services_.download(game, DownloadsPage::source_index(game, download), false);
+        remote_.queue = services_.downloads();
+        remote_.reset_rows(row);
         say(tr("Trying again."));
         cue(Cue::select);
     }
@@ -581,23 +622,23 @@ void Launcher::draw_sources(Canvas &c, float open)
                 736.0f);
     text_shrink(c, tr("Games on your network, downloaded when you play them."), 592.0f,
                 baseline(291.0f, 32.0f, th().size_small), th().size_small, th().copy, 736.0f);
-    if (sources_.configured)
+    if (remote_.sources.configured)
         text_shrink(c, fill(tr("Downloads need an FTP server running on the console, on port {0}."),
-                            {std::to_string(sources_.ftp_port)}),
+                            {std::to_string(remote_.sources.ftp_port)}),
                     592.0f, baseline(326.0f, 30.0f, th().size_small), th().size_small, th().meta, 736.0f);
 
-    if (!sources_.configured)
+    if (!remote_.sources.configured)
     {
         // How to set up a source: a file, as with the keys, here with a RomM server (README).
         text_block(c,
                    fill(tr("No download source is set up. Save a file named {0} that lists your sources, as this one "
                            "does with a RomM server, then open this menu again. Downloads need an FTP server running "
                            "on the console, on port {1}."),
-                        {sources_.setup_file, std::to_string(sources_.ftp_port)}),
+                        {remote_.sources.setup_file, std::to_string(remote_.sources.ftp_port)}),
                    592.0f, baseline(332.0f, 34.0f, th().size_text), th().size_text, 34.0f, th().body, 736.0f, 5,
                    kShrink);
-        if (!sources_.error.empty())
-            notice_block(c, sources_.error, 592.0f, baseline(508.0f, 30.0f, th().size_small), th().size_small, 28.0f,
+        if (!remote_.sources.error.empty())
+            notice_block(c, remote_.sources.error, 592.0f, baseline(508.0f, 30.0f, th().size_small), th().size_small, 28.0f,
                          th().warning, 736.0f, 2, true);
         list.bordered_rect({592.0f, 570.0f, 736.0f, 202.0f}, 14.0f, gfx::mix(th().panel, th().row, 0.3f).with_alpha(0.75f), 1.0f,
                            th().row_edge.with_alpha(0.6f));
@@ -616,26 +657,26 @@ void Launcher::draw_sources(Canvas &c, float open)
         return;
     }
 
-    const int sources = static_cast<int>(sources_.list.size());
+    const int sources = static_cast<int>(remote_.sources.list.size());
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - source_rows_.scroll(); };
-    for (int row = source_rows_.first_row(); row <= source_rows_.last_row(); ++row)
+    { return kRowsTop + static_cast<float>(row) * kRowPitch - remote_.rows.scroll(); };
+    for (int row = remote_.rows.first_row(); row <= remote_.rows.last_row(); ++row)
     {
-        list.push_opacity(source_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(remote_.rows.row_alpha(row, kRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
         list.pop_opacity();
     }
     plate_focus(c, row_plate(),
-                {592.0f, kRowsTop + source_rows_.cursor() - source_rows_.scroll(), 736.0f, kRowHeight}, 1.0f);
-    for (int row = source_rows_.first_row(); row <= source_rows_.last_row(); ++row)
+                {592.0f, kRowsTop + remote_.rows.cursor() - remote_.rows.scroll(), 736.0f, kRowHeight}, 1.0f);
+    for (int row = remote_.rows.first_row(); row <= remote_.rows.last_row(); ++row)
     {
         const float top = row_top(row);
-        list.push_opacity(source_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(remote_.rows.row_alpha(row, kRowHeight));
         if (row < sources)
         {
             // A source: its name and state, where it is under it.
-            const SourceInfo &source = sources_.list[static_cast<std::size_t>(row)];
+            const SourceInfo &source = remote_.sources.list[static_cast<std::size_t>(row)];
             const bool warning = !source.online && !source.refreshing && !source.error.empty();
             const std::string state =
                 source.refreshing ? std::string{tr("Reading...")} :
@@ -653,12 +694,12 @@ void Launcher::draw_sources(Canvas &c, float open)
         }
         // The queue is read again in other places too: a row it no longer has stays empty until the
         // rows follow it.
-        if (row - sources >= static_cast<int>(downloads_.size()))
+        if (row - sources >= static_cast<int>(remote_.queue.size()))
         {
             list.pop_opacity();
             continue;
         }
-        const Download &download = downloads_[static_cast<std::size_t>(row - sources)];
+        const Download &download = remote_.queue[static_cast<std::size_t>(row - sources)];
         std::string detail;
         Color tone = th().meta;
         switch (download.state)
@@ -698,29 +739,29 @@ void Launcher::draw_sources(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, source_rows_, 1340.0f, kWindow.y, kWindow.h);
-    if (downloads_.empty() && sources < kRowsShown)
+    scrollbar(c, remote_.rows, 1340.0f, kWindow.y, kWindow.h);
+    if (remote_.queue.empty() && sources < kRowsShown)
         text_block(c, tr("No downloads. In the Library, Square puts a game from a source in the queue."), 592.0f,
                    baseline(kRowsTop + kRowPitch * static_cast<float>(sources) + 10.0f, 30.0f, th().size_small),
                    th().size_small, 30.0f, th().meta, 736.0f, 2, kShrink);
 
     // "Reading the game lists..." stands while they are read; what came of them, as any other
     // message, for a few seconds.
-    if (!message_.empty() && (lists_asked_ || message_age_ < kMessageSeconds))
+    if (!message_.empty() && (remote_.refreshing || message_age_ < kMessageSeconds))
     {
         notice(c, message_, 592.0f, kHints + 7.0f, th().size_small,
                message_warning_ ? th().warning : th().accent_pale, 736.0f, message_warning_);
     }
-    else if (source_rows_.selected < sources)
+    else if (remote_.rows.selected < sources)
     {
         static constexpr Hint kList[] = {{Pad::cross, TR("Read the lists again")}, {Pad::circle, TR("Back")}};
         draw_menu_hints(c, kList, 2, 592.0f, kHints, th().copy, 736.0f);
     }
     else
     {
-        const int at = source_rows_.selected - sources;
-        const bool failed = at < static_cast<int>(downloads_.size()) &&
-                            downloads_[static_cast<std::size_t>(at)].state == DownloadState::failed;
+        const int at = remote_.rows.selected - sources;
+        const bool failed = at < static_cast<int>(remote_.queue.size()) &&
+                            remote_.queue[static_cast<std::size_t>(at)].state == DownloadState::failed;
         static constexpr Hint kFailed[] = {
             {Pad::cross, TR("Try again")}, {Pad::square, TR("Cancel download")}, {Pad::circle, TR("Back")}};
         static constexpr Hint kQueued[] = {{Pad::square, TR("Cancel download")}, {Pad::circle, TR("Back")}};

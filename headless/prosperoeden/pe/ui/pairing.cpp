@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 namespace pe::ui
@@ -49,75 +50,119 @@ std::string minutes(int seconds)
 
 } // namespace
 
-void Launcher::open_sync_setup()
+void PairingPage::open()
 {
-    sync_setup_ = services_.save_sync_setup();
-    pair_servers_ = services_.pair_servers();
-    sync_setup_choosing_ = false;
-    unlink_armed_ = -1;
-    sync_setup_rows_.visible = kRowsShown;
-    sync_setup_rows_.pitch = kRowPitch;
-    sync_setup_rows_.wrap = false;
-    sync_setup_rows_.reset(static_cast<int>(sync_setup_.profiles.size()), 0);
-    open_modal(Modal::sync_setup);
+    setup = service_.save_sync_setup();
+    servers = service_.pair_servers();
+    choosing = false;
+    unlink_armed = -1;
+    rows.visible = kRowsShown;
+    rows.pitch = kRowPitch;
+    rows.wrap = false;
+    rows.reset(static_cast<int>(setup.profiles.size()), 0);
 }
 
-void Launcher::refresh_sync_setup(float dt)
+void PairingPage::refresh(float dt, bool visible)
 {
-    // While Settings shows the save sync's summary, it follows save-sync.json (edited over FTP).
-    sync_setup_wait_ += dt;
-    if (sync_setup_wait_ < kRefreshSeconds || screen_ != Screen::settings || modal_ != Modal::none)
+    // The summary follows edits to save-sync.json over FTP.
+    refresh_wait_ += dt;
+    if (refresh_wait_ < kRefreshSeconds || !visible)
         return;
-    sync_setup_wait_ = 0.0f;
-    sync_setup_ = services_.save_sync_setup();
+    refresh_wait_ = 0.0f;
+    setup = service_.save_sync_setup();
+}
+
+bool PairingPage::begin(int profile_index, int server_index)
+{
+    profile = profile_index;
+    server = server_index;
+    if (!service_.start_pairing(profile, server))
+        return false;
+    status = service_.pairing();
+    elapsed = 0.0f;
+    poll_wait_ = 0.0f;
+    qr = {};
+    qr_address_.clear();
+    return true;
+}
+
+std::optional<Cue> PairingPage::poll(float dt)
+{
+    elapsed += dt;
+    poll_wait_ += dt;
+    if (poll_wait_ < kPollSeconds)
+        return std::nullopt;
+    poll_wait_ = 0.0f;
+    const PairingStage was = status.stage;
+    status = service_.pairing();
+    if (status.address != qr_address_)
+    {
+        qr_address_ = status.address;
+        qr = status.address.empty() ? QrCode{} : make_qr_code(status.address);
+    }
+    if (status.stage != was && status.stage == PairingStage::done)
+        return Cue::notify;
+    if (status.stage != was && status.stage == PairingStage::failed)
+        return Cue::error;
+    return std::nullopt;
+}
+
+bool PairingPage::finish()
+{
+    service_.cancel_pairing();
+    const bool done = status.stage == PairingStage::done;
+    status = {};
+    setup = service_.save_sync_setup();
+    choosing = false;
+    rows.reset(static_cast<int>(setup.profiles.size()), profile);
+    return done;
+}
+
+void Launcher::open_sync_setup()
+{
+    pair_.open();
+    open_modal(Modal::sync_setup);
 }
 
 void Launcher::start_pairing(int profile, int server)
 {
-    sync_setup_profile_ = profile;
-    pair_server_ = server;
-    if (!services_.start_pairing(profile, server))
+    if (!pair_.begin(profile, server))
     {
         // The last one may still be ending; else the profile or the server is gone (sources.json or
         // the profiles changed meanwhile): back to the list as it is now.
         const PairingStage stage = services_.pairing().stage;
         const bool running = stage == PairingStage::asking || stage == PairingStage::waiting;
-        if (modal_ == Modal::pairing)
+        if (dialogs_.active() == Modal::pairing)
             press_pairing(Key::circle);
         say(running ? tr("A pairing is running already.") : tr("The profile or the server is no longer there."), true);
         cue(Cue::error);
         return;
     }
-    pairing_ = services_.pairing();
-    pairing_time_ = 0.0f;
-    pairing_wait_ = 0.0f;
-    pairing_qr_ = {};
-    pairing_qr_text_.clear();
-    modal_ = modal_shown_ = Modal::pairing;
+    dialogs_.show(Modal::pairing);
     message_.clear();
     cue(Cue::modal_open);
 }
 
 void Launcher::press_sync_setup(Key key)
 {
-    const int profiles = static_cast<int>(sync_setup_.profiles.size());
+    const int profiles = static_cast<int>(pair_.setup.profiles.size());
     switch (key)
     {
     case Key::up:
     case Key::down:
-        unlink_armed_ = -1;
-        if (sync_setup_rows_.move(key == Key::down ? 1 : -1))
+        pair_.unlink_armed = -1;
+        if (pair_.rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
         }
         return;
     case Key::circle:
-        if (sync_setup_choosing_)
+        if (pair_.choosing)
         {
             // Back to the profiles.
-            sync_setup_choosing_ = false;
-            sync_setup_rows_.reset(profiles, sync_setup_profile_);
+            pair_.choosing = false;
+            pair_.rows.reset(profiles, pair_.profile);
             cue(Cue::back);
             return;
         }
@@ -125,49 +170,49 @@ void Launcher::press_sync_setup(Key key)
         return;
     case Key::cross:
     {
-        const int row = sync_setup_rows_.selected;
-        if (sync_setup_choosing_)
-            return start_pairing(sync_setup_profile_, row);
+        const int row = pair_.rows.selected;
+        if (pair_.choosing)
+            return start_pairing(pair_.profile, row);
         if (row < 0 || row >= profiles)
             return;
-        if (!sync_setup_.error.empty())
+        if (!pair_.setup.error.empty())
         {
             say(tr("save-sync.json cannot be read: correct it over FTP first."), true);
             cue(Cue::error);
             return;
         }
-        if (pair_servers_.empty())
+        if (pair_.servers.empty())
         {
             say(tr("No server to pair with: add a RomM server to sources.json, or set save-sync.json up over FTP."), true);
             cue(Cue::error);
             return;
         }
-        if (pair_servers_.size() == 1)
+        if (pair_.servers.size() == 1)
             return start_pairing(row, 0);
         // Which server, when several can pair.
-        sync_setup_choosing_ = true;
-        sync_setup_profile_ = row;
-        sync_setup_rows_.reset(static_cast<int>(pair_servers_.size()), 0);
+        pair_.choosing = true;
+        pair_.profile = row;
+        pair_.rows.reset(static_cast<int>(pair_.servers.size()), 0);
         cue(Cue::select);
         return;
     }
     case Key::square:
     {
-        const int row = sync_setup_rows_.selected;
-        if (sync_setup_choosing_ || row < 0 || row >= profiles || !sync_setup_.profiles[static_cast<std::size_t>(row)].linked)
+        const int row = pair_.rows.selected;
+        if (pair_.choosing || row < 0 || row >= profiles || !pair_.setup.profiles[static_cast<std::size_t>(row)].linked)
             return;
-        if (unlink_armed_ != row)
+        if (pair_.unlink_armed != row)
         {
-            unlink_armed_ = row;
+            pair_.unlink_armed = row;
             say(fill(tr("Square again unlinks {0}. Its save data stays on the console and on the server."),
-                     {sync_setup_.profiles[static_cast<std::size_t>(row)].name}));
+                     {pair_.setup.profiles[static_cast<std::size_t>(row)].name}));
             cue(Cue::notify);
             return;
         }
-        unlink_armed_ = -1;
+        pair_.unlink_armed = -1;
         if (services_.unlink_profile(row))
         {
-            sync_setup_ = services_.save_sync_setup();
+            pair_.setup = services_.save_sync_setup();
             say(tr("Unlinked. Its save data is no longer synced."));
             cue(Cue::select);
         }
@@ -190,40 +235,40 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
     list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
                         (1.0f - open) * 26.0f * motion());
     glass(c, kDialog, th().radius_panel, th().panel.with_alpha(0.97f), th().panel_edge.with_alpha(0.66f), 1.6f);
-    const bool choosing = sync_setup_choosing_;
-    const std::string chosen = sync_setup_profile_ < static_cast<int>(sync_setup_.profiles.size()) ?
-                                   sync_setup_.profiles[static_cast<std::size_t>(sync_setup_profile_)].name :
+    const bool choosing = pair_.choosing;
+    const std::string chosen = pair_.profile < static_cast<int>(pair_.setup.profiles.size()) ?
+                                   pair_.setup.profiles[static_cast<std::size_t>(pair_.profile)].name :
                                    std::string{};
     text_shrink(c, choosing ? fill(tr("Pair {0} with"), {chosen}) : std::string{tr("Save sync")}, 592.0f,
                 baseline(218.0f, 62.0f, th().size_display), th().size_display, th().title, 736.0f);
     const bool said = !message_.empty() && message_age_ < 6.0f;
     notice_block(c,
                  said             ? message_ :
-                 !sync_setup_.error.empty() ? fill(tr("save-sync.json cannot be read ({0}). Nothing syncs until it is "
+                 !pair_.setup.error.empty() ? fill(tr("save-sync.json cannot be read ({0}). Nothing syncs until it is "
                                                      "corrected over FTP."),
-                                                  {sync_setup_.error}) :
+                                                  {pair_.setup.error}) :
                  choosing         ? std::string{tr("Several servers can keep the save data. Which one should this "
                                                   "profile use?")} :
                                     std::string{tr("Each profile keeps its save data on a server, as its own user "
                                                    "there. Pair one with Cross: no typing, your phone does the "
                                                    "signing in.")},
                  592.0f, baseline(296.0f, 32.0f, th().size_small), th().size_small, 32.0f,
-                 said && message_warning_ ? th().warning : !sync_setup_.error.empty() ? th().warning : th().copy,
+                 said && message_warning_ ? th().warning : !pair_.setup.error.empty() ? th().warning : th().copy,
                  736.0f, 3, false);
 
     list.push_clip({kWindow.x - 24.0f, kWindow.y - 6.0f, kWindow.w + 48.0f, kWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kRowsTop + static_cast<float>(row) * kRowPitch - sync_setup_rows_.scroll(); };
-    for (int row = sync_setup_rows_.first_row(); row <= sync_setup_rows_.last_row(); ++row)
+    { return kRowsTop + static_cast<float>(row) * kRowPitch - pair_.rows.scroll(); };
+    for (int row = pair_.rows.first_row(); row <= pair_.rows.last_row(); ++row)
     {
-        list.push_opacity(sync_setup_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(pair_.rows.row_alpha(row, kRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kRowHeight});
         list.pop_opacity();
     }
-    if (sync_setup_rows_.count > 0)
+    if (pair_.rows.count > 0)
         plate_focus(c, row_plate(),
-                    {592.0f, kRowsTop + sync_setup_rows_.cursor() - sync_setup_rows_.scroll(), 736.0f, kRowHeight}, 1.0f);
-    for (int row = sync_setup_rows_.first_row(); row <= sync_setup_rows_.last_row(); ++row)
+                    {592.0f, kRowsTop + pair_.rows.cursor() - pair_.rows.scroll(), 736.0f, kRowHeight}, 1.0f);
+    for (int row = pair_.rows.first_row(); row <= pair_.rows.last_row(); ++row)
     {
         const float top = row_top(row);
         std::string title;
@@ -233,16 +278,16 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
         Color state_tone = th().meta;
         if (choosing)
         {
-            if (row >= static_cast<int>(pair_servers_.size()))
+            if (row >= static_cast<int>(pair_.servers.size()))
                 continue;
-            title = pair_servers_[static_cast<std::size_t>(row)].name;
-            line = pair_servers_[static_cast<std::size_t>(row)].address;
+            title = pair_.servers[static_cast<std::size_t>(row)].name;
+            line = pair_.servers[static_cast<std::size_t>(row)].address;
         }
         else
         {
-            if (row >= static_cast<int>(sync_setup_.profiles.size()))
+            if (row >= static_cast<int>(pair_.setup.profiles.size()))
                 continue;
-            const SaveSyncProfile &profile = sync_setup_.profiles[static_cast<std::size_t>(row)];
+            const SaveSyncProfile &profile = pair_.setup.profiles[static_cast<std::size_t>(row)];
             title = profile.name;
             if (!profile.note.empty())
             {
@@ -258,7 +303,7 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
             if (profile.current)
                 title += "  ·  " + std::string{tr("playing")};
         }
-        list.push_opacity(sync_setup_rows_.row_alpha(row, kRowHeight));
+        list.push_opacity(pair_.rows.row_alpha(row, kRowHeight));
         const float taken = state.empty() ? 0.0f :
                                             text(c, state, 1292.0f, baseline(top + 14.0f, 38.0f, th().size_small), th().size_small,
                                                  state_tone, Align::right);
@@ -268,10 +313,10 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, sync_setup_rows_, 1340.0f, kWindow.y, kWindow.h);
+    scrollbar(c, pair_.rows, 1340.0f, kWindow.y, kWindow.h);
 
-    const bool linked = !choosing && sync_setup_rows_.selected < static_cast<int>(sync_setup_.profiles.size()) &&
-                        sync_setup_.profiles[static_cast<std::size_t>(sync_setup_rows_.selected)].linked;
+    const bool linked = !choosing && pair_.rows.selected < static_cast<int>(pair_.setup.profiles.size()) &&
+                        pair_.setup.profiles[static_cast<std::size_t>(pair_.rows.selected)].linked;
     static constexpr Hint kProfileHints[] = {
         {Pad::updown, TR("Select")}, {Pad::cross, TR("Pair")}, {Pad::circle, TR("Back")}};
     static constexpr Hint kLinkedHints[] = {{Pad::updown, TR("Select")},
@@ -290,48 +335,20 @@ void Launcher::draw_sync_setup(Canvas &c, float open)
     list.pop_opacity();
 }
 
-void Launcher::poll_pairing(float dt)
-{
-    if (modal_ != Modal::pairing)
-        return;
-    pairing_time_ += dt;
-    pairing_wait_ += dt;
-    if (pairing_wait_ < kPollSeconds)
-        return;
-    pairing_wait_ = 0.0f;
-    const PairingStage was = pairing_.stage;
-    pairing_ = services_.pairing();
-    if (pairing_.address != pairing_qr_text_)
-    {
-        pairing_qr_text_ = pairing_.address;
-        pairing_qr_ = pairing_.address.empty() ? QrCode{} : make_qr_code(pairing_.address);
-    }
-    if (pairing_.stage != was && pairing_.stage == PairingStage::done)
-        cue(Cue::notify);
-    else if (pairing_.stage != was && pairing_.stage == PairingStage::failed)
-        cue(Cue::error);
-}
-
 void Launcher::press_pairing(Key key)
 {
-    const bool over = pairing_.stage == PairingStage::done || pairing_.stage == PairingStage::failed;
-    if (key == Key::cross && pairing_.stage == PairingStage::failed)
+    const bool over = pair_.status.stage == PairingStage::done || pair_.status.stage == PairingStage::failed;
+    if (key == Key::cross && pair_.status.stage == PairingStage::failed)
     {
         // Once more, with a new code.
         services_.cancel_pairing();
-        start_pairing(sync_setup_profile_, pair_server_);
+        start_pairing(pair_.profile, pair_.server);
         return;
     }
     if (key == Key::circle || (key == Key::cross && over))
     {
-        services_.cancel_pairing();
-        const bool done = pairing_.stage == PairingStage::done;
-        pairing_ = {};
-        // Back to Settings > Save sync, as it is now.
-        sync_setup_ = services_.save_sync_setup();
-        sync_setup_choosing_ = false;
-        sync_setup_rows_.reset(static_cast<int>(sync_setup_.profiles.size()), sync_setup_profile_);
-        modal_ = modal_shown_ = Modal::sync_setup;
+        const bool done = pair_.finish();
+        dialogs_.show(Modal::sync_setup);
         if (done)
             say(tr("Paired. The profile's save data syncs from now on."));
         cue(Cue::back);
@@ -345,38 +362,38 @@ void Launcher::draw_pairing(Canvas &c, float open)
     list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
                         (1.0f - open) * 26.0f * motion());
     glass(c, kPairPanel, 28.0f, th().panel.with_alpha(0.98f), th().accent.with_alpha(0.38f), 1.8f);
-    text_shrink(c, fill(tr("Pair {0}"), {pairing_.profile}), kPairPanel.x + 48.0f,
+    text_shrink(c, fill(tr("Pair {0}"), {pair_.status.profile}), kPairPanel.x + 48.0f,
                 baseline(kPairPanel.y + 34.0f, 62.0f, th().size_display), th().size_display, th().title,
                 kPairPanel.w - 96.0f);
-    text_fit(c, fill(tr("with {0}"), {pairing_.server}), kPairPanel.x + 48.0f, baseline(kPairPanel.y + 98.0f, 32.0f, th().size_small),
+    text_fit(c, fill(tr("with {0}"), {pair_.status.server}), kPairPanel.x + 48.0f, baseline(kPairPanel.y + 98.0f, 32.0f, th().size_small),
              th().size_small, th().copy, kPairPanel.w - 96.0f);
 
     // The QR code: dark modules on white, with the quiet zone it needs around it. Once it is
     // over, it fades: there is nothing to scan any more.
-    const bool live = pairing_.stage == PairingStage::waiting || pairing_.stage == PairingStage::asking ||
-                      pairing_.stage == PairingStage::idle;
+    const bool live = pair_.status.stage == PairingStage::waiting || pair_.status.stage == PairingStage::asking ||
+                      pair_.status.stage == PairingStage::idle;
     list.push_opacity(live ? 1.0f : 0.12f);
     list.rounded_rect(kQrBox, 18.0f, Color{1.0f, 1.0f, 1.0f, 1.0f});
-    if (pairing_qr_.size > 0)
+    if (pair_.qr.size > 0)
     {
         const int quiet = 4;
-        const float module = std::floor((kQrBox.w - 24.0f) / static_cast<float>(pairing_qr_.size + 2 * quiet));
-        const float side = module * static_cast<float>(pairing_qr_.size);
+        const float module = std::floor((kQrBox.w - 24.0f) / static_cast<float>(pair_.qr.size + 2 * quiet));
+        const float side = module * static_cast<float>(pair_.qr.size);
         // On whole pixels: no seams between the modules.
         const float x0 = std::floor(kQrBox.x + (kQrBox.w - side) * 0.5f);
         const float y0 = std::floor(kQrBox.y + (kQrBox.h - side) * 0.5f);
         const Color ink = Color{0.067f, 0.067f, 0.067f, 1.0f};
-        for (int y = 0; y < pairing_qr_.size; ++y)
-            for (int x = 0; x < pairing_qr_.size;)
+        for (int y = 0; y < pair_.qr.size; ++y)
+            for (int x = 0; x < pair_.qr.size;)
             {
-                if (!pairing_qr_.at(x, y))
+                if (!pair_.qr.at(x, y))
                 {
                     ++x;
                     continue;
                 }
                 // A run of dark modules as one rectangle.
                 int end = x;
-                while (end < pairing_qr_.size && pairing_qr_.at(end, y))
+                while (end < pair_.qr.size && pair_.qr.at(end, y))
                     ++end;
                 list.rounded_rect({x0 + module * static_cast<float>(x), y0 + module * static_cast<float>(y),
                                    module * static_cast<float>(end - x), module + 0.5f},
@@ -387,8 +404,8 @@ void Launcher::draw_pairing(Canvas &c, float open)
     else
     {
         // Asking the server for a code: a turning arc where the code will be.
-        arc(list, kQrBox.x + kQrBox.w * 0.5f, kQrBox.y + kQrBox.h * 0.5f, 60.0f, 8.0f, pairing_time_ * 4.2f,
-            3.14159265f * (0.55f + 0.45f * std::sin(pairing_time_ * 2.1f)), th().accent_deep);
+        arc(list, kQrBox.x + kQrBox.w * 0.5f, kQrBox.y + kQrBox.h * 0.5f, 60.0f, 8.0f, pair_.elapsed * 4.2f,
+            3.14159265f * (0.55f + 0.45f * std::sin(pair_.elapsed * 2.1f)), th().accent_deep);
     }
     list.pop_opacity();
 
@@ -401,7 +418,7 @@ void Launcher::draw_pairing(Canvas &c, float open)
         notice_block(c, value, x + 40.0f, baseline(top, 34.0f, th().size_small), th().size_small, 30.0f, th().copy,
                      width - 40.0f, 2, false);
     };
-    switch (pairing_.stage)
+    switch (pair_.status.stage)
     {
     case PairingStage::idle:
     case PairingStage::asking:
@@ -410,30 +427,30 @@ void Launcher::draw_pairing(Canvas &c, float open)
         break;
     case PairingStage::waiting:
         step("1", tr("Scan the code with your phone, or open the address below."), 340.0f);
-        step("2", fill(tr("Sign in to {0} as the user this profile's save data belongs to."), {pairing_.server}), 416.0f);
+        step("2", fill(tr("Sign in to {0} as the user this profile's save data belongs to."), {pair_.status.server}), 416.0f);
         step("3", tr("Check that the code there is this one, and approve."), 492.0f);
-        text(c, spaced(pairing_.code), x + 40.0f, baseline(556.0f, 72.0f, th().size_display), th().size_display,
+        text(c, spaced(pair_.status.code), x + 40.0f, baseline(556.0f, 72.0f, th().size_display), th().size_display,
              th().title, Align::left, 6.0f);
-        text_fit(c, pairing_.address, x + 40.0f, baseline(636.0f, 30.0f, th().size_small), th().size_small, th().meta,
+        text_fit(c, pair_.status.address, x + 40.0f, baseline(636.0f, 30.0f, th().size_small), th().size_small, th().meta,
                  width - 40.0f);
-        text_fit(c, fill(tr("Waiting for the approval  ·  the code works {0} more"), {minutes(pairing_.seconds_left)}),
+        text_fit(c, fill(tr("Waiting for the approval  ·  the code works {0} more"), {minutes(pair_.status.seconds_left)}),
                  x + 40.0f, baseline(684.0f, 30.0f, th().size_small), th().size_small, th().accent_pale, width - 40.0f);
         break;
     case PairingStage::done:
         text_shrink(c, tr("Paired"), x, baseline(360.0f, 52.0f, th().size_heading), th().size_heading, th().accent, width);
         notice_block(c,
-                     pairing_.user.empty() ?
+                     pair_.status.user.empty() ?
                          std::string{tr("The profile's save data syncs with the server from now on.")} :
-                         fill(tr("The profile's save data syncs as {0} from now on."), {pairing_.user}),
+                         fill(tr("The profile's save data syncs as {0} from now on."), {pair_.status.user}),
                      x, baseline(424.0f, 32.0f, th().size_small), th().size_small, 32.0f, th().copy, width, 3, false);
         break;
     case PairingStage::failed:
         text_shrink(c, tr("Not paired"), x, baseline(360.0f, 52.0f, th().size_heading), th().size_heading,
                     th().warning, width);
         notice_block(c,
-                     pairing_.denied  ? std::string{tr("It was declined on the server.")} :
-                     pairing_.expired ? std::string{tr("Nobody approved the code in time.")} :
-                                        pairing_.error,
+                     pair_.status.denied  ? std::string{tr("It was declined on the server.")} :
+                     pair_.status.expired ? std::string{tr("Nobody approved the code in time.")} :
+                                        pair_.status.error,
                      x, baseline(424.0f, 32.0f, th().size_small), th().size_small, 32.0f, th().warning, width, 3, false);
         break;
     }
@@ -442,9 +459,9 @@ void Launcher::draw_pairing(Canvas &c, float open)
     static constexpr Hint kDone[] = {{Pad::cross, TR("Done")}};
     static constexpr Hint kFailed[] = {{Pad::cross, TR("Try again")}, {Pad::circle, TR("Back")}};
     const float hints = kPairPanel.y + kPairPanel.h - 54.0f;
-    if (pairing_.stage == PairingStage::done)
+    if (pair_.status.stage == PairingStage::done)
         draw_menu_hints(c, kDone, 1, x, hints, th().copy, width);
-    else if (pairing_.stage == PairingStage::failed)
+    else if (pair_.status.stage == PairingStage::failed)
         draw_menu_hints(c, kFailed, 2, x, hints, th().copy, width);
     else
         draw_menu_hints(c, kWaiting, 1, x, hints, th().copy, width);

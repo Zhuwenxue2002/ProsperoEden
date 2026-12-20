@@ -47,8 +47,7 @@ void sync_update_view() {
 }
 void retain_update_view() {
     if(!custom_update_view || !pack || pack->id!=updates_id) return;
-    call(*pack,"shutdown");
-    write_json(data_root+"/config/launcher-state/"+pack->id+".json",pack->state);
+    shutdown_pack();
     pack->live=false;
     pack->audio_fence=mixer?mixer->stop_all_fenced():0;
     retained_update_view=std::move(pack);

@@ -29,7 +29,8 @@ assert derived == original.replace(
 main = (root / 'headless/main.cpp').read_text()
 assert main.index('Performance::PlatformChecks()') < main.index('Common::Log::Initialize()')
 # Periodic sampling is allowed only in the explicit development profile branch.
-development_wait = main.split('#ifdef EDEN_DEV_PROFILE\n                        for ', 1)[1].split('#elif defined(EDEN_DEV_ROM_ID)', 1)[0]
+wait = main.split('void WaitForGame(', 1)[1].split('bool WaitForExit(', 1)[0]
+development_wait = wait.split('#ifdef EDEN_DEV_PROFILE', 1)[1].split('#elif defined(EDEN_DEV_ROM_ID)', 1)[0]
 assert main.count('Performance::Snapshot()') == development_wait.count('Performance::Snapshot()') == 1
 assert 'completion->wake.wait(lock,' in main
 assert 'completion->wake.wait(lock, completed);' in main

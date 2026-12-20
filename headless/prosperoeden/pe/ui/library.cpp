@@ -6,13 +6,15 @@
 
 #include "pe/core/log.hpp"
 
-#include <cctype>
-#include <cmath>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <exception>
+#include <future>
 #include <string>
+#include <utility>
 
 namespace pe::ui
 {
@@ -63,21 +65,6 @@ constexpr const char *kKindNames[] = {TR("Console mode"), TR("Video"),    TR("Pe
 // The mod Eden makes of a game's cheats folder (headless/mods.h), named in the player's language.
 constexpr const char *kCheatsFolder = TR("Cheats folder");
 
-// How many settings a game has of its own.
-int changes_of(const GameSettings &game)
-{
-    return (game.renderer >= 0) + (game.resolution >= 0) + (game.filter >= 0) + (game.astc >= 0) +
-           (game.refresh >= 0) + (game.hud >= 0) + (game.hud_size >= 0) + (game.hud_corner >= 0) +
-           (game.post_processing >= 0) + (game.frame_gen >= 0) + (game.frame_gen_target >= 0) +
-           (game.frame_gen_multiplier >= 0) +
-           static_cast<int>(std::count_if(game.performance.begin(), game.performance.end(),
-                                          [](int value) { return value >= 0; })) +
-           (game.speed_limit >= 0) + (game.slow_speed >= 0) + (game.turbo_speed >= 0) +
-           (game.volume >= 0) + (game.mute >= 0) + (game.vibration >= 0) + (game.own_mapping ? 1 : 0) +
-           (game.controller >= 0) + (game.rng_seed >= 0) + (game.language >= 0) +
-           (game.rtc_enabled ? 1 : 0) + (game.rtc_offset_minutes != 0 ? 1 : 0);
-}
-
 // "3 changed", or that the game follows Settings.
 std::string changes_text(int changes)
 {
@@ -86,10 +73,45 @@ std::string changes_text(int changes)
 
 } // namespace
 
+void LibraryPage::start_scan(LibraryService &service)
+{
+    if (!scanning())
+        scan_ = std::async(std::launch::async, [&service] { return service.games(); });
+}
+
+void LibraryPage::wait_for_scan() const
+{
+    if (scanning())
+        scan_.wait();
+}
+
+std::optional<std::vector<Game>> LibraryPage::take_scan(bool wait)
+{
+    if (!scanning() || (!wait && scan_.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+        return std::nullopt;
+    return scan_.get();
+}
+
 void Launcher::start_scan()
 {
-    if (!scan_.valid() && home_.setup_ready)
-        scan_ = std::async(std::launch::async, [this] { return services_.games(); });
+    if (home_.info.setup_ready)
+        library_.start_scan(services_);
+}
+
+void LibraryPage::update(float dt, float cursor_spring)
+{
+    list.update(dt);
+    grid_rows.update(dt);
+    grid_x.update(dt, cursor_spring);
+    grid_y.update(dt, cursor_spring);
+    mode.target = docked ? 0.0f : 1.0f;
+    mode.update(dt, 22.0f);
+    const bool mods_on = list.selected >= 0 && list.selected < static_cast<int>(games.size()) &&
+                         selected().mods_enabled;
+    mods_switch.target = mods_on ? 1.0f : 0.0f;
+    mods_switch.update(dt, 22.0f);
+    detail.target = 1.0f;
+    detail.update(dt, 14.0f);
 }
 
 // A game's name as it is shown: with the characters a font has, the launcher's own or the
@@ -117,131 +139,118 @@ static std::string shown_name(const gfx::Font *font, const std::string &name, co
 
 void Launcher::finish_scan(bool wait)
 {
-    if (!scan_.valid())
-        return;
-    if (!wait && scan_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        return;
     try
     {
-        apply_games(scan_.get());
+        if (auto games = library_.take_scan(wait))
+            apply_games(std::move(*games));
     }
     catch (const std::exception &error)
     {
         sys::log("game list: %s", error.what());
-        games_loaded_ = true; // the list stays as it was
+        library_.loaded = true; // the list stays as it was
     }
+}
+
+std::string LibraryPage::selected_file() const
+{
+    return list.selected < static_cast<int>(games.size()) ? selected().file : std::string{};
+}
+
+void LibraryPage::restore_selection(const std::string &file, int fallback)
+{
+    const int count = static_cast<int>(games.size());
+    int index = std::min(fallback, std::max(0, count - 1));
+    for (int i = 0; i < count; ++i)
+        if (games[static_cast<std::size_t>(i)].file == file)
+            index = i;
+    list.reset(count, index);
 }
 
 void Launcher::apply_games(std::vector<Game> games)
 {
     // The same games in the same order (the usual case) keep the list where it is; otherwise
     // the selection follows its game.
-    bool same = games_loaded_ && games.size() == games_.size();
+    bool same = library_.loaded && games.size() == library_.games.size();
     for (std::size_t i = 0; same && i < games.size(); ++i)
-        same = games[i].file == games_[i].file;
-    const std::string selected = library_.selected < static_cast<int>(games_.size()) ?
-                                     games_[static_cast<std::size_t>(library_.selected)].file :
-                                     std::string{};
-    games_ = std::move(games);
-    for (Game &game : games_)
+        same = games[i].file == library_.games[i].file;
+    const std::string selected = library_.selected_file();
+    library_.games = std::move(games);
+    for (Game &game : library_.games)
         game.name = shown_name(fonts_.font, game.name, game.file);
-    games_loaded_ = true;
-    for (Game &game : games_)
+    library_.loaded = true;
+    for (Game &game : library_.games)
         if (game.title_id != 0)
             count_mods(game, game_mods(game.title_id));
     if (!same)
     {
-        int index = 0;
-        for (int i = 0; i < static_cast<int>(games_.size()); ++i)
-            if (games_[static_cast<std::size_t>(i)].file == selected)
-                index = i;
-        library_.reset(static_cast<int>(games_.size()), index);
-        refresh_selected_game();
-        mode_.snap(selected_docked_ ? 0.0f : 1.0f);
+        library_.restore_selection(selected, 0);
+        library_.refresh_selection(services_, nav_);
+        library_.mode.snap(library_.docked ? 0.0f : 1.0f);
     }
-    name_home_games();
-}
-
-void Launcher::name_home_games()
-{
-    // Games carry their own names; until one has been read the home screen names it by its file.
-    for (const Game &game : games_)
-    {
-        if (game.file == home_.last_file)
-            home_.last_title = game.name;
-        for (Recent &recent : home_.recents)
-            if (recent.file == game.file)
-                recent.title = game.name;
-    }
+    home_.name_games(library_.games);
 }
 
 void Launcher::read_home()
 {
     // home() takes the metadata reader's lock, which a scan holds for its whole run: say the text
     // is stale and let the frame update read it once the scan is done, rather than stop the frame.
-    if (scan_.valid())
+    if (library_.scanning())
     {
-        home_text_stale_ = true;
+        home_.text_stale = true;
         return;
     }
-    home_ = services_.home();
-    home_.last_title = shown_name(fonts_.font, home_.last_title, home_.last_file);
-    for (Recent &recent : home_.recents)
+    home_.info = services_.home();
+    home_.info.last_title = shown_name(fonts_.font, home_.info.last_title, home_.info.last_file);
+    for (Recent &recent : home_.info.recents)
         recent.title = shown_name(fonts_.font, recent.title, recent.file);
-    if (home_.last_title_id == 0)
+    if (home_.info.last_title_id == 0)
         return;
-    const std::vector<Mod> mods = game_mods(home_.last_title_id);
-    home_.last_mods = static_cast<int>(mods.size());
+    const std::vector<Mod> mods = game_mods(home_.info.last_title_id);
+    home_.info.last_mods = static_cast<int>(mods.size());
     // With the game's Mods switch off none of them is on.
-    const bool enabled = mods.empty() || services_.mods_enabled(home_.last_title_id);
-    home_.last_mods_on = !enabled ? 0 : static_cast<int>(
+    const bool enabled = mods.empty() || services_.mods_enabled(home_.info.last_title_id);
+    home_.info.last_mods_on = !enabled ? 0 : static_cast<int>(
         std::count_if(mods.begin(), mods.end(), [](const Mod &mod) { return mod.enabled; }));
 }
 
 void Launcher::check_games_present()
 {
     // The home screen: its game, or one of its recent ones, is gone. Its focus stays where it can.
-    if (screen_ == Screen::home && modal_ == Modal::none)
+    if (nav_.screen == Screen::home && dialogs_.active() == Modal::none)
     {
-        bool gone = home_.last_exists && !services_.game_exists(home_.last_file);
-        for (const Recent &recent : home_.recents)
+        bool gone = home_.info.last_exists && !services_.game_exists(home_.info.last_file);
+        for (const Recent &recent : home_.info.recents)
             gone = gone || !services_.game_exists(recent.file);
         if (gone)
         {
             read_home();
-            const int recents = static_cast<int>(home_.recents.size());
+            const int recents = static_cast<int>(home_.info.recents.size());
             // (2..9 are recent games, 10 is "view all", 1 is game settings: home.cpp.)
-            if (home_focus_ >= 2 && home_focus_ < 10 && home_focus_ - 2 >= recents)
-                home_focus_ = recents > 0 ? 1 + recents : 10;
-            if (home_focus_ == 1 && !home_.last_exists)
-                home_focus_ = 0;
+            if (home_.focus >= 2 && home_.focus < 10 && home_.focus - 2 >= recents)
+                home_.focus = recents > 0 ? 1 + recents : 10;
+            if (home_.focus == 1 && !home_.info.last_exists)
+                home_.focus = 0;
         }
     }
     // The Library's list, whatever screen shows: a game's own dialogs stay with their game.
-    if (modal_ == Modal::none)
+    if (dialogs_.active() == Modal::none)
         drop_missing_games();
 }
 
 bool Launcher::drop_missing_games()
 {
-    if (!games_loaded_)
+    if (!library_.loaded)
         return false;
-    const std::string selected =
-        library_.selected < static_cast<int>(games_.size()) ? games_[static_cast<std::size_t>(library_.selected)].file :
-                                                              std::string{};
+    const std::string selected = library_.selected_file();
     // A game on download sources has no file yet: it leaves when their lists do not have it.
-    const auto gone = std::remove_if(games_.begin(), games_.end(), [this](const Game &game)
+    const auto gone = std::remove_if(library_.games.begin(), library_.games.end(), [this](const Game &game)
                                      { return !game.remote && !services_.game_exists(game.file); });
-    if (gone == games_.end())
+    if (gone == library_.games.end())
         return false;
-    games_.erase(gone, games_.end());
+    library_.games.erase(gone, library_.games.end());
     // The selection stays on its game, or on the one that took its place.
-    int index = std::min(library_.selected, std::max(0, static_cast<int>(games_.size()) - 1));
-    for (int i = 0; i < static_cast<int>(games_.size()); ++i)
-        if (games_[static_cast<std::size_t>(i)].file == selected)
-            index = i;
-    library_.reset(static_cast<int>(games_.size()), index);
-    refresh_selected_game();
+    library_.restore_selection(selected, library_.list.selected);
+    library_.refresh_selection(services_, nav_);
     return true;
 }
 
@@ -254,31 +263,31 @@ void Launcher::count_mods(Game &game, const std::vector<Mod> &mods)
     game.mods_on = !game.mods_enabled ? 0 : static_cast<int>(
         std::count_if(mods.begin(), mods.end(), [](const Mod &mod) { return mod.enabled; }));
     // The home screen says the same of its game.
-    if (game.file == home_.last_file && home_.last_title_id != 0)
+    if (game.file == home_.info.last_file && home_.info.last_title_id != 0)
     {
-        home_.last_mods = game.mods;
-        home_.last_mods_on = game.mods_on;
+        home_.info.last_mods = game.mods;
+        home_.info.last_mods_on = game.mods_on;
     }
 }
 
 std::vector<Mod> Launcher::game_mods(std::uint64_t title_id)
 {
     std::vector<Mod> mods = services_.mods(title_id);
-    mods.erase(std::remove_if(mods.begin(), mods.end(), [](const Mod &mod) { return mod.cheats_only; }), mods.end());
+    std::erase_if(mods, [](const Mod &mod) { return mod.cheats_only; });
     return mods;
 }
 
 void Launcher::read_mods(Game &game)
 {
-    mods_ = game_mods(game.title_id);
-    count_mods(game, mods_);
-    read_cheats(game);
+    game_.mods = game_mods(game.title_id);
+    count_mods(game, game_.mods);
+    game_.read_cheats(services_, game.title_id);
 }
 
-void Launcher::read_cheats(const Game &game)
+void GamePage::read_cheats(LibraryService &service, std::uint64_t title_id)
 {
-    cheats_ = services_.cheats(game.title_id);
-    cheats_enabled_ = services_.cheats_enabled(game.title_id);
+    cheats = service.cheats(title_id);
+    cheats_enabled = service.cheats_enabled(title_id);
 }
 
 std::string Launcher::addons_line(const std::string &addons, int mods, int mods_on, bool brief)
@@ -305,7 +314,7 @@ std::string Launcher::hertz(int refresh)
 
 void Launcher::enter_library()
 {
-    if (games_loaded_)
+    if (library_.loaded)
     {
         // Games copied to the console since the list was read appear in a moment; games taken
         // away leave it at once.
@@ -318,177 +327,187 @@ void Launcher::enter_library()
         start_scan();
         finish_scan(true);
     }
-    library_.wrap = false;
-    library_.reset(static_cast<int>(games_.size()), 0);
-    refresh_selected_game();
-    sync_grid(true);
-    detail_.snap(1.0f);
-    mode_.snap(selected_docked_ ? 0.0f : 1.0f);
+    library_.list.wrap = false;
+    library_.list.reset(static_cast<int>(library_.games.size()), 0);
+    library_.refresh_selection(services_, nav_);
+    library_.sync_grid(true, nav_);
+    library_.detail.snap(1.0f);
+    library_.mode.snap(library_.docked ? 0.0f : 1.0f);
 }
 
-void Launcher::refresh_selected_game()
+void LibraryPage::refresh_selection(SettingsService &settings, const Navigation &nav)
 {
-    const std::uint64_t id =
-        games_.empty() ? 0 : games_[static_cast<std::size_t>(library_.selected)].title_id;
-    selected_docked_ = id == 0 || services_.docked(id);
+    const std::uint64_t id = games.empty() ? 0 : selected().title_id;
+    docked = id == 0 || settings.docked(id);
     // Its Mods switch shows its state at once; it only animates when changed.
-    mods_switch_.snap(!games_.empty() && games_[static_cast<std::size_t>(library_.selected)].mods_enabled ?
-                          1.0f : 0.0f);
-    detail_.value = 0.0f;
-    detail_.velocity = 0.0f;
+    mods_switch.snap(!games.empty() && selected().mods_enabled ? 1.0f : 0.0f);
+    detail.value = 0.0f;
+    detail.velocity = 0.0f;
     // What it has of its own is read once the selection rests (read_selected_details).
-    selected_read_ = false;
-    selected_changes_ = 0;
-    selected_session_.clear();
-    sync_grid(false);
+    details_read = false;
+    changes = 0;
+    session.clear();
+    sync_grid(false, nav);
 }
 
-void Launcher::sync_grid(bool snap)
+void LibraryPage::sync_grid(bool snap, const Navigation &nav)
 {
-    const int count = static_cast<int>(games_.size());
+    const int count = static_cast<int>(games.size());
     const int rows = (count + kColumns - 1) / kColumns;
-    const int row = count > 0 ? library_.selected / kColumns : 0;
+    const int row = count > 0 ? list.selected / kColumns : 0;
     const bool panel = th().top_nav;
-    grid_rows_.visible = panel ? 3 : 2;
-    grid_rows_.pitch = panel ? 248.0f : kCellPitchY;
-    grid_rows_.wrap = false;
-    if (snap || grid_rows_.count != rows)
-        grid_rows_.reset(rows, row);
+    grid_rows.visible = panel ? 3 : 2;
+    grid_rows.pitch = panel ? 248.0f : kCellPitchY;
+    grid_rows.wrap = false;
+    if (snap || grid_rows.count != rows)
+        grid_rows.reset(rows, row);
     else
-        grid_rows_.select(row);
-    grid_x_.target = static_cast<float>(count > 0 ? library_.selected % kColumns : 0) * kCellPitchX;
-    grid_y_.target = static_cast<float>(row) * kCellPitchY;
+        grid_rows.select(row);
+    grid_x.target = static_cast<float>(count > 0 ? list.selected % kColumns : 0) * kCellPitchX;
+    grid_y.target = static_cast<float>(row) * kCellPitchY;
     // The highlight glides only where it can be seen doing it.
-    if (snap || screen_ != Screen::library || transition_.running)
+    if (snap || nav.screen != Screen::library || nav.transition.running)
     {
-        grid_x_.snap(grid_x_.target);
-        grid_y_.snap(grid_y_.target);
+        grid_x.snap(grid_x.target);
+        grid_y.snap(grid_y.target);
     }
 }
 
 void Launcher::read_selected_details()
 {
-    selected_read_ = true;
-    selected_changes_ = 0;
-    selected_session_.clear();
-    if (games_.empty())
+    library_.details_read = true;
+    library_.changes = 0;
+    library_.session.clear();
+    if (library_.games.empty())
         return;
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game &game = library_.selected();
     if (game.title_id == 0 || game.remote)
         return;
     const GameSettings own = services_.game_settings(game.title_id);
-    selected_changes_ = changes_of(own);
-    selected_session_ = session_line(own, selected_docked_);
+    library_.changes = game_changes(own);
+    library_.session = session_line(own, library_.docked);
 }
 
-void Launcher::press_library(Key key)
+void Launcher::report_game_save(bool saved)
 {
-    const int count = static_cast<int>(games_.size());
-    const Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+    say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
+        !saved);
+    cue(saved ? Cue::toggle : Cue::error);
+}
+
+void Launcher::open_game_settings(Game &game, bool from_home)
+{
+    if (game.remote || game.title_id == 0)
+    {
+        // Only the Library shows a message. The minimal home grid plays the error cue alone.
+        if (nav_.screen == Screen::library)
+            say(game.remote ? tr("Download the game to change its settings.") :
+                              tr("This game's settings cannot be saved (no title ID)."), true);
+        cue(Cue::error);
+        return;
+    }
+    game_.settings = services_.game_settings(game.title_id);
+    game_.docked = library_.docked;
+    game_.from_home = from_home;
+    game_.import_source = services_.save_transfer_available() ?
+                         services_.save_import_source(game.title_id) : SaveSource::none;
+    game_.import_armed = false;
+    game_.delete_armed = false;
+    read_mods(game);
+    open_modal(Modal::game);
+    game_.pane.snap(0.0f);
+    game_.rows.visible = 11;
+    game_.rows.pitch = game_kind_pitch();
+    game_.rows.reset(dialog_rows(Modal::game), 0);
+}
+
+void Launcher::press_game_grid(Key key)
+{
+    const bool home = nav_.screen == Screen::home;
+    const int count = static_cast<int>(library_.games.size());
+    Game *game = count > 0 ? &library_.selected() : nullptr;
     const auto go = [&](int next)
     {
-        if (!library_.select(next))
-            return;
-        message_.clear();
-        refresh_selected_game();
-        mode_.snap(selected_docked_ ? 0.0f : 1.0f);
+        if (home)
+            library_.list.selected = next;
+        else
+        {
+            if (!library_.list.select(next))
+                return;
+            message_.clear();
+        }
+        library_.refresh_selection(services_, nav_);
+        if (!home)
+            library_.mode.snap(library_.docked ? 0.0f : 1.0f);
         cue(Cue::focus);
     };
     switch (key)
     {
     case Key::circle:
-        go_section(0);
+        if (!home)
+            go_section(0);
         return;
     case Key::up:
     case Key::down:
     {
         if (count == 0)
             return;
-        int next = library_.selected + (key == Key::down ? kColumns : -kColumns);
+        int next = library_.list.selected + (key == Key::down ? kColumns : -kColumns);
         // Down onto a place the last row does not have: its last game.
-        if (next >= count && library_.selected / kColumns < (count - 1) / kColumns)
+        if (next >= count && library_.list.selected / kColumns < (count - 1) / kColumns)
             next = count - 1;
         if (next >= 0 && next < count)
             go(next);
         return;
     }
     case Key::left:
-        if (count == 0 || library_.selected % kColumns == 0)
-            return focus_rail();
-        go(library_.selected - 1);
+        if (count == 0 || library_.list.selected % kColumns == 0)
+        {
+            if (!home)
+                return focus_rail();
+            home_.on_grid = false;
+            cue(Cue::focus);
+            return;
+        }
+        go(library_.list.selected - 1);
         return;
     case Key::right:
-        if (count > 0 && library_.selected % kColumns != kColumns - 1 && library_.selected + 1 < count)
-            go(library_.selected + 1);
+        if (count > 0 && library_.list.selected % kColumns != kColumns - 1 && library_.list.selected + 1 < count)
+            go(library_.list.selected + 1);
         return;
     case Key::square:
     {
-        // A game on download sources: into the download queue, or out of it.
-        if (game != nullptr && game->remote)
-        {
-            queue_remote(*game);
+        if (!game)
             return;
-        }
-        // The Mods switch: all of the game's mods on or off at once. Their own switches (Game
-        // settings > Mods) keep their state behind it.
-        if (game == nullptr || game->title_id == 0 || game->mods == 0)
-        {
-            if (game != nullptr)
-                cue(Cue::error);
-            return;
-        }
-        Game &chosen = games_[static_cast<std::size_t>(library_.selected)];
-        const bool saved = services_.set_mods_enabled(chosen.title_id, !chosen.mods_enabled);
+        if (game->remote)
+            return queue_remote(*game);
+        // The Mods switch leaves the individual mods' switches untouched.
+        if (game->title_id == 0 || game->mods == 0)
+            return cue(Cue::error);
+        const bool saved = services_.set_mods_enabled(game->title_id, !game->mods_enabled);
         if (saved)
-            count_mods(chosen, game_mods(chosen.title_id));
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+            count_mods(*game, game_mods(game->title_id));
+        report_game_save(saved);
         return;
     }
     case Key::triangle:
-        if (game == nullptr)
-            return;
-        if (game->remote)
-        {
-            say(tr("Download the game to change its settings."), true);
-            cue(Cue::error);
-            return;
-        }
-        if (game->title_id == 0)
-        {
-            say(tr("This game's settings cannot be saved (no title ID)."), true);
-            cue(Cue::error);
-            return;
-        }
-        game_settings_ = services_.game_settings(game->title_id);
-        game_docked_ = selected_docked_;
-        game_from_home_ = false;
-        import_source_ = services_.save_transfer_available() ?
-                             services_.save_import_source(game->title_id) : SaveSource::none;
-        import_armed_ = false;
-        delete_armed_ = false;
-        read_mods(games_[static_cast<std::size_t>(library_.selected)]);
-        open_modal(Modal::game);
-        pane_.snap(0.0f);
-        game_rows_.visible = 11;
-        game_rows_.pitch = game_kind_pitch();
-        game_rows_.reset(dialog_rows(Modal::game), 0);
+        if (game)
+            open_game_settings(*game, home);
         return;
     case Key::cross:
-        if (game == nullptr || !home_.setup_ready)
+        if (!game || !home_.info.setup_ready)
+            return cue(Cue::error);
+        if (home)
         {
-            cue(Cue::error);
-            return;
+            nav_.press = 1.0f;
+            if (game->remote)
+                return queue_remote(*game);
+            return launch(game->file, game->name, game->cover);
         }
         if (game->remote)
-        {
-            play_remote(*game);
-            return;
-        }
-        launch_from_ = {layout::kLeft + static_cast<float>(library_.selected % kColumns) * kCellPitchX,
-                        kGridTop + static_cast<float>(library_.selected / kColumns) * kCellPitchY - grid_rows_.scroll(),
+            return play_remote(*game);
+        launch_from_ = {layout::kLeft + static_cast<float>(library_.list.selected % kColumns) * kCellPitchX,
+                        kGridTop + static_cast<float>(library_.list.selected / kColumns) * kCellPitchY - library_.grid_rows.scroll(),
                         kCover, kCover};
         launch(game->file, game->name, game->cover);
         return;
@@ -501,7 +520,7 @@ void Launcher::draw_library(Canvas &c)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const int count = static_cast<int>(games_.size());
+    const int count = static_cast<int>(library_.games.size());
 
     if (t.top_nav)
     {
@@ -515,7 +534,7 @@ void Launcher::draw_library(Canvas &c)
         kicker(c, tr("LIBRARY"), kPanelLeft, baseline(80.0f, 30.0f, t.size_small), t.accent_pale, kPanelWidth);
         if (count == 0)
         {
-            text(c, games_loaded_ || !home_.setup_ready ? tr("No ROM files found.") : tr("Reading..."),
+            text(c, library_.loaded || !home_.info.setup_ready ? tr("No ROM files found.") : tr("Reading..."),
                  kPanelLeft + kPanelWidth * 0.5f, baseline(400.0f, 38.0f, t.size_text), t.size_text,
                  t.copy, Align::center);
         }
@@ -523,28 +542,28 @@ void Launcher::draw_library(Canvas &c)
         {
             list.push_clip({kPanelLeft - 16.0f, kPanelTop - 8.0f, kPanelWidth + 32.0f,
                             kPanelBottom - kPanelTop + 8.0f});
-            const float scroll = grid_rows_.scroll();
+            const float scroll = library_.grid_rows.scroll();
             const float scale_x = kPanelCellX / kCellPitchX;
             const float scale_y = kPanelRowPitch / kCellPitchY;
-            const Rect ring{kPanelLeft + grid_x_.value * scale_x,
-                            kPanelTop + grid_y_.value * scale_y - scroll,
+            const Rect ring{kPanelLeft + library_.grid_x.value * scale_x,
+                            kPanelTop + library_.grid_y.value * scale_y - scroll,
                             kPanelCover, kPanelCover};
-            const int first = grid_rows_.first_row() * kColumns;
-            const int last = std::min(count - 1, (grid_rows_.last_row() + 1) * kColumns - 1);
+            const int first = library_.grid_rows.first_row() * kColumns;
+            const int last = std::min(count - 1, (library_.grid_rows.last_row() + 1) * kColumns - 1);
             for (int i = first; i <= last; ++i)
             {
-                const Game &game = games_[static_cast<std::size_t>(i)];
+                const Game &game = library_.games[static_cast<std::size_t>(i)];
                 const Rect r{kPanelLeft + static_cast<float>(i % kColumns) * kPanelCellX,
                              kPanelTop + static_cast<float>(i / kColumns) * kPanelRowPitch - scroll,
                              kPanelCover, kPanelCover};
                 const float near = tween::clamp01(
                     1.0f - (std::fabs(r.x - ring.x) + std::fabs(r.y - ring.y)) / 150.0f);
-                const bool grid_active = screen_ == Screen::home ? home_on_grid_ : !rail_focus_;
+                const bool grid_active = nav_.screen == Screen::home ? home_.on_grid : !nav_.rail_focus;
                 const float f = grid_active ? near : 0.0f;
                 const float here = arrive(i - first, 0.018f);
                 list.push_opacity(here);
                 list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - here) * 14.0f);
-                const float sc = 1.0f + (0.04f * f - 0.035f * press_ * f) * motion();
+                const float sc = 1.0f + (0.04f * f - 0.035f * nav_.press * f) * motion();
                 list.push_transform(sc, r.x + r.w * 0.5f, r.y + r.h, 0.0f, 0.0f);
                 focus_ring(c, r, t.radius_card, f);
                 if (game.remote)
@@ -558,19 +577,19 @@ void Launcher::draw_library(Canvas &c)
                 list.pop_opacity();
             }
             list.pop_clip();
-            if (grid_rows_.count > grid_rows_.visible && !look().high_contrast)
+            if (library_.grid_rows.count > library_.grid_rows.visible && !look().high_contrast)
                 list.gradient_rect({kPanelLeft - 16.0f, kPanelBottom - 100.0f, kPanelWidth + 32.0f, 100.0f},
                                    0.0f, t.base.with_alpha(0.0f), t.base.with_alpha(0.72f));
-            scrollbar(c, grid_rows_, kPanelLeft + kPanelWidth + 12.0f, kPanelTop,
+            scrollbar(c, library_.grid_rows, kPanelLeft + kPanelWidth + 12.0f, kPanelTop,
                       kPanelBottom - kPanelTop - 80.0f);
         }
-        if (screen_ != Screen::home)
+        if (nav_.screen != Screen::home)
         {
             static constexpr Hint kHints[] = {{Pad::cross, TR("Play")},
                                               {Pad::triangle, TR("Game settings")},
                                               {Pad::circle, TR("Home")},
                                               {Pad::l1, TR("Sections"), Pad::r1}};
-            draw_footer(c, kHints, 4, count > 0 ? list_position(library_.selected + 1, count) : std::string{});
+            draw_footer(c, kHints, 4, count > 0 ? list_position(library_.list.selected + 1, count) : std::string{});
         }
         return;
     }
@@ -583,26 +602,26 @@ void Launcher::draw_library(Canvas &c)
     {
         const float cx = left + kGridWidth * 0.5f;
         icon(c, Icon::library, cx, 460.0f, 96.0f, t.rule);
-        text_shrink(c, games_loaded_ || !home_.setup_ready ? tr("No ROM files found.") : tr("Reading..."), cx,
+        text_shrink(c, library_.loaded || !home_.info.setup_ready ? tr("No ROM files found.") : tr("Reading..."), cx,
                     baseline(540.0f, 38.0f, t.size_text), t.size_text, t.copy, kGridWidth, Align::center);
     }
     else
     {
         // The window is wider than its covers so the highlight's light is not cut at the sides.
         list.push_clip({left - 30.0f, kGridTop - 24.0f, kGridWidth + 60.0f, kGridBottom - kGridTop + 24.0f});
-        const float scroll = grid_rows_.scroll();
-        const Rect ring{left + grid_x_.value, kGridTop + grid_y_.value - scroll, kCover, kCover};
-        const int first = grid_rows_.first_row() * kColumns;
-        const int last = std::min(count - 1, (grid_rows_.last_row() + 1) * kColumns - 1);
+        const float scroll = library_.grid_rows.scroll();
+        const Rect ring{left + library_.grid_x.value, kGridTop + library_.grid_y.value - scroll, kCover, kCover};
+        const int first = library_.grid_rows.first_row() * kColumns;
+        const int last = std::min(count - 1, (library_.grid_rows.last_row() + 1) * kColumns - 1);
         for (int i = first; i <= last; ++i)
         {
-            const Game &game = games_[static_cast<std::size_t>(i)];
+            const Game &game = library_.games[static_cast<std::size_t>(i)];
             const Rect r{left + static_cast<float>(i % kColumns) * kCellPitchX,
                          kGridTop + static_cast<float>(i / kColumns) * kCellPitchY - scroll, kCover, kCover};
             // How much of the gliding highlight lies on this cover.
             const float near = tween::clamp01(1.0f - (std::fabs(r.x - ring.x) + std::fabs(r.y - ring.y)) / 150.0f);
-            const float f = rail_focus_ ? 0.0f : near;
-            const float scale = 1.0f + (0.04f * f - 0.035f * press_ * f) * motion();
+            const float f = nav_.rail_focus ? 0.0f : near;
+            const float scale = 1.0f + (0.04f * f - 0.035f * nav_.press * f) * motion();
             const float here = arrive(i - first, 0.022f);
             list.push_opacity(here);
             list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - here) * 20.0f);
@@ -612,7 +631,7 @@ void Launcher::draw_library(Canvas &c)
                 remote_cover(c, game.cover, r, t.radius_card, 0.5f + 0.7f * f);
             else
                 cover(c, game.cover, r, t.radius_card, 0.5f + 0.7f * f);
-            const Download *download = game.remote ? download_of(game.key) : nullptr;
+            const Download *download = game.remote ? remote_.find(game.key) : nullptr;
             if (download != nullptr &&
                 (download->state == DownloadState::downloading || download->state == DownloadState::verifying) &&
                 download->total > 0)
@@ -649,19 +668,19 @@ void Launcher::draw_library(Canvas &c)
         }
         list.pop_clip();
         // More rows wait under the window: it fades out over them.
-        if (grid_rows_.count > grid_rows_.visible && !look().high_contrast)
+        if (library_.grid_rows.count > library_.grid_rows.visible && !look().high_contrast)
             list.gradient_rect({left - 30.0f, kGridBottom - 140.0f, kGridWidth + 60.0f, 140.0f}, 0.0f,
                                t.base.with_alpha(0.0f), t.base.with_alpha(0.92f));
-        scrollbar(c, grid_rows_, left + kGridWidth + 22.0f, kGridTop, kGridBottom - kGridTop - 152.0f);
+        scrollbar(c, library_.grid_rows, left + kGridWidth + 22.0f, kGridTop, kGridBottom - kGridTop - 152.0f);
     }
 
     // ---- the selected game ----
-    const Game *game = count > 0 ? &games_[static_cast<std::size_t>(library_.selected)] : nullptr;
+    const Game *game = count > 0 ? &library_.selected() : nullptr;
     const bool remote = game != nullptr && game->remote;
     const float x = kDetail.x + 36.0f;
     const float width = kDetail.w - 72.0f;
     glass(c, kDetail, t.radius_panel, t.panel.with_alpha(0.90f), t.panel_edge.with_alpha(0.42f), 1.2f);
-    const float shown = tween::clamp01(detail_.value);
+    const float shown = tween::clamp01(library_.detail.value);
     list.push_opacity(shown);
     // Its cover again as a band across the top, running out into the panel.
     const Rect band{kDetail.x + 1.0f, kDetail.y + 1.0f, kDetail.w - 2.0f, 148.0f};
@@ -712,7 +731,7 @@ void Launcher::draw_library(Canvas &c)
         {
             Color tone = t.value;
             const std::string state = remote_state(*game, &tone);
-            const Download *download = download_of(game->key);
+            const Download *download = remote_.find(game->key);
             add(download != nullptr ? state : std::string{tr("Not on the console")},
                 download != nullptr && download->state == DownloadState::failed ? Tone::warning : Tone::plain);
             std::string sources;
@@ -745,15 +764,15 @@ void Launcher::draw_library(Canvas &c)
         };
         const Line lines[] = {
             {tr("Console mode"),
-             can_configure ? std::string{selected_docked_ ? tr("Docked") : tr("Handheld")} : std::string{tr("Unavailable")},
+             can_configure ? std::string{library_.docked ? tr("Docked") : tr("Handheld")} : std::string{tr("Unavailable")},
              can_configure ? t.value : t.meta},
             {tr("Mods"),
              !has_mods ? std::string{can_configure ? tr("No mods") : tr("Unavailable")} :
              game->mods_enabled ? fill(tr("{0} of {1} on"), {std::to_string(game->mods_on), std::to_string(game->mods)}) :
                                   std::string{tr("Off")},
              has_mods && game->mods_enabled ? t.accent_pale : t.meta},
-            {tr("Game settings"), can_configure ? changes_text(selected_changes_) : std::string{tr("Unavailable")},
-             selected_changes_ > 0 ? t.accent_pale : t.meta},
+            {tr("Game settings"), can_configure ? changes_text(library_.changes) : std::string{tr("Unavailable")},
+             library_.changes > 0 ? t.accent_pale : t.meta},
         };
         for (const Line &line : lines)
         {
@@ -766,10 +785,10 @@ void Launcher::draw_library(Canvas &c)
         }
         // What it runs with, once that is read, where a long name and a note leave it room over
         // the buttons.
-        if (!selected_session_.empty() && y + 44.0f <= kDetail.y + kDetail.h - 36.0f - 68.0f - 14.0f - 76.0f - 8.0f)
+        if (!library_.session.empty() && y + 44.0f <= kDetail.y + kDetail.h - 36.0f - 68.0f - 14.0f - 76.0f - 8.0f)
         {
-            icon(c, selected_docked_ ? Icon::docked : Icon::handheld, x + 13.0f, y + 28.0f, 26.0f, t.label);
-            text_shrink(c, selected_session_, x + 38.0f, baseline(y + 12.0f, 32.0f, 18.0f), 18.0f, t.meta,
+            icon(c, library_.docked ? Icon::docked : Icon::handheld, x + 13.0f, y + 28.0f, 26.0f, t.label);
+            text_shrink(c, library_.session, x + 38.0f, baseline(y + 12.0f, 32.0f, 18.0f), 18.0f, t.meta,
                         width - 38.0f);
         }
     }
@@ -779,7 +798,7 @@ void Launcher::draw_library(Canvas &c)
     // Its actions, as the buttons that do them.
     const Rect first{x, kDetail.y + kDetail.h - 36.0f - 68.0f - 14.0f - 76.0f, width, 76.0f};
     const Rect second{x, kDetail.y + kDetail.h - 36.0f - 68.0f, width, 68.0f};
-    const Download *queued = remote ? download_of(game->key) : nullptr;
+    const Download *queued = remote ? remote_.find(game->key) : nullptr;
     if (remote)
     {
         primary_button(c, first, queued != nullptr ? tr("Play when downloaded") : tr("Download and play"),
@@ -790,7 +809,7 @@ void Launcher::draw_library(Canvas &c)
     else
     {
         primary_button(c, first, tr("Play"), translate_hint(Pad::cross), 0.0f, 0.0f,
-                       game != nullptr && home_.setup_ready);
+                       game != nullptr && home_.info.setup_ready);
         secondary_button(c, second, tr("Game settings"), translate_hint(Pad::triangle), 0.0f, 0.0f,
                          game != nullptr && game->title_id != 0);
     }
@@ -816,7 +835,7 @@ void Launcher::draw_library(Canvas &c)
                                       {Pad::square, TR("Mods")},
                                       {Pad::circle, TR("Back")},
                                       {Pad::l1, TR("Sections"), Pad::r1}};
-    draw_footer(c, kHints, 5, count > 0 ? list_position(library_.selected + 1, count) : std::string{});
+    draw_footer(c, kHints, 5, count > 0 ? list_position(library_.list.selected + 1, count) : std::string{});
 }
 
 // ---------------------------------------------------------------- game settings dialog
@@ -836,31 +855,31 @@ float Launcher::game_kind_pitch() const
 
 void Launcher::press_game(Key key)
 {
-    Game &game = games_[static_cast<std::size_t>(library_.selected)];
-    const int kind = game_row(option_);
+    Game &game = library_.selected();
+    const int kind = game_row(options_.row);
     switch (key)
     {
     case Key::circle:
         close_modal();
-        selected_docked_ = game_docked_;
+        library_.docked = game_.docked;
         // What the Library says of the game follows what was changed here.
-        refresh_selected_game();
-        if (game_from_home_)
+        library_.refresh_selection(services_, nav_);
+        if (game_.from_home)
         {
             // Opened from the home screen: back there.
-            game_from_home_ = false;
+            game_.from_home = false;
             open(Screen::home, false);
-            home_session_ = session_line(home_.last_title_id);
+            home_.session = session_line(home_.info.last_title_id);
         }
         return;
     case Key::up:
     case Key::down:
-        if (game_rows_.move(key == Key::down ? 1 : -1))
+        if (game_.rows.move(key == Key::down ? 1 : -1))
         {
-            option_ = game_rows_.selected;
+            options_.row = game_.rows.selected;
             message_.clear();
-            import_armed_ = false;
-            delete_armed_ = false;
+            game_.import_armed = false;
+            game_.delete_armed = false;
             cue(Cue::focus);
         }
         return;
@@ -889,10 +908,10 @@ void Launcher::press_game(Key key)
         if (key != Key::cross && key != Key::right)
             return;
         read_mods(game);
-        mod_rows_.visible = layout::kPaneRows;
-        mod_rows_.pitch = layout::kPanePitch;
-        mod_rows_.reset(static_cast<int>(mods_.size()), 0);
-        modal_ = modal_shown_ = Modal::mods;
+        game_.mod_rows.visible = layout::kPaneRows;
+        game_.mod_rows.pitch = layout::kPanePitch;
+        game_.mod_rows.reset(static_cast<int>(game_.mods.size()), 0);
+        dialogs_.show(Modal::mods);
         message_.clear();
         cue(Cue::open);
         return;
@@ -903,10 +922,10 @@ void Launcher::press_game(Key key)
         if (key != Key::cross && key != Key::right)
             return;
         read_mods(game);
-        cheat_rows_.visible = layout::kPaneRows;
-        cheat_rows_.pitch = layout::kPanePitch;
-        cheat_rows_.reset(cheats_.empty() ? 0 : 1 + static_cast<int>(cheats_.size()), 0);
-        modal_ = modal_shown_ = Modal::cheats;
+        game_.cheat_rows.visible = layout::kPaneRows;
+        game_.cheat_rows.pitch = layout::kPanePitch;
+        game_.cheat_rows.reset(game_.cheats.empty() ? 0 : 1 + static_cast<int>(game_.cheats.size()), 0);
+        dialogs_.show(Modal::cheats);
         message_.clear();
         cue(Cue::open);
         return;
@@ -917,16 +936,16 @@ void Launcher::press_game(Key key)
         // data and settings stay. Cross asks first, then deletes.
         if (key != Key::cross)
             return;
-        if (!delete_armed_)
+        if (!game_.delete_armed)
         {
-            delete_armed_ = true;
+            game_.delete_armed = true;
             say(tr("Press again to delete the game and its updates and DLC from the console. Save data and "
                    "settings are kept."),
                 true);
             cue(Cue::notify);
             return;
         }
-        delete_armed_ = false;
+        game_.delete_armed = false;
         std::string result;
         if (!services_.delete_game(game, &result))
         {
@@ -942,7 +961,7 @@ void Launcher::press_game(Key key)
         game.mods = game.mods_on = 0;
         close_modal();
         read_home();
-        refresh_selected_game();
+        library_.refresh_selection(services_, nav_);
         say(result);
         cue(Cue::saved);
         return;
@@ -953,7 +972,7 @@ void Launcher::press_game(Key key)
         std::string result;
         if (key == Key::square)
         {
-            import_armed_ = false;
+            game_.import_armed = false;
             const bool exported = services_.save_export(game.title_id, &result);
             say(result, !exported);
             cue(exported ? Cue::saved : Cue::error);
@@ -962,35 +981,28 @@ void Launcher::press_game(Key key)
         {
             cue(Cue::error);
         }
-        else if (import_source_ != SaveSource::none && !import_armed_)
+        else if (game_.import_source != SaveSource::none && !game_.import_armed)
         {
             // Importing replaces the save in use, so it asks first.
-            import_armed_ = true;
+            game_.import_armed = true;
             say(tr("Press again to replace this game's save. The current one is backed up."), true);
             cue(Cue::notify);
         }
         else
         {
             // With nothing to import the answer says where a save has to be put.
-            import_armed_ = false;
+            game_.import_armed = false;
             const bool imported = services_.save_import(game.title_id, &result);
-            say(result, !imported && import_source_ != SaveSource::none);
-            cue(imported ? Cue::saved : import_source_ != SaveSource::none ? Cue::error : Cue::notify);
+            say(result, !imported && game_.import_source != SaveSource::none);
+            cue(imported ? Cue::saved : game_.import_source != SaveSource::none ? Cue::error : Cue::notify);
         }
         return;
     }
     // The console mode.
-    const bool saved = services_.set_docked(game.title_id, !game_docked_);
+    const bool saved = services_.set_docked(game.title_id, !game_.docked);
     if (saved)
-        game_docked_ = !game_docked_;
-    say(saved ? tr("Saved for this game. Applies on next launch.") : tr("Could not save. Please try again."),
-        !saved);
-    cue(saved ? Cue::toggle : Cue::error);
-}
-
-int Launcher::game_changes() const
-{
-    return changes_of(game_settings_);
+        game_.docked = !game_.docked;
+    report_game_save(saved);
 }
 
 // The page a game's settings are: its kinds at the left, the one chosen in the middle, what it
@@ -999,10 +1011,10 @@ void Launcher::draw_game_page(Canvas &c, float open)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    if (games_.empty())
+    if (library_.games.empty())
         return;
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-    const float pane = tween::clamp01(pane_.value);
+    const Game &game = library_.selected();
+    const float pane = tween::clamp01(game_.pane.value);
     list.push_opacity(open);
     // Its own ground over the Library: the artwork again, further back.
     list.rounded_rect({0.0f, 0.0f, 1920.0f, 1080.0f}, 0.0f, t.base);
@@ -1016,8 +1028,9 @@ void Launcher::draw_game_page(Canvas &c, float open)
     cover(c, game.cover, {layout::kLeft, hdr, 84.0f, 84.0f}, 20.0f, 0.6f);
     kicker(c, tr("Game settings"), layout::kLeft + 108.0f, baseline(hdr + 2.0f, 28.0f, t.size_small), t.accent, 900.0f);
     const float clock = text_width(c, clock_, t.size_heading) + 28.0f;
-    const std::string changed = changes_text(game_changes());
-    const Tone tone = game_changes() > 0 ? Tone::accent : Tone::plain;
+    const int changes = game_changes(game_.settings);
+    const std::string changed = changes_text(changes);
+    const Tone tone = changes > 0 ? Tone::accent : Tone::plain;
     const float chip_w = chip_width(c, changed, tone, 420.0f);
     chip(c, changed, layout::kRight - clock - chip_w, hdr + 32.0f, tone, 420.0f);
     {
@@ -1031,8 +1044,8 @@ void Launcher::draw_game_page(Canvas &c, float open)
     const Rect kinds{kKinds.x, kKinds.y + shift, kKinds.w, kKinds.h - shift};
     const Rect middle{kMiddle.x, kMiddle.y + shift, kMiddle.w, kMiddle.h - shift};
     const Rect explain{kExplain.x, kExplain.y + shift, kExplain.w, kExplain.h - shift};
-    const int rows = game_rows_.count;
-    const int chosen = std::clamp(game_rows_.selected, 0, std::max(0, rows - 1));
+    const int rows = game_.rows.count;
+    const int chosen = std::clamp(game_.rows.selected, 0, std::max(0, rows - 1));
     const int kind = game_row(chosen);
     // A kind of setting: what the game does differently from Settings, if anything.
     const auto state = [&](int which) -> std::string
@@ -1040,26 +1053,26 @@ void Launcher::draw_game_page(Canvas &c, float open)
         switch (which)
         {
         case row_mode:
-            return game_docked_ ? tr("Docked") : tr("Handheld");
+            return game_.docked ? tr("Docked") : tr("Handheld");
         case row_mods:
             // With the game's Mods switch off (the Library's), none of them is on.
-            return mods_.empty() ? std::string{tr("No mods")} :
+            return game_.mods.empty() ? std::string{tr("No mods")} :
                    !game.mods_enabled ? std::string{tr("Off")} :
                        fill(tr("{0} of {1} on"),
-                            {std::to_string(std::count_if(mods_.begin(), mods_.end(),
+                            {std::to_string(std::count_if(game_.mods.begin(), game_.mods.end(),
                                                           [](const Mod &mod) { return mod.enabled; })),
-                             std::to_string(mods_.size())});
+                             std::to_string(game_.mods.size())});
         case row_cheats:
             // With the game's Cheats switch off, none of them is on.
-            return cheats_.empty() ? std::string{tr("No cheats")} :
-                   !cheats_enabled_ ? std::string{tr("Off")} :
+            return game_.cheats.empty() ? std::string{tr("No cheats")} :
+                   !game_.cheats_enabled ? std::string{tr("Off")} :
                        fill(tr("{0} of {1} on"),
-                            {std::to_string(std::count_if(cheats_.begin(), cheats_.end(),
+                            {std::to_string(std::count_if(game_.cheats.begin(), game_.cheats.end(),
                                                           [](const GameCheat &cheat) { return cheat.enabled; })),
-                             std::to_string(cheats_.size())});
+                             std::to_string(game_.cheats.size())});
         case row_save:
-            return import_source_ == SaveSource::ryujinx ? tr("Ryujinx save found") :
-                   import_source_ == SaveSource::folder ? tr("Save folder found") : tr("Nothing to import");
+            return game_.import_source == SaveSource::ryujinx ? tr("Ryujinx save found") :
+                   game_.import_source == SaveSource::folder ? tr("Save folder found") : tr("Nothing to import");
         case row_delete:
             return game.size;
         default:
@@ -1069,16 +1082,16 @@ void Launcher::draw_game_page(Canvas &c, float open)
     const auto there = [&](int which)
     {
         return which == row_mode ? true :
-               which == row_mods ? !mods_.empty() && game.mods_enabled :
-               which == row_cheats ? !cheats_.empty() && cheats_enabled_ :
-               which == row_save ? import_source_ != SaveSource::none :
+               which == row_mods ? !game_.mods.empty() && game.mods_enabled :
+               which == row_cheats ? !game_.cheats.empty() && game_.cheats_enabled :
+               which == row_save ? game_.import_source != SaveSource::none :
                which == row_delete ? false : game_overrides(which - row_video) > 0;
     };
     // The highlight: whole while the focus is on the kinds, quieter once it is on the rows.
-    const float pitch = game_rows_.pitch;
+    const float pitch = game_.rows.pitch;
     const float height = kKindHeight - (kKindPitch - pitch);
     const float inset = (kKindPitch - pitch) * 0.5f;
-    const Rect lit{kinds.x, kinds.y + game_rows_.cursor(), kinds.w, height};
+    const Rect lit{kinds.x, kinds.y + game_.rows.cursor(), kinds.w, height};
     plate_focus(c, row_plate(), lit, 1.0f - 0.62f * pane);
     if (!look().high_contrast)
         list.rounded_rect({lit.x + 14.0f, lit.y + 20.0f, 4.0f, height - 40.0f}, 2.0f, t.accent);
@@ -1094,7 +1107,7 @@ void Launcher::draw_game_page(Canvas &c, float open)
     }
 
     // ---- the kind chosen ----
-    const bool active = modal_shown_ != Modal::game;
+    const bool active = dialogs_.shown() != Modal::game;
     if (kind == row_mode)
         draw_mode_pane(c, middle);
     else if (kind == row_mods)
@@ -1111,9 +1124,9 @@ void Launcher::draw_game_page(Canvas &c, float open)
     const float cy = layout::kFooter;
     const auto hints = [&](const Hint *list_of, int count)
     { draw_menu_hints(c, list_of, count, layout::kLeft, cy, t.copy, layout::kWidth); };
-    if (modal_shown_ == Modal::mods)
+    if (dialogs_.shown() == Modal::mods)
     {
-        if (mods_.empty())
+        if (game_.mods.empty())
         {
             static constexpr Hint kEmpty[] = {{Pad::square, TR("Create the folder")}, {Pad::circle, TR("Back")}};
             hints(kEmpty, 2);
@@ -1126,9 +1139,9 @@ void Launcher::draw_game_page(Canvas &c, float open)
             hints(kMods, 3);
         }
     }
-    else if (modal_shown_ == Modal::cheats)
+    else if (dialogs_.shown() == Modal::cheats)
     {
-        if (cheats_.empty())
+        if (game_.cheats.empty())
         {
             static constexpr Hint kEmpty[] = {{Pad::circle, TR("Back")}};
             hints(kEmpty, 1);
@@ -1141,17 +1154,17 @@ void Launcher::draw_game_page(Canvas &c, float open)
             hints(kCheats, 3);
         }
     }
-    else if (modal_shown_ == Modal::game_options || modal_shown_ == Modal::mapping)
+    else if (dialogs_.shown() == Modal::game_options || dialogs_.shown() == Modal::mapping)
     {
         // What Cross does on the focused row: nothing of its own, open the mapping, or the keyboard.
-        const int action = option_action();
-        if (action == 1)
+        const auto action = option_action();
+        if (action == OptionAction::mapping)
         {
             static constexpr Hint kOpen[] = {
                 {Pad::cross, TR("Open")}, {Pad::leftright, TR("Change")}, {Pad::circle, TR("Back")}};
             hints(kOpen, 3);
         }
-        else if (action == 2)
+        else if (action == OptionAction::seed)
         {
             static constexpr Hint kType[] = {
                 {Pad::cross, TR("Edit")}, {Pad::leftright, TR("Change")}, {Pad::circle, TR("Back")}};
@@ -1199,7 +1212,7 @@ void Launcher::draw_mode_pane(Canvas &c, const Rect &pane)
     const float width = (pane.w - 20.0f) * 0.5f;
     for (int i = 0; i < 2; ++i)
     {
-        const bool chosen = (i == 0) == game_docked_;
+        const bool chosen = (i == 0) == game_.docked;
         const Rect r{pane.x + (width + 20.0f) * static_cast<float>(i), pane.y, width, 232.0f};
         if (chosen && !look().high_contrast)
             list.bordered_rect(r, t.radius_card, t.accent.with_alpha(0.14f), 1.5f, t.accent.with_alpha(0.75f));
@@ -1227,8 +1240,8 @@ void Launcher::draw_mods_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-    if (mods_.empty())
+    const Game &game = library_.selected();
+    if (game_.mods.empty())
     {
         text_block(c,
                    fill(tr("No mods for this game yet. Copy each mod's folder to {0}."),
@@ -1239,30 +1252,30 @@ void Launcher::draw_mods_pane(Canvas &c, const Rect &pane, bool active)
     }
     const float pitch = layout::kPanePitch;
     const float height = layout::kPaneRow;
-    const float scroll = active ? mod_rows_.scroll() : 0.0f;
-    const int count = static_cast<int>(mods_.size());
-    const int first = active ? mod_rows_.first_row() : 0;
-    const int last = active ? mod_rows_.last_row() : std::min(count, layout::kPaneRows) - 1;
+    const float scroll = active ? game_.mod_rows.scroll() : 0.0f;
+    const int count = static_cast<int>(game_.mods.size());
+    const int first = active ? game_.mod_rows.first_row() : 0;
+    const int last = active ? game_.mod_rows.last_row() : std::min(count, layout::kPaneRows) - 1;
     list.push_opacity(active ? 1.0f : 0.72f);
     list.push_clip({pane.x - 24.0f, pane.y - 8.0f, pane.w + 48.0f, pitch * (layout::kPaneRows - 1) + height + 16.0f});
     const auto row_top = [&](int row) { return pane.y + static_cast<float>(row) * pitch - scroll; };
     for (int row = first; row <= last; ++row)
     {
-        list.push_opacity(active ? mod_rows_.row_alpha(row, height) : 1.0f);
+        list.push_opacity(active ? game_.mod_rows.row_alpha(row, height) : 1.0f);
         plate_rest(c, row_plate(), {pane.x, row_top(row), pane.w, height});
         list.pop_opacity();
     }
     if (active)
-        plate_focus(c, row_plate(), {pane.x, pane.y + mod_rows_.cursor() - scroll, pane.w, height}, 1.0f);
+        plate_focus(c, row_plate(), {pane.x, pane.y + game_.mod_rows.cursor() - scroll, pane.w, height}, 1.0f);
     // With the game's Mods switch off (the Library's) no mod is used: their own switches keep
     // their state, drawn faint.
     const bool live = game.mods_enabled;
     const float right = pane.x + pane.w - 28.0f;
     for (int row = first; row <= last && row < count; ++row)
     {
-        const Mod &mod = mods_[static_cast<std::size_t>(row)];
+        const Mod &mod = game_.mods[static_cast<std::size_t>(row)];
         const float top = row_top(row);
-        list.push_opacity(active ? mod_rows_.row_alpha(row, height) : 1.0f);
+        list.push_opacity(active ? game_.mod_rows.row_alpha(row, height) : 1.0f);
         // Its name as the player's folder has it, what it changes under it, its switch.
         text_fit(c, mod.name, pane.x + 28.0f, baseline(top + 10.0f, 36.0f, t.size_text), t.size_text,
                  mod.enabled && live ? t.value : t.meta, pane.w - 28.0f - 120.0f);
@@ -1275,7 +1288,7 @@ void Launcher::draw_mods_pane(Canvas &c, const Rect &pane, bool active)
     }
     list.pop_clip();
     if (active)
-        scrollbar(c, mod_rows_, pane.x + pane.w + 14.0f, pane.y, pitch * (layout::kPaneRows - 1) + height);
+        scrollbar(c, game_.mod_rows, pane.x + pane.w + 14.0f, pane.y, pitch * (layout::kPaneRows - 1) + height);
     list.pop_opacity();
 }
 
@@ -1285,8 +1298,8 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 {
     gfx::DrawList &list = c.list;
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
-    if (cheats_.empty())
+    const Game &game = library_.selected();
+    if (game_.cheats.empty())
     {
         text_block(c,
                    fill(tr("No cheats for this game yet. Copy its cheat files (<build ID>.txt) to {0}."),
@@ -1297,52 +1310,52 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
     }
     const float pitch = layout::kPanePitch;
     const float height = layout::kPaneRow;
-    const float scroll = active ? cheat_rows_.scroll() : 0.0f;
-    const int count = 1 + static_cast<int>(cheats_.size());
-    const int first = active ? cheat_rows_.first_row() : 0;
-    const int last = active ? cheat_rows_.last_row() : std::min(count, layout::kPaneRows) - 1;
+    const float scroll = active ? game_.cheat_rows.scroll() : 0.0f;
+    const int count = 1 + static_cast<int>(game_.cheats.size());
+    const int first = active ? game_.cheat_rows.first_row() : 0;
+    const int last = active ? game_.cheat_rows.last_row() : std::min(count, layout::kPaneRows) - 1;
     list.push_opacity(active ? 1.0f : 0.72f);
     list.push_clip({pane.x - 24.0f, pane.y - 8.0f, pane.w + 48.0f, pitch * (layout::kPaneRows - 1) + height + 16.0f});
     const auto row_top = [&](int row) { return pane.y + static_cast<float>(row) * pitch - scroll; };
     for (int row = first; row <= last; ++row)
     {
-        list.push_opacity(active ? cheat_rows_.row_alpha(row, height) : 1.0f);
+        list.push_opacity(active ? game_.cheat_rows.row_alpha(row, height) : 1.0f);
         plate_rest(c, row_plate(), {pane.x, row_top(row), pane.w, height});
         list.pop_opacity();
     }
     if (active)
-        plate_focus(c, row_plate(), {pane.x, pane.y + cheat_rows_.cursor() - scroll, pane.w, height}, 1.0f);
+        plate_focus(c, row_plate(), {pane.x, pane.y + game_.cheat_rows.cursor() - scroll, pane.w, height}, 1.0f);
     // With the game's Cheats switch off no cheat runs: their own switches keep their state, drawn
     // faint.
     const float right = pane.x + pane.w - 28.0f;
     for (int row = first; row <= last && row < count; ++row)
     {
         const float top = row_top(row);
-        list.push_opacity(active ? cheat_rows_.row_alpha(row, height) : 1.0f);
+        list.push_opacity(active ? game_.cheat_rows.row_alpha(row, height) : 1.0f);
         if (row == 0)
         {
             const Heavy heavy(c);
             text_fit(c, tr("All cheats"), pane.x + 28.0f, baseline(top, height, t.size_text), t.size_text,
-                     cheats_enabled_ ? t.title : t.meta, pane.w - 28.0f - 120.0f);
-            toggle(c, right, top + height * 0.5f, cheats_enabled_ ? 1.0f : 0.0f);
+                     game_.cheats_enabled ? t.title : t.meta, pane.w - 28.0f - 120.0f);
+            toggle(c, right, top + height * 0.5f, game_.cheats_enabled ? 1.0f : 0.0f);
             list.pop_opacity();
             continue;
         }
-        const GameCheat &cheat = cheats_[static_cast<std::size_t>(row - 1)];
+        const GameCheat &cheat = game_.cheats[static_cast<std::size_t>(row - 1)];
         text_fit(c, cheat.name, pane.x + 28.0f, baseline(top + 10.0f, 36.0f, t.size_text), t.size_text,
-                 cheat.enabled && cheats_enabled_ ? t.value : t.meta, pane.w - 28.0f - 120.0f);
+                 cheat.enabled && game_.cheats_enabled ? t.value : t.meta, pane.w - 28.0f - 120.0f);
         // The game's cheats folder is a mod of Eden's making: it is named in the player's language.
         const std::string from = cheat.mod == "Cheats folder" ? std::string{tr(kCheatsFolder)} : cheat.mod;
         text_shrink(c, from, pane.x + 28.0f, baseline(top + 46.0f, 26.0f, 18.0f), 18.0f, t.meta,
                     pane.w - 28.0f - 120.0f);
-        list.push_opacity(cheats_enabled_ ? 1.0f : 0.4f);
+        list.push_opacity(game_.cheats_enabled ? 1.0f : 0.4f);
         toggle(c, right, top + height * 0.5f, cheat.enabled ? 1.0f : 0.0f);
         list.pop_opacity();
         list.pop_opacity();
     }
     list.pop_clip();
     if (active)
-        scrollbar(c, cheat_rows_, pane.x + pane.w + 14.0f, pane.y, pitch * (layout::kPaneRows - 1) + height);
+        scrollbar(c, game_.cheat_rows, pane.x + pane.w + 14.0f, pane.y, pitch * (layout::kPaneRows - 1) + height);
     list.pop_opacity();
 }
 
@@ -1350,7 +1363,7 @@ void Launcher::draw_cheats_pane(Canvas &c, const Rect &pane, bool active)
 void Launcher::draw_save_pane(Canvas &c, const Rect &pane, bool removing)
 {
     const Theme &t = th();
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game &game = library_.selected();
     const Rect r{pane.x, pane.y, pane.w, 232.0f};
     plate_rest(c, tile_plate(), r);
     icon(c, removing ? Icon::downloads : Icon::sync, r.x + 72.0f, r.y + r.h * 0.5f, 72.0f,
@@ -1365,9 +1378,9 @@ void Launcher::draw_save_pane(Canvas &c, const Rect &pane, bool removing)
         return;
     }
     text_shrink(c,
-                import_source_ == SaveSource::ryujinx ? tr("Ryujinx save found") :
-                import_source_ == SaveSource::folder ? tr("Save folder found") : tr("Nothing to import"),
-                x, baseline(r.y + 70.0f, 40.0f, 28.0f), 28.0f, import_source_ != SaveSource::none ? t.title : t.copy,
+                game_.import_source == SaveSource::ryujinx ? tr("Ryujinx save found") :
+                game_.import_source == SaveSource::folder ? tr("Save folder found") : tr("Nothing to import"),
+                x, baseline(r.y + 70.0f, 40.0f, 28.0f), 28.0f, game_.import_source != SaveSource::none ? t.title : t.copy,
                 width);
     text_shrink(c, game.name, x, baseline(r.y + 118.0f, 32.0f, 22.0f), 22.0f, t.meta, width);
 }
@@ -1384,7 +1397,7 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
     kicker(c, tr(kKindNames[kind]), x, baseline(y, 30.0f, t.size_small), kind == row_delete ? t.warning : t.accent,
            width);
     y += 48.0f;
-    const bool rows_have_focus = modal_shown_ == Modal::game_options;
+    const bool rows_have_focus = dialogs_.shown() == Modal::game_options;
     const char *about = "";
     switch (kind)
     {
@@ -1410,7 +1423,7 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
         break;
     }
     // What the focused switch does says more than what its kind is about.
-    const std::string detail = rows_have_focus ? option_about(kind - row_video, option_rows_.selected) : std::string{};
+    const std::string detail = rows_have_focus ? option_about(kind - row_video, game_.options.selected) : std::string{};
     const std::string words = !detail.empty() ? detail : std::string{about};
     if (!words.empty())
     {
@@ -1436,18 +1449,18 @@ void Launcher::draw_explain_pane(Canvas &c, const Rect &pane, int kind)
 
 void Launcher::press_mods(Key key)
 {
-    Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    Game &game = library_.selected();
     switch (key)
     {
     case Key::circle:
         // Back to the game's settings, on its Mods row.
-        modal_ = modal_shown_ = Modal::game;
+        dialogs_.show(Modal::game);
         message_.clear();
         cue(Cue::back);
         return;
     case Key::up:
     case Key::down:
-        if (mod_rows_.move(key == Key::down ? 1 : -1))
+        if (game_.mod_rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -1456,7 +1469,7 @@ void Launcher::press_mods(Key key)
     case Key::square:
     {
         // With no mods yet: the folder they go in, named after the game's ID, is made on request.
-        if (!mods_.empty())
+        if (!game_.mods.empty())
             return;
         const bool made = services_.make_mods_folder(game.title_id);
         say(made ? fill(tr("Created {0}. Copy each mod's folder into it."),
@@ -1470,9 +1483,9 @@ void Launcher::press_mods(Key key)
     case Key::left:
     case Key::right:
     {
-        if (mods_.empty())
+        if (game_.mods.empty())
             return;
-        Mod &mod = mods_[static_cast<std::size_t>(mod_rows_.selected)];
+        Mod &mod = game_.mods[static_cast<std::size_t>(game_.mod_rows.selected)];
         // With the game's Mods switch off (the Library's), choosing a mod turns the switch on and
         // that mod with it: nobody switches a mod in a list that is switched off.
         const bool revive = !game.mods_enabled;
@@ -1481,11 +1494,8 @@ void Launcher::press_mods(Key key)
                            services_.set_mod_enabled(game.title_id, mod.name, enabled);
         if (saved)
             mod.enabled = enabled;
-        count_mods(game, mods_);
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+        count_mods(game, game_.mods);
+        report_game_save(saved);
         return;
     }
     default:
@@ -1497,18 +1507,18 @@ void Launcher::press_mods(Key key)
 
 void Launcher::press_cheats(Key key)
 {
-    const Game &game = games_[static_cast<std::size_t>(library_.selected)];
+    const Game &game = library_.selected();
     switch (key)
     {
     case Key::circle:
         // Back to the game's settings, on its Cheats row.
-        modal_ = modal_shown_ = Modal::game;
+        dialogs_.show(Modal::game);
         message_.clear();
         cue(Cue::back);
         return;
     case Key::up:
     case Key::down:
-        if (cheat_rows_.move(key == Key::down ? 1 : -1))
+        if (game_.cheat_rows.move(key == Key::down ? 1 : -1))
         {
             message_.clear();
             cue(Cue::focus);
@@ -1518,32 +1528,29 @@ void Launcher::press_cheats(Key key)
     case Key::left:
     case Key::right:
     {
-        if (cheats_.empty())
+        if (game_.cheats.empty())
             return;
         bool saved = false;
-        if (cheat_rows_.selected == 0)
+        if (game_.cheat_rows.selected == 0)
         {
             // The game's Cheats switch: all of its cheats on or off at once.
-            saved = services_.set_cheats_enabled(game.title_id, !cheats_enabled_);
+            saved = services_.set_cheats_enabled(game.title_id, !game_.cheats_enabled);
         }
         else
         {
             // One cheat. With the game's Cheats switch off, choosing one turns the switch on and
             // that cheat with it, as in the Mods list. One of a group (two frame rates) takes the
             // other's place, so the list is read again.
-            const GameCheat &cheat = cheats_[static_cast<std::size_t>(cheat_rows_.selected - 1)];
-            const bool revive = !cheats_enabled_;
+            const GameCheat &cheat = game_.cheats[static_cast<std::size_t>(game_.cheat_rows.selected - 1)];
+            const bool revive = !game_.cheats_enabled;
             saved = (!revive || services_.set_cheats_enabled(game.title_id, true)) &&
                     services_.set_cheat_enabled(game.title_id, cheat.mod, cheat.name, revive || !cheat.enabled);
         }
-        read_cheats(game);
-        const int rows = cheats_.empty() ? 0 : 1 + static_cast<int>(cheats_.size());
-        if (cheat_rows_.count != rows)
-            cheat_rows_.reset(rows, 0);
-        say(saved ? tr("Saved for this game. Applies on next launch.") :
-                    tr("Could not save. Please try again."),
-            !saved);
-        cue(saved ? Cue::toggle : Cue::error);
+        game_.read_cheats(services_, game.title_id);
+        const int rows = game_.cheats.empty() ? 0 : 1 + static_cast<int>(game_.cheats.size());
+        if (game_.cheat_rows.count != rows)
+            game_.cheat_rows.reset(rows, 0);
+        report_game_save(saved);
         return;
     }
     default:

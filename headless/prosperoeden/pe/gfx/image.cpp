@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/gfx/image.hpp"
+#include "../../../file_names.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -116,18 +116,6 @@ bool load_tga(const std::string &path, Image *image)
 namespace
 {
 
-// The file's extension in lower case (".png"), or none.
-std::string Extension(const std::string &path)
-{
-    const std::size_t dot = path.find_last_of('.');
-    if (dot == std::string::npos || dot + 1 == path.size())
-        return {};
-    std::string extension = path.substr(dot);
-    for (char &c : extension)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return extension;
-}
-
 // A BC7 DDS through bcdec: the blocks the header reader took, one tile at a time.
 bool LoadDdsImage(const std::string &path, Image *image)
 {
@@ -171,7 +159,7 @@ bool load_image(const std::string &path, Image *image)
     *image = Image{};
     if (path.empty())
         return false;
-    if (Extension(path) == ".dds")
+    if (Eden::FileNames::Extension(path) == ".dds")
         return LoadDdsImage(path, image);
     int width = 0;
     int height = 0;

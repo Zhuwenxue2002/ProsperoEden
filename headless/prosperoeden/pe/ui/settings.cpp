@@ -3,11 +3,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/menu_languages.hpp"
+#include "../../../file_names.h"
 
 #include <algorithm>
-#include <cctype>
+#include <array>
+#include <iterator>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace pe::ui
@@ -110,18 +115,15 @@ enum HudRow : int
     hud_resolution_row, // the game's own picture, as it renders it (bit 9; last, so no earlier bit moves)
     kHudRows,
 };
-constexpr int kFrameGenMethods = 2;     // Lossless Scaling, MihawkGen (settings_store.h)
-constexpr int kFrameGenTargets = 6;     // Auto, 60, 90, 120, 144, 240 Hz (settings_store.h)
-constexpr int kFrameGenMultipliers = 3; // 2x, 3x, 4x
-constexpr int kHudSizes = 3;            // Regular, Medium, Large (settings_store.h, kHudSizeKeys)
-constexpr int kHudCorners = 4;          // kHudCornerNames, services.hpp
+constexpr int kFrameGenMethods = static_cast<int>(std::size(kFrameGenMethodNames));
+constexpr int kFrameGenMultipliers = static_cast<int>(std::size(kFrameGenMultiplierNames));
+constexpr int kHudSizes = static_cast<int>(std::size(kHudSizeNames));
+constexpr int kHudCorners = static_cast<int>(std::size(kHudCornerNames));
 constexpr int kHudRowsShown = 5;
 constexpr float kVideoRowsTop = 334.0f;
 constexpr float kVideoRowPitch = 96.0f;
 constexpr float kVideoRowHeight = 94.0f;
 constexpr int kVideoRowsShown = 5;
-constexpr Rect kVideoWindow{592.0f, kVideoRowsTop, 736.0f,
-                            kVideoRowPitch * (kVideoRowsShown - 1) + kVideoRowHeight};
 // The overlay's options (Modal::hud) show five of their rows and scroll, as Video's do.
 constexpr Rect kHudWindow{592.0f, kVideoRowsTop, 736.0f,
                           kVideoRowPitch * (kHudRowsShown - 1) + kVideoRowHeight};
@@ -144,65 +146,25 @@ enum PerformanceRow : int
     kPerformanceRows,
 };
 constexpr int kPerformanceSwitches = speed_limit_row;
+static_assert(kPerformanceSwitches == std::size(kPerformanceFields));
 constexpr int kPerformanceRowsShown = 4;
-constexpr Rect kPerformanceWindow{592.0f, kVideoRowsTop, 736.0f,
-                                  kVideoRowPitch * (kPerformanceRowsShown - 1) + kVideoRowHeight};
 // The Controls dialog's rows, under its shortcuts: three of the five show and the list scrolls.
 constexpr float kControlsRowsTop = 510.0f;
 constexpr int kControlsRowsShown = 3;
-constexpr Rect kControlsWindow{592.0f, kControlsRowsTop, 736.0f,
-                               kVideoRowPitch * (kControlsRowsShown - 1) + kVideoRowHeight};
 // The Colour dialog's rows (Default and the theme's presets): shorter than the other dialogs'
 // rows, six of the nine show and the list scrolls.
 constexpr float kAccentRowPitch = 80.0f;
 constexpr float kAccentRowHeight = 72.0f;
 constexpr int kAccentRowsShown = 6;
-constexpr Rect kAccentWindow{592.0f, kVideoRowsTop, 736.0f,
-                             kAccentRowPitch * (kAccentRowsShown - 1) + kAccentRowHeight};
-// The Controls rows, in order.
-enum ControlRow : int
-{
-    kControlVibration,
-    kControlStrength,
-    kControlMapping,
-    kControlMenuKeys,
-    kControlShortcuts, // the fixed in-game shortcuts, a read-only list
-    kControlRows,
-};
-// The sizes of Preferences::output, as every language writes them.
-constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
 // Settings > Performance > Memory: what the guest's kernel is told the console has
 // (settings_store.h's kMemoryLayoutKeys). A size and its unit, so nothing here to translate.
 constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};
-constexpr int kSpeedLimits = static_cast<int>(std::size(kSpeedLimitPercents));
-constexpr int kSlowSpeeds = static_cast<int>(std::size(kSlowSpeedPercents));
-constexpr int kTurboSpeeds = static_cast<int>(std::size(kTurboSpeedPercents));
 
-constexpr const char *kFrameGenMethodNames[] = {"Lossless Scaling", "MihawkGen"};
-constexpr const char *kFrameGenTargetNames[] = {"", "60", "90", "120", "144", "240"};
-constexpr const char *kFrameGenMultiplierNames[] = {"2x", "3x", "4x"};
-
-const char *on_off(bool value)
+// Left and Right wrap around the list, starting at the nearest valid choice.
+int cycle_choice(int index, int step, const auto &values)
 {
-    return value ? tr("On") : tr("Off");
-}
-
-std::string percent(int value)
-{
-    return fill(tr("{0}%"), {std::to_string(value)});
-}
-
-std::string pick(const std::vector<std::string> &values, int index)
-{
-    return index >= 0 && index < static_cast<int>(values.size()) ?
-               values[static_cast<std::size_t>(index)] : std::string{"-"};
-}
-
-// Settings > Performance > Speed limit as the menu writes it: a percentage, or Unlimited.
-std::string speed_limit_name(int index)
-{
-    const int value = kSpeedLimitPercents[std::clamp(index, 0, kSpeedLimits - 1)];
-    return value > 0 ? percent(value) : std::string{tr("Unlimited")};
+    const int count = static_cast<int>(std::size(values));
+    return (std::clamp(index, 0, count - 1) + step + count) % count;
 }
 
 // A path that fits a label: the end is what tells folders apart.
@@ -214,22 +176,13 @@ std::string short_path(const std::string &path, std::size_t limit)
 // The Wallpaper dialog's rows: "None" and the folder's images, which scroll with the folder's
 // name under them (docs/WALLPAPERS.md).
 constexpr int kWallpaperRowsShown = 4;
-constexpr Rect kWallpaperWindow{592.0f, kVideoRowsTop, 736.0f,
-                                kVideoRowPitch * (kWallpaperRowsShown - 1) + kVideoRowHeight};
 
-// A file the Wallpaper dialog lists: an image pe/gfx/image.cpp reads, with a name
-// settings_store.h's ValidWallpaperName would save.
+// Only offer names the settings can store and formats the image loader supports.
 bool WallpaperImage(const std::string &name)
 {
-    const std::size_t dot = name.find_last_of('.');
-    if (dot == std::string::npos || dot == 0 || dot + 1 == name.size() || name.size() > 128)
+    if (!Eden::ValidWallpaperName(name) || name.find_last_of('.') == 0)
         return false;
-    for (unsigned char c : name)
-        if (c < 32 || c == 127 || c == '/' || c == '\\')
-            return false;
-    std::string extension = name.substr(dot);
-    for (char &c : extension)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto extension = Eden::FileNames::Extension(name);
     return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp" ||
            extension == ".gif" || extension == ".tga" || extension == ".dds";
 }
@@ -249,7 +202,7 @@ int WallpaperRow(const std::string &chosen, const std::vector<std::string> &file
 
 void Launcher::press_settings(Key key)
 {
-    int &at = settings_.selected;
+    int &at = settings_.categories.selected;
     const int before = at;
     switch (key)
     {
@@ -261,13 +214,13 @@ void Launcher::press_settings(Key key)
         return;
     case Key::up:
         if (th().list_settings)
-            settings_.move(-1);
+            settings_.categories.move(-1);
         else if (at >= kTileColumns)
             at -= kTileColumns;
         break;
     case Key::down:
         if (th().list_settings)
-            settings_.move(1);
+            settings_.categories.move(1);
         else if (at < kTileColumns * (kTileRows - 1))
             at += kTileColumns;
         break;
@@ -281,12 +234,13 @@ void Launcher::press_settings(Key key)
             at += 1;
         break;
     case Key::cross:
-        press_ = 1.0f;
+        nav_.press = 1.0f;
         switch (at)
         {
         case kFiles:
             open(Screen::files, true);
-            enter_files();
+            browser_.open(services_);
+            message_.clear();
             break;
         case kLanguage:
             open(Screen::language, true);
@@ -303,24 +257,15 @@ void Launcher::press_settings(Key key)
             break;
         case kVideo:
             open_modal(Modal::video);
-            video_rows_.visible = kVideoRowsShown;
-            video_rows_.pitch = kVideoRowPitch;
-            video_rows_.reset(dialog_rows(Modal::video), 0);
             break;
         case kPerformance:
             open_modal(Modal::performance);
-            performance_rows_.visible = kPerformanceRowsShown;
-            performance_rows_.pitch = kVideoRowPitch;
-            performance_rows_.reset(kPerformanceRows, 0);
             break;
         case kAudio:
             open_modal(Modal::audio);
             break;
         case kControls:
             open_modal(Modal::controls);
-            controls_rows_.visible = kControlsRowsShown;
-            controls_rows_.pitch = kVideoRowPitch;
-            controls_rows_.reset(dialog_rows(Modal::controls), 0);
             break;
         case kAccessibility:
             open_modal(Modal::accessibility);
@@ -329,11 +274,7 @@ void Launcher::press_settings(Key key)
             open_modal(Modal::appearance);
             break;
         case kColour:
-            open_modal(Modal::accent);
-            option_ = accent_index() + 1;
-            accent_rows_.visible = kAccentRowsShown;
-            accent_rows_.pitch = kAccentRowPitch;
-            accent_rows_.reset(dialog_rows(Modal::accent), option_);
+            open_modal(Modal::accent, accent_index() + 1);
             break;
         default:
             open_modal(Modal::diagnostics);
@@ -345,8 +286,8 @@ void Launcher::press_settings(Key key)
     }
     if (at != before)
     {
-        section_.value = 0.0f;
-        section_.velocity = 0.0f;
+        settings_.section.value = 0.0f;
+        settings_.section.velocity = 0.0f;
         message_.clear();
         cue(Cue::focus);
     }
@@ -359,28 +300,27 @@ void Launcher::draw_settings(Canvas &c)
     draw_frame(c, tr("Settings"), tr("Fine-tune your experience"));
 
     // What each category is set to, in a few words.
-    const int switches = prefs_.block_list + prefs_.async_shaders + prefs_.fast_gpu + prefs_.unsafe_cpu +
-                         prefs_.unsafe_dma + prefs_.reactive_flushing + prefs_.skip_invalidation +
-                         prefs_.compact_memory;
+    const auto states = OptionList::switch_states(Modal::performance, prefs_);
+    const auto switches = std::count(states.begin(), states.end(), true);
     const std::string summaries[kCategoryCount] = {
-        playing_,
+        users_.playing,
         pick(services_.resolution_keys(), prefs_.resolution) + "  /  " + pick(services_.filter_labels(), prefs_.filter) +
             "  /  " + output_name(prefs_.output) + "  /  " + hertz(prefs_.refresh),
         fill(tr("{0} of {1} on"), {std::to_string(switches), std::to_string(kPerformanceSwitches)}),
         prefs_.mute ? tr("Muted") : percent(prefs_.volume),
         prefs_.vibration ? tr("Vibration on") : tr("Vibration off"),
         prefs_.large_text || prefs_.high_contrast || prefs_.reduce_motion ? tr("On") : tr("Off"),
-        prefs_.detailed_logging ? tr("Detailed logs on") : home_.setup_ready ? tr("Ready") : tr("Needs attention"),
+        prefs_.detailed_logging ? tr("Detailed logs on") : home_.info.setup_ready ? tr("Ready") : tr("Needs attention"),
         short_path(services_.files_folder(), 28),
-        !sources_.configured ? std::string{tr("Not set up")} :
-        sources_.list.size() == 1 ? sources_.list.front().name :
-                                    fill(tr("{0} sources"), {std::to_string(sources_.list.size())}),
+        !remote_.sources.configured ? std::string{tr("Not set up")} :
+        remote_.sources.list.size() == 1 ? remote_.sources.list.front().name :
+                                    fill(tr("{0} sources"), {std::to_string(remote_.sources.list.size())}),
         [&] {
             int linked = 0;
-            for (const SaveSyncProfile &profile : sync_setup_.profiles)
+            for (const SaveSyncProfile &profile : pair_.setup.profiles)
                 linked += profile.linked ? 1 : 0;
             return linked == 0 ? std::string{tr("Off")} : fill(tr("{0} of {1} profiles"), {std::to_string(linked),
-                                                                                           std::to_string(sync_setup_.profiles.size())});
+                                                                                           std::to_string(pair_.setup.profiles.size())});
         }(),
         pick(services_.language_labels(), prefs_.language),
         t.name,
@@ -398,26 +338,26 @@ void Launcher::draw_settings(Canvas &c)
             kicker(c, tr("SETTINGS"), kListLeft, baseline(80.0f, 30.0f, t.size_small), t.accent_pale, kListWidth);
         const auto list_row_rect = [&](int row) -> Rect
         {
-            return {kListLeft, kListTop + static_cast<float>(row) * settings_.pitch - settings_.scroll(),
+            return {kListLeft, kListTop + static_cast<float>(row) * settings_.categories.pitch - settings_.categories.scroll(),
                     kListWidth, kListRowHeight};
         };
         list.push_clip({kListLeft - 24.0f, kListTop - 6.0f, kListWidth + 48.0f, kListWindowHeight + 12.0f});
-        for (int row = settings_.first_row(); row <= settings_.last_row(); ++row)
+        for (int row = settings_.categories.first_row(); row <= settings_.categories.last_row(); ++row)
         {
-            list.push_opacity(settings_.row_alpha(row, kListRowHeight));
+            list.push_opacity(settings_.categories.row_alpha(row, kListRowHeight));
             plate_rest(c, row_plate(), list_row_rect(row));
             list.pop_opacity();
         }
         plate_focus(c, row_plate(),
-                    {kListLeft, kListTop + settings_.cursor() - settings_.scroll(), kListWidth, kListRowHeight},
+                    {kListLeft, kListTop + settings_.categories.cursor() - settings_.categories.scroll(), kListWidth, kListRowHeight},
                     1.0f);
-        for (int row = settings_.first_row(); row <= settings_.last_row(); ++row)
+        for (int row = settings_.categories.first_row(); row <= settings_.categories.last_row(); ++row)
         {
             const Rect r = list_row_rect(row);
-            list.push_opacity(settings_.row_alpha(row, kListRowHeight));
+            list.push_opacity(settings_.categories.row_alpha(row, kListRowHeight));
             icon(c, kIcons[row], r.x + 48.0f, r.y + r.h * 0.5f, 36.0f,
                  gfx::mix(t.accent, t.accent_pale,
-                           tween::clamp01(settings_springs_[static_cast<std::size_t>(row)].value)));
+                           tween::clamp01(settings_.highlights[static_cast<std::size_t>(row)].value)));
             {
                 const Heavy heavy(c);
                 text_shrink(c, tr(kCategories[row]), r.x + 88.0f,
@@ -426,21 +366,21 @@ void Launcher::draw_settings(Canvas &c)
             text_shrink(c, summaries[row], r.x + r.w - 28.0f,
                         baseline(r.y, r.h, t.size_small), t.size_small,
                         gfx::mix(t.meta, t.body,
-                                  tween::clamp01(settings_springs_[static_cast<std::size_t>(row)].value)),
+                                  tween::clamp01(settings_.highlights[static_cast<std::size_t>(row)].value)),
                         r.w - 560.0f, Align::right);
             list.pop_opacity();
         }
         list.pop_clip();
-        if (settings_.count > settings_.visible)
-            scrollbar(c, settings_, kListLeft + kListWidth + 16.0f, kListTop, kListWindowHeight);
+        if (settings_.categories.count > settings_.categories.visible)
+            scrollbar(c, settings_.categories, kListLeft + kListWidth + 16.0f, kListTop, kListWindowHeight);
     }
     else
     {
         for (int i = 0; i < kCategoryCount; ++i)
         {
             const Rect r = tile_rect(i);
-            const float f = tween::clamp01(settings_springs_[static_cast<std::size_t>(i)].value);
-            const float scale = 1.0f + (0.03f * f - 0.035f * press_ * f) * motion();
+            const float f = tween::clamp01(settings_.highlights[static_cast<std::size_t>(i)].value);
+            const float scale = 1.0f + (0.03f * f - 0.035f * nav_.press * f) * motion();
             const float here = arrive(i);
             list.push_opacity(here);
             list.push_transform(scale, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f,
@@ -467,7 +407,7 @@ void Launcher::draw_settings(Canvas &c)
         {
         glass(c, kStrip, t.radius_row + 2.0f, t.panel.with_alpha(0.80f), t.panel_edge.with_alpha(0.34f), 0.5f);
         const char *about = "";
-        switch (settings_.selected)
+        switch (settings_.categories.selected)
         {
         case kProfiles:
             about = tr("Who is playing. Each profile keeps its own save data and settings.");
@@ -510,7 +450,7 @@ void Launcher::draw_settings(Canvas &c)
         }
         const float version = text(c, version_, kStrip.x + kStrip.w - 28.0f, baseline(kStrip.y, kStrip.h, t.size_small),
                                    t.size_small, t.faint, Align::right);
-        const float shown = tween::clamp01(section_.value);
+        const float shown = tween::clamp01(settings_.section.value);
         list.push_opacity(shown);
         list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - shown) * 8.0f * motion());
         list.circle(kStrip.x + 34.0f, kStrip.y + kStrip.h * 0.5f, 5.0f, t.accent);
@@ -530,7 +470,18 @@ void Launcher::draw_settings(Canvas &c)
     }
     static constexpr Hint kHints[] = {
         {Pad::cross, TR("Select")}, {Pad::options, TR("Launcher")}, {Pad::circle, TR("Back")}, {Pad::l1, TR("Sections"), Pad::r1}};
-    draw_footer(c, kHints, 4, home_.system_status);
+    draw_footer(c, kHints, 4, home_.info.system_status);
+}
+
+std::string performance_name(int row)
+{
+    static constexpr const char *kNames[kPerformanceRows] = {
+        TR("Compile ahead"), TR("Asynchronous shaders"), TR("Faster GPU emulation"),
+        TR("Faster CPU emulation"), TR("Faster DMA"), TR("Reactive flushing"),
+        TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
+        TR("Turbo speed"), TR("Memory")};
+    // Asynchronous shaders act with Vulkan only.
+    return std::string{tr(kNames[row])} + (row == speed_async_shaders ? " (Vulkan)" : "");
 }
 
 const char *Launcher::performance_about(int row)
@@ -581,7 +532,7 @@ int Launcher::dialog_rows(Modal modal) const
     case Modal::menu_language:
         return kMenuLanguageCount;
     case Modal::wallpaper:
-        return 1 + static_cast<int>(wallpaper_files_.size()); // "None" and the images
+        return 1 + static_cast<int>(settings_.wallpapers.size()); // "None" and the images
     case Modal::theme:
         return static_cast<int>(themes().size());
     case Modal::accent:
@@ -591,9 +542,9 @@ int Launcher::dialog_rows(Modal modal) const
         // data in builds that move saves.
         // A game a download source has can be deleted from the console (and downloaded again).
         return (services_.save_transfer_available() ? 10 : 9) +
-               (library_.selected < static_cast<int>(games_.size()) &&
-                        !games_[static_cast<std::size_t>(library_.selected)].sources.empty() &&
-                        !games_[static_cast<std::size_t>(library_.selected)].remote ? 1 : 0);
+               (library_.list.selected < static_cast<int>(library_.games.size()) &&
+                        !library_.selected().sources.empty() &&
+                        !library_.selected().remote ? 1 : 0);
     case Modal::controls:     // vibration, its strength, the button mapping, the menu's own buttons
         return kControlRows;
     case Modal::diagnostics:  // detailed logging, logs written at once, update notices
@@ -603,53 +554,140 @@ int Launcher::dialog_rows(Modal modal) const
     }
 }
 
-float Launcher::dialog_row_top(Modal modal, int row) const
+// Keep the cursor, scrolling window and input handling on the same row geometry.
+void SettingsPage::reset_categories(int selected)
+{
+    static_assert(std::tuple_size_v<decltype(highlights)> == kCategoryCount);
+    categories.wrap = false;
+    categories.visible = th().list_settings ? 10 : kCategoryCount;
+    categories.pitch = th().list_settings ? 84.0f : 88.0f;
+    categories.reset(kCategoryCount, selected);
+}
+
+void SettingsPage::update(float dt, bool rail_focus, float responsiveness)
+{
+    for (std::size_t i = 0; i < highlights.size(); ++i)
+    {
+        highlights[i].target = static_cast<int>(i) == categories.selected && !rail_focus ? 1.0f : 0.0f;
+        highlights[i].update(dt, responsiveness);
+    }
+    categories.update(dt);
+    language.update(dt);
+    hud.update(dt);
+    section.target = 1.0f;
+    section.update(dt, 14.0f);
+}
+
+void OptionList::reset(Modal modal, int selected, int count, const Preferences &prefs)
+{
+    row = selected;
+    const auto layout = layout_for(modal);
+    if (layout.visible > 0)
+    {
+        rows.visible = layout.visible;
+        rows.pitch = layout.pitch;
+        rows.reset(count, selected);
+    }
+    cursor.snap(row_top(modal, selected));
+    // Switches show their state at once and animate when changed.
+    const auto states = switch_states(modal, prefs);
+    for (std::size_t i = 0; i < states.size(); ++i)
+        switches[i].snap(states[i] ? 1.0f : 0.0f);
+}
+
+void OptionList::update(float dt, const DialogState &dialogs, const Preferences &prefs, float responsiveness)
+{
+    rows.update(dt);
+    if (dialogs.active() != Modal::none)
+        cursor.target = row_top(dialogs.active(), row);
+    cursor.update(dt, responsiveness);
+    const auto states = switch_states(dialogs.shown(), prefs);
+    for (std::size_t i = 0; i < states.size(); ++i)
+    {
+        switches[i].target = states[i] ? 1.0f : 0.0f;
+        switches[i].update(dt, 22.0f);
+    }
+}
+
+std::array<bool, 8> OptionList::switch_states(Modal modal, const Preferences &prefs)
+{
+    switch (modal)
+    {
+    case Modal::video:
+        return {prefs.hud, false, false};
+    case Modal::performance:
+    {
+        std::array<bool, std::size(kPerformanceFields)> states{};
+        for (std::size_t i = 0; i < states.size(); ++i)
+            states[i] = prefs.*kPerformanceFields[i];
+        return states;
+    }
+    case Modal::audio:
+        return {prefs.mute, false, false};
+    case Modal::controls:
+        return {prefs.vibration, false, false};
+    case Modal::accessibility:
+        return {prefs.large_text, prefs.high_contrast, prefs.reduce_motion};
+    case Modal::wallpaper:
+        return {}; // no switches: the dialog only lists the folder's images
+    default:
+        return {prefs.detailed_logging, prefs.immediate_logs, prefs.update_notices};
+    }
+}
+
+OptionList::Layout OptionList::layout_for(Modal modal)
 {
     switch (modal)
     {
     case Modal::audio:
     case Modal::accessibility:
     case Modal::theme:
-        return 370.0f + 102.0f * static_cast<float>(row);
-    case Modal::appearance: // four rows: theme, launcher, wallpaper and the menu language
-        return 334.0f + 102.0f * static_cast<float>(row);
-    case Modal::menu_language: // six of its rows show; the list scrolls to the others
-        return kVideoRowsTop + kAccentRowPitch * static_cast<float>(row) - menu_language_rows_.scroll();
-    case Modal::accent: // six of its rows show; the list scrolls to the others
-        return kVideoRowsTop + kAccentRowPitch * static_cast<float>(row) - accent_rows_.scroll();
-    case Modal::performance: // four of its rows show; the list scrolls to the others
-        return kVideoRowsTop + kVideoRowPitch * static_cast<float>(row) - performance_rows_.scroll();
-    case Modal::video: // five of its rows show; the list scrolls to the others
-        return kVideoRowsTop + kVideoRowPitch * static_cast<float>(row) - video_rows_.scroll();
-    case Modal::wallpaper: // four of its rows show; the list scrolls to the others
-        return kVideoRowsTop + kVideoRowPitch * static_cast<float>(row) - wallpaper_rows_.scroll();
+        return {370.0f, 102.0f, kVideoRowHeight};
+    case Modal::appearance:
+        return {334.0f, 102.0f, kVideoRowHeight};
+    case Modal::menu_language:
+    case Modal::accent:
+        return {kVideoRowsTop, kAccentRowPitch, kAccentRowHeight, kAccentRowsShown};
+    case Modal::performance:
+        return {kVideoRowsTop, kVideoRowPitch, kVideoRowHeight, kPerformanceRowsShown};
+    case Modal::video:
+        return {kVideoRowsTop, kVideoRowPitch, kVideoRowHeight, kVideoRowsShown};
+    case Modal::wallpaper:
+        return {kVideoRowsTop, kVideoRowPitch, kVideoRowHeight, kWallpaperRowsShown};
     case Modal::game:
-        return 334.0f + 96.0f * static_cast<float>(row);
-    case Modal::controls: // under the shortcuts; the list scrolls
-        return kControlsRowsTop + kVideoRowPitch * static_cast<float>(row) - controls_rows_.scroll();
-    case Modal::diagnostics: // under the setup's state, spaced as Video's rows so three fit
-        return 470.0f + kVideoRowPitch * static_cast<float>(row);
+        return {334.0f, 96.0f, kVideoRowHeight};
+    case Modal::controls:
+        return {kControlsRowsTop, kVideoRowPitch, kVideoRowHeight, kControlsRowsShown};
+    case Modal::diagnostics:
+        return {470.0f, kVideoRowPitch, kVideoRowHeight};
     default:
-        return 670.0f;
+        return {670.0f, 0.0f, kVideoRowHeight};
     }
+}
+
+float OptionList::row_top(Modal modal, int index) const
+{
+    const auto layout = layout_for(modal);
+    const float scroll = layout.visible > 0 ? rows.scroll() : 0.0f;
+    return layout.top + layout.pitch * static_cast<float>(index) - scroll;
 }
 
 void Launcher::press_dialog(Key key)
 {
-    const int rows = dialog_rows(modal_);
+    const int rows = dialog_rows(dialogs_.active());
     const bool adjust = key == Key::left || key == Key::right;
     const bool activate = key == Key::cross;
     const int step = key == Key::left ? -1 : 1;
     if (key == Key::circle)
     {
-        if (modal_ == Modal::theme || modal_ == Modal::wallpaper || modal_ == Modal::menu_language)
+        if (dialogs_.active() == Modal::theme || dialogs_.active() == Modal::wallpaper || dialogs_.active() == Modal::menu_language)
         {
             // Back to Appearance, on the row that opened these options.
-            const bool from_language = modal_ == Modal::menu_language;
-            const bool from_wallpaper = modal_ == Modal::wallpaper;
-            modal_ = modal_shown_ = Modal::appearance;
-            option_ = from_language ? 3 : from_wallpaper ? 2 : 0;
-            option_cursor_.snap(dialog_row_top(Modal::appearance, option_));
+            const bool from_language = dialogs_.active() == Modal::menu_language;
+            const bool from_wallpaper = dialogs_.active() == Modal::wallpaper;
+            dialogs_.show(Modal::appearance);
+            options_.row = from_language ? 3 : from_wallpaper ? 2 : 0;
+            options_.cursor.snap(options_.row_top(Modal::appearance, options_.row));
             message_.clear();
             cue(Cue::back);
         }
@@ -657,19 +695,11 @@ void Launcher::press_dialog(Key key)
             close_modal();
         return;
     }
-    if ((key == Key::up || key == Key::down) &&
-        (modal_ == Modal::video || modal_ == Modal::performance || modal_ == Modal::controls ||
-         modal_ == Modal::accent || modal_ == Modal::wallpaper || modal_ == Modal::menu_language))
+    if ((key == Key::up || key == Key::down) && OptionList::layout_for(dialogs_.active()).visible > 0)
     {
-        ListView &rows_view = modal_ == Modal::video         ? video_rows_
-                              : modal_ == Modal::controls    ? controls_rows_
-                              : modal_ == Modal::accent      ? accent_rows_
-                              : modal_ == Modal::wallpaper   ? wallpaper_rows_
-                              : modal_ == Modal::menu_language ? menu_language_rows_
-                                                               : performance_rows_;
-        if (rows_view.move(key == Key::down ? 1 : -1))
+        if (options_.rows.move(key == Key::down ? 1 : -1))
         {
-            option_ = rows_view.selected;
+            options_.row = options_.rows.selected;
             message_.clear();
             cue(Cue::focus);
         }
@@ -677,65 +707,48 @@ void Launcher::press_dialog(Key key)
     }
     if ((key == Key::up || key == Key::down) && rows > 1)
     {
-        option_ = (option_ + (key == Key::down ? 1 : rows - 1)) % rows;
+        options_.row = (options_.row + (key == Key::down ? 1 : rows - 1)) % rows;
         message_.clear();
         cue(Cue::focus);
         return;
     }
     if (!adjust && !activate)
         return;
-    if (modal_ == Modal::appearance)
+    if (dialogs_.active() == Modal::appearance)
     {
         if (!activate)
             return;
-        if (option_ == 0)
+        if (options_.row == 0)
         {
-            open_modal(Modal::theme);
-            option_ = theme_index();
-            option_cursor_.snap(dialog_row_top(Modal::theme, option_));
+            open_modal(Modal::theme, theme_index());
         }
-        else if (option_ == 1)
+        else if (options_.row == 1)
         {
             launcher_picker_ = true;
             cue(Cue::open);
         }
-        else if (option_ == 2)
+        else if (options_.row == 2)
         {
             // The wallpaper's own dialog (docs/WALLPAPERS.md): the folder's images, each on its
             // own row, with "None" above them.
-            std::vector<std::string> files = services_.wallpapers();
-            std::vector<std::string> images;
-            for (std::string &name : files)
-                if (WallpaperImage(name))
-                    images.push_back(std::move(name));
-            wallpaper_files_ = std::move(images);
-            open_modal(Modal::wallpaper);
-            wallpaper_rows_.visible = kWallpaperRowsShown;
-            wallpaper_rows_.pitch = kVideoRowPitch;
-            const int row = WallpaperRow(prefs_.wallpaper, wallpaper_files_);
-            wallpaper_rows_.reset(dialog_rows(Modal::wallpaper), row);
-            option_ = row;
-            option_cursor_.snap(dialog_row_top(Modal::wallpaper, option_));
+            settings_.wallpapers = services_.wallpapers();
+            std::erase_if(settings_.wallpapers, [](const std::string &name) { return !WallpaperImage(name); });
+            open_modal(Modal::wallpaper, WallpaperRow(prefs_.wallpaper, settings_.wallpapers));
         }
         else
         {
             // Every language the launcher's own text can be shown in: Settings > Appearance >
             // Menu language (pe/ui/menu_languages.hpp).
-            open_modal(Modal::menu_language);
-            menu_language_rows_.visible = kAccentRowsShown;
-            menu_language_rows_.pitch = kAccentRowPitch;
-            menu_language_rows_.reset(kMenuLanguageCount, prefs_.menu_language);
-            option_ = prefs_.menu_language;
-            option_cursor_.snap(dialog_row_top(Modal::menu_language, option_));
+            open_modal(Modal::menu_language, prefs_.menu_language);
         }
         return;
     }
-    if (modal_ == Modal::theme)
+    if (dialogs_.active() == Modal::theme)
     {
         // The look changes on the spot, and is kept for the next start.
         if (!activate)
             return;
-        const Theme &chosen = themes()[static_cast<std::size_t>(std::clamp(option_, 0, rows - 1))];
+        const Theme &chosen = themes()[static_cast<std::size_t>(std::clamp(options_.row, 0, rows - 1))];
         const std::string had = prefs_.theme;
         const std::string had_accent = prefs_.accent;
         prefs_.theme = chosen.id;
@@ -744,9 +757,7 @@ void Launcher::press_dialog(Key key)
         if (saved)
         {
             use_theme(chosen.id);
-            settings_.visible = th().list_settings ? 10 : kCategoryCount;
-            settings_.pitch = th().list_settings ? 84.0f : 88.0f;
-            settings_.reset(kCategoryCount, settings_.selected);
+            settings_.reset_categories(settings_.categories.selected);
             use_accent(prefs_.accent);
         }
         else
@@ -757,12 +768,12 @@ void Launcher::press_dialog(Key key)
         cue(saved ? Cue::saved : Cue::error);
         return;
     }
-    if (modal_ == Modal::accent)
+    if (dialogs_.active() == Modal::accent)
     {
         if (!activate)
             return;
         const auto presets = accent_presets();
-        const int chosen = std::clamp(option_, 0, rows - 1);
+        const int chosen = std::clamp(options_.row, 0, rows - 1);
         const std::string had = prefs_.accent;
         prefs_.accent = chosen == 0 ? "" : presets[static_cast<std::size_t>(chosen - 1)].id;
         const bool saved = save_preferences(true);
@@ -775,13 +786,13 @@ void Launcher::press_dialog(Key key)
         cue(saved ? Cue::saved : Cue::error);
         return;
     }
-    if (modal_ == Modal::menu_language)
+    if (dialogs_.active() == Modal::menu_language)
     {
         // The language changes on the spot: the frontend reads the setting back and loads its
         // catalog before it draws the next frame (frontend.cpp, ApplyLanguage).
         if (!activate)
             return;
-        const int chosen = std::clamp(option_, 0, kMenuLanguageCount - 1);
+        const int chosen = std::clamp(options_.row, 0, kMenuLanguageCount - 1);
         const int had = prefs_.menu_language;
         prefs_.menu_language = chosen;
         const bool saved = save_preferences(true);
@@ -793,46 +804,45 @@ void Launcher::press_dialog(Key key)
 
     const Preferences before = prefs_;
     Cue sound = Cue::toggle;
-    switch (modal_)
+    switch (dialogs_.active())
     {
     case Modal::video:
-        if (option_ == video_renderer)
+        if (options_.row == video_renderer)
             prefs_.renderer = prefs_.renderer != 0 ? 0 : 1;
-        else if (option_ == video_output)
+        else if (options_.row == video_output)
         {
             // The menu follows at once (the frontend opens its display again at this size).
-            const int count = static_cast<int>(std::size(kOutputs));
-            prefs_.output = (std::clamp(prefs_.output, 0, count - 1) + step + count) % count;
+            prefs_.output = cycle_choice(prefs_.output, step, kOutputs);
         }
-        else if (option_ == video_resolution)
+        else if (options_.row == video_resolution)
         {
             const int count = static_cast<int>(services_.resolution_labels().size());
             prefs_.resolution = (prefs_.resolution + step + count) % count;
         }
-        else if (option_ == video_filter)
+        else if (options_.row == video_filter)
         {
             const int count = static_cast<int>(services_.filter_labels().size());
             prefs_.filter = (prefs_.filter + step + count) % count;
         }
-        else if (option_ == video_astc)
+        else if (options_.row == video_astc)
             prefs_.astc = prefs_.astc != 0 ? 0 : 1;
-        else if (option_ == video_refresh)
+        else if (options_.row == video_refresh)
             prefs_.refresh = prefs_.refresh != 0 ? 0 : 1;
-        else if (option_ == video_post_processing)
+        else if (options_.row == video_post_processing)
         {
             // The shared presets only: a game's own are in its settings (Services::post_processing_shared).
             const int count = std::clamp(services_.post_processing_shared(), 1,
                                          static_cast<int>(services_.post_processing_labels().size()));
             prefs_.post_processing = (std::clamp(prefs_.post_processing, 0, count - 1) + step + count) % count;
         }
-        else if (option_ == video_overlay_options)
+        else if (options_.row == video_overlay_options)
         {
             // The overlay's options have their own list (settings.cpp, Modal::hud).
             if (activate)
                 open_hud();
             return;
         }
-        else if (option_ == video_frame_gen_method) {
+        else if (options_.row == video_frame_gen_method) {
             auto method_available = [&](int m) {
                 return m == 0 ? services_.frame_gen_state() == 2
                               : services_.mihawkgen_state() == 2;
@@ -844,7 +854,7 @@ void Launcher::press_dialog(Key key)
             }
             prefs_.frame_gen_method = m;
         }
-        else if (option_ >= video_frame_gen && option_ != video_frame_gen_method &&
+        else if (options_.row >= video_frame_gen && options_.row != video_frame_gen_method &&
                  (prefs_.frame_gen_method == 0 ? services_.frame_gen_state() != 2
                                                : services_.mihawkgen_state() != 2))
         {
@@ -855,26 +865,24 @@ void Launcher::press_dialog(Key key)
             cue(Cue::error);
             return;
         }
-        else if (option_ == video_frame_gen)
+        else if (options_.row == video_frame_gen)
             prefs_.frame_gen = !prefs_.frame_gen;
-        else if (option_ == video_frame_gen_target)
-            prefs_.frame_gen_target =
-                (std::clamp(prefs_.frame_gen_target, 0, kFrameGenTargets - 1) + step + kFrameGenTargets) % kFrameGenTargets;
-        else if (option_ == video_frame_gen_multiplier)
-            prefs_.frame_gen_multiplier = (std::clamp(prefs_.frame_gen_multiplier, 0, kFrameGenMultipliers - 1) + step +
-                                           kFrameGenMultipliers) % kFrameGenMultipliers;
+        else if (options_.row == video_frame_gen_target)
+            prefs_.frame_gen_target = cycle_choice(prefs_.frame_gen_target, step, kFrameGenTargetNames);
+        else if (options_.row == video_frame_gen_multiplier)
+            prefs_.frame_gen_multiplier = cycle_choice(prefs_.frame_gen_multiplier, step, kFrameGenMultiplierNames);
         else
             prefs_.hud = !prefs_.hud; // the FPS overlay's own switch
         break;
     case Modal::audio:
-        if (option_ == 0)
+        if (options_.row == 0)
         {
             if (!adjust)
                 return;
             prefs_.volume = std::clamp(prefs_.volume + 10 * step, 0, 100);
             sound = Cue::slider;
         }
-        else if (option_ == 1)
+        else if (options_.row == 1)
             prefs_.mute = !prefs_.mute;
         else
         {
@@ -886,63 +894,37 @@ void Launcher::press_dialog(Key key)
         break;
     case Modal::performance:
     {
-        if (option_ == speed_memory_layout)
+        if (options_.row == speed_memory_layout)
+            prefs_.memory_layout = cycle_choice(prefs_.memory_layout, step, kMemoryLayouts);
+        else if (options_.row == speed_limit_row)
+            prefs_.speed_limit = cycle_choice(prefs_.speed_limit, step, kSpeedLimitPercents);
+        else if (options_.row == speed_slow_row)
+            prefs_.slow_speed = cycle_choice(prefs_.slow_speed, step, kSlowSpeedPercents);
+        else if (options_.row == speed_turbo_row)
+            prefs_.turbo_speed = cycle_choice(prefs_.turbo_speed, step, kTurboSpeedPercents);
+        else
         {
-            const int count = static_cast<int>(std::size(kMemoryLayouts));
-            prefs_.memory_layout =
-                (std::clamp(prefs_.memory_layout, 0, count - 1) + step + count) % count;
-            break;
+            const int row = std::clamp(options_.row, 0, kPerformanceSwitches - 1);
+            bool &value = prefs_.*kPerformanceFields[row];
+            value = !value;
         }
-        if (option_ == speed_limit_row)
-        {
-            // 100% to 300%, then Unlimited, and round to 100% again.
-            prefs_.speed_limit =
-                (std::clamp(prefs_.speed_limit, 0, kSpeedLimits - 1) + step + kSpeedLimits) % kSpeedLimits;
-            break;
-        }
-        if (option_ == speed_slow_row)
-        {
-            prefs_.slow_speed =
-                (std::clamp(prefs_.slow_speed, 0, kSlowSpeeds - 1) + step + kSlowSpeeds) % kSlowSpeeds;
-            break;
-        }
-        if (option_ == speed_turbo_row)
-        {
-            prefs_.turbo_speed =
-                (std::clamp(prefs_.turbo_speed, 0, kTurboSpeeds - 1) + step + kTurboSpeeds) % kTurboSpeeds;
-            break;
-        }
-        bool *const switches[kPerformanceSwitches] = {
-            &prefs_.block_list, &prefs_.async_shaders,     &prefs_.fast_gpu, &prefs_.unsafe_cpu,
-            &prefs_.unsafe_dma, &prefs_.reactive_flushing, &prefs_.skip_invalidation,
-            &prefs_.compact_memory};
-        bool &value = *switches[std::clamp(option_, 0, kPerformanceSwitches - 1)];
-        value = !value;
         break;
     }
     case Modal::controls:
-        if (option_ == kControlMapping)
+        if (options_.row == kControlMapping || options_.row == kControlMenuKeys)
         {
-            // The button mapping has its own list (game_options.cpp).
             if (activate)
-                open_mapping(false);
+                open_mapping(options_.row == kControlMapping ? MappingTarget::all_games : MappingTarget::menu);
             return;
         }
-        if (option_ == kControlMenuKeys)
-        {
-            // The menu's own buttons have their own list (game_options.cpp).
-            if (activate)
-                open_menu_mapping();
-            return;
-        }
-        if (option_ == kControlShortcuts)
+        if (options_.row == kControlShortcuts)
         {
             // The in-game shortcuts are fixed: this only shows what they are.
             if (activate)
                 open_modal(Modal::shortcuts);
             return;
         }
-        if (option_ == kControlStrength)
+        if (options_.row == kControlStrength)
         {
             // The strength: a quarter at a time, never off (the switch above is for that).
             if (!adjust)
@@ -958,17 +940,17 @@ void Launcher::press_dialog(Key key)
         prefs_.vibration = !prefs_.vibration;
         break;
     case Modal::accessibility:
-        if (option_ == 0)
+        if (options_.row == 0)
             prefs_.large_text = !prefs_.large_text;
-        else if (option_ == 1)
+        else if (options_.row == 1)
             prefs_.high_contrast = !prefs_.high_contrast;
         else
             prefs_.reduce_motion = !prefs_.reduce_motion;
         break;
     case Modal::diagnostics:
-        if (option_ == 0)
+        if (options_.row == 0)
             prefs_.detailed_logging = !prefs_.detailed_logging;
-        else if (option_ == 1)
+        else if (options_.row == 1)
             prefs_.immediate_logs = !prefs_.immediate_logs;
         else
             prefs_.update_notices = !prefs_.update_notices;
@@ -980,9 +962,9 @@ void Launcher::press_dialog(Key key)
             // "None" (row 0) shows the theme's own art again; a row below is that image. The
             // picture changing is the confirmation, as the theme's look changing is.
             const int chosen =
-                option_ >= 1 && option_ - 1 < static_cast<int>(wallpaper_files_.size()) ? option_ - 1 : -1;
+                options_.row >= 1 && options_.row - 1 < static_cast<int>(settings_.wallpapers.size()) ? options_.row - 1 : -1;
             prefs_.wallpaper =
-                chosen < 0 ? std::string{} : wallpaper_files_[static_cast<std::size_t>(chosen)];
+                chosen < 0 ? std::string{} : settings_.wallpapers[static_cast<std::size_t>(chosen)];
             sound = Cue::saved;
         }
         break;
@@ -990,36 +972,37 @@ void Launcher::press_dialog(Key key)
         return;
     }
     // The launcher's look changes on the spot: that is its own confirmation.
-    if (!save_preferences(modal_ == Modal::accessibility || modal_ == Modal::wallpaper))
+    if (!save_preferences(dialogs_.active() == Modal::accessibility || dialogs_.active() == Modal::wallpaper))
     {
         prefs_ = before;
         sound = Cue::error;
     }
-    else if (modal_ == Modal::video && option_ == video_refresh && prefs_.refresh == 1)
+    else if (dialogs_.active() == Modal::video && options_.row == video_refresh && prefs_.refresh == 1)
     {
         // 120 Hz is a request: the display has the last word.
         say(tr("Saved. A display that cannot show 120 Hz stays at 60 Hz."));
     }
-    else if (modal_ == Modal::video && option_ == video_post_processing && prefs_.post_processing > 0)
+    else if (dialogs_.active() == Modal::video && options_.row == video_post_processing && prefs_.post_processing > 0)
     {
         // Eden's ReShade FX pass is drawn by the Vulkan renderer; OpenGL shows the game as it is.
         say(prefs_.renderer != 0 ? tr("Saved. Applies when a game starts.")
                                  : tr("Saved. Post-processing needs the Vulkan renderer."));
     }
-    else if (modal_ == Modal::video && option_ == video_astc && prefs_.astc == 1)
+    else if (dialogs_.active() == Modal::video && options_.row == video_astc && prefs_.astc == 1)
     {
         // Held decoded, these textures take four times the memory they take compressed.
         say(tr("Saved. Full quality uses four times the graphics memory for these textures and can run out "
                "above 1x."));
     }
-    else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||
-                                              option_ == speed_slow_row || option_ == speed_turbo_row))
+    else if (dialogs_.active() == Modal::performance &&
+             (options_.row == speed_memory_layout || options_.row == speed_limit_row ||
+              options_.row == speed_slow_row || options_.row == speed_turbo_row))
     {
         // The guest's memory is taken, and the speeds set, as a game starts, so this says when the
         // change arrives.
         say(tr("Saved. Applies when a game starts."));
     }
-    else if (modal_ == Modal::diagnostics && option_ == 2)
+    else if (dialogs_.active() == Modal::diagnostics && options_.row == 2)
     {
         // Update notices: the check and its answer come as the app opens.
         say(tr("Saved. Applies the next time ProsperoEden opens."));
@@ -1033,10 +1016,10 @@ void Launcher::press_shortcuts(Key key)
     if (key != Key::circle)
         return;
     // Back to Settings > Controls, on the In-game shortcuts row.
-    modal_ = modal_shown_ = Modal::controls;
-    option_ = kControlShortcuts;
-    controls_rows_.select(kControlShortcuts);
-    option_cursor_.snap(dialog_row_top(Modal::controls, option_));
+    dialogs_.show(Modal::controls);
+    options_.row = kControlShortcuts;
+    options_.rows.select(kControlShortcuts);
+    options_.cursor.snap(options_.row_top(Modal::controls, options_.row));
     message_.clear();
     cue(Cue::back);
 }
@@ -1141,8 +1124,9 @@ void Launcher::draw_shortcuts(Canvas &c, float open)
     list.pop_opacity();
 }
 
-void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
+void Launcher::draw_dialog(Canvas &c, float open)
 {
+    const Modal modal = dialogs_.shown();
     gfx::DrawList &list = c.list;
     list.push_opacity(open);
     list.push_transform(1.0f - 0.03f * (1.0f - open) * motion(), 960.0f, 540.0f, 0.0f,
@@ -1196,8 +1180,8 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         break;
     default:
         title = tr("Diagnostics");
-        copy = option_ == 0 ? tr("Detailed logs apply to the next game launch.") :
-               option_ == 1 ? tr("Keeps the last line before a crash, but games stutter. From the next start.") :
+        copy = options_.row == 0 ? tr("Detailed logs apply to the next game launch.") :
+               options_.row == 1 ? tr("Keeps the last line before a crash, but games stutter. From the next start.") :
                               tr("Says when homebrew.page has a newer version. Off, only About names it.");
         break;
     }
@@ -1207,58 +1191,60 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
                 th().copy, 736.0f);
 
     const int rows = dialog_rows(modal);
-    // Video's rows scroll in a window of five, Performance's in one of four, Controls' in one
-    // of three under its shortcuts, Colour's in one of six and Wallpaper's in one of four; the
-    // other dialogs show all of theirs.
-    const bool scrolls = modal == Modal::video || modal == Modal::performance ||
-                         modal == Modal::controls || modal == Modal::accent ||
-                         modal == Modal::wallpaper || modal == Modal::menu_language;
-    const ListView &rows_view = modal == Modal::performance     ? performance_rows_
-                                : modal == Modal::controls      ? controls_rows_
-                                : modal == Modal::accent        ? accent_rows_
-                                : modal == Modal::wallpaper     ? wallpaper_rows_
-                                : modal == Modal::menu_language ? menu_language_rows_
-                                                                : video_rows_;
-    const Rect &window = modal == Modal::performance     ? kPerformanceWindow
-                         : modal == Modal::controls      ? kControlsWindow
-                         : modal == Modal::accent        ? kAccentWindow
-                         : modal == Modal::wallpaper     ? kWallpaperWindow
-                         : modal == Modal::menu_language ? kAccentWindow
-                                                         : kVideoWindow;
-    const float rows_top = modal == Modal::controls ? kControlsRowsTop : kVideoRowsTop;
+    const auto layout = OptionList::layout_for(modal);
+    const bool scrolls = layout.visible > 0;
+    const ListView &rows_view = options_.rows;
+    const float row_h = layout.height;
+    const Rect window{592.0f, layout.top, 736.0f,
+                      scrolls ? layout.pitch * static_cast<float>(layout.visible - 1) + row_h : 0.0f};
     const int first = scrolls ? rows_view.first_row() : 0;
     const int last = scrolls ? rows_view.last_row() : rows - 1;
     if (scrolls)
         list.push_clip({window.x - 24.0f, window.y - 6.0f, window.w + 48.0f, window.h + 12.0f});
-    const float row_h = modal == Modal::accent || modal == Modal::menu_language ? kAccentRowHeight : 94.0f;
     for (int row = first; row <= last; ++row)
     {
         list.push_opacity(scrolls ? rows_view.row_alpha(row, row_h) : 1.0f);
-        plate_rest(c, row_plate(), {592.0f, dialog_row_top(modal, row), 736.0f, row_h});
+        plate_rest(c, row_plate(), {592.0f, options_.row_top(modal, row), 736.0f, row_h});
         list.pop_opacity();
     }
     plate_focus(c, row_plate(),
                 {592.0f,
-                 scrolls ? rows_top + rows_view.cursor() - rows_view.scroll() :
-                           option_cursor_.value,
+                 scrolls ? layout.top + rows_view.cursor() - rows_view.scroll() :
+                           options_.cursor.value,
                  736.0f, row_h},
                 1.0f);
 
     // A row's name takes what its control (`taken` wide, at the right) leaves of the row.
     const auto label = [&](int row, const char *value, float taken)
     {
-        text_shrink(c, value, 628.0f, baseline(dialog_row_top(modal, row), row_h, th().size_text),
+        text_shrink(c, value, 628.0f, baseline(options_.row_top(modal, row), row_h, th().size_text),
                     th().size_text, th().value, 664.0f - taken - 28.0f);
     };
     const auto choice = [&](int row, const std::string &value)
     {
         return chooser(c, value, 1296.0f,
-                       baseline(dialog_row_top(modal, row), row_h, th().size_text),
-                       row == option_ ? 1.0f : 0.0f, th().accent_pale);
+                       baseline(options_.row_top(modal, row), row_h, th().size_text),
+                       row == options_.row ? 1.0f : 0.0f, th().accent_pale);
     };
     constexpr float kToggle = 64.0f;
-    const auto row_centre = [&](int row) { return dialog_row_top(modal, row) + row_h * 0.5f; };
-    const float knob = tween::clamp01(switches_[0].value);
+    const auto row_centre = [&](int row) { return options_.row_top(modal, row) + row_h * 0.5f; };
+    const auto selection = [&](int row, const char *name, bool current)
+    {
+        if (scrolls)
+            list.push_opacity(rows_view.row_alpha(row, row_h));
+        label(row, name, kToggle);
+        if (current)
+        {
+            list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
+            const bool contrast = look().high_contrast;
+            look().high_contrast = false;
+            icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
+            look().high_contrast = contrast;
+        }
+        if (scrolls)
+            list.pop_opacity();
+    };
+    const float knob = tween::clamp01(options_.switches[0].value);
 
     switch (modal)
     {
@@ -1276,8 +1262,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             pick(services_.post_processing_labels(), prefs_.post_processing),
             on_off(prefs_.frame_gen),
             std::string{kFrameGenMethodNames[std::clamp(prefs_.frame_gen_method, 0, kFrameGenMethods - 1)]},
-            prefs_.frame_gen_target <= 0 ? std::string{tr("Auto")} :
-                fill(tr("{0} Hz"), {kFrameGenTargetNames[std::clamp(prefs_.frame_gen_target, 1, kFrameGenTargets - 1)]}),
+            frame_target_name(prefs_.frame_gen_target),
             kFrameGenMultiplierNames[std::clamp(prefs_.frame_gen_multiplier, 0, kFrameGenMultipliers - 1)],
         };
         const bool lsfg_locked = services_.frame_gen_state() != 2;
@@ -1291,7 +1276,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             TR("Frame generation"), TR("Frame gen method"),  TR("Frame gen target"),  TR("Frame gen multiplier")};
         for (int row = first; row <= last; ++row)
         {
-            list.push_opacity(video_rows_.row_alpha(row, kVideoRowHeight));
+            list.push_opacity(rows_view.row_alpha(row, row_h));
             if (row == video_overlay)
             {
                 label(row, tr(kNames[row]), kToggle);
@@ -1301,7 +1286,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             {
                 // Opens the overlay's options (Modal::hud): a hint that more is inside.
                 const float shown = text_shrink(c, ">", 1292.0f,
-                                                baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
+                                                baseline(options_.row_top(modal, row), row_h, th().size_small),
                                                 th().size_small, th().meta, 320.0f, Align::right);
                 label(row, tr(kNames[row]), shown);
             }
@@ -1327,11 +1312,11 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         const auto level_row = [&](int row, const char *name, const std::string &value, int level)
         {
             const float shown =
-                text(c, value, 1292.0f, baseline(dialog_row_top(modal, row), 94.0f, th().size_text),
+                text(c, value, 1292.0f, baseline(options_.row_top(modal, row), row_h, th().size_text),
                      th().size_text, th().accent_pale, Align::right);
             const float gap = std::max(96.0f, shown + 20.0f);
             level_bar(c, 1292.0f - gap, row_centre(row), 260.0f, static_cast<float>(level) / 100.0f,
-                      option_ == row ? 1.0f : 0.0f);
+                      options_.row == row ? 1.0f : 0.0f);
             label(row, name, 260.0f + gap);
         };
         level_row(0, tr("Game volume"), percent(prefs_.volume), prefs_.volume);
@@ -1372,7 +1357,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         }
         for (int row = first; row <= last; ++row)
         {
-            list.push_opacity(rows_view.row_alpha(row, kVideoRowHeight));
+            list.push_opacity(rows_view.row_alpha(row, row_h));
             if (row == kControlVibration)
             {
                 label(row, tr("Vibration"), kToggle);
@@ -1382,19 +1367,19 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
             {
                 const float value =
                     text(c, percent(prefs_.vibration_strength), 1292.0f,
-                         baseline(dialog_row_top(modal, row), 94.0f, th().size_text), th().size_text,
+                         baseline(options_.row_top(modal, row), row_h, th().size_text), th().size_text,
                          th().accent_pale, Align::right);
                 const float gap = std::max(96.0f, value + 20.0f);
                 level_bar(c, 1292.0f - gap, row_centre(row), 260.0f,
                           static_cast<float>(prefs_.vibration_strength) / 100.0f,
-                          option_ == row ? 1.0f : 0.0f);
+                          options_.row == row ? 1.0f : 0.0f);
                 label(row, tr("Vibration strength"), 260.0f + gap);
             }
             else if (row == kControlShortcuts)
             {
                 // A read-only list: the shortcuts are fixed (settings.cpp, press_shortcuts).
                 const float shown = text_shrink(
-                    c, ">", 1292.0f, baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
+                    c, ">", 1292.0f, baseline(options_.row_top(modal, row), row_h, th().size_small),
                     th().size_small, th().meta, 320.0f, Align::right);
                 label(row, tr("In-game shortcuts"), shown);
             }
@@ -1405,7 +1390,7 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
                                                             : prefs_.menu_bind != kDefaultMenuBinding;
                 const float shown = text_shrink(
                     c, changed ? tr("Changed") : tr("As usual"), 1292.0f,
-                    baseline(dialog_row_top(modal, row), 94.0f, th().size_small), th().size_small,
+                    baseline(options_.row_top(modal, row), row_h, th().size_small), th().size_small,
                     changed ? th().accent_pale : th().meta, 320.0f, Align::right);
                 label(row, row == kControlMapping ? tr("Button mapping") : tr("Menu keybinds"), shown);
             }
@@ -1415,50 +1400,31 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
     }
     case Modal::performance:
     {
-        static constexpr const char *kNames[kPerformanceRows] = {
-            TR("Compile ahead"),        TR("Asynchronous shaders"), TR("Faster GPU emulation"),
-            TR("Faster CPU emulation"), TR("Faster DMA"),           TR("Reactive flushing"),
-            TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
-            TR("Turbo speed"), TR("Memory")};
+        const auto speed = [](const auto &values, int index)
+        {
+            return speed_name(values[std::clamp(index, 0, static_cast<int>(std::size(values)) - 1)]);
+        };
         for (int row = first; row <= last; ++row)
         {
-            list.push_opacity(rows_view.row_alpha(row, kVideoRowHeight));
+            const auto name = performance_name(row);
+            list.push_opacity(rows_view.row_alpha(row, row_h));
             if (row == speed_limit_row)
+                label(row, name.c_str(), choice(row, speed(kSpeedLimitPercents, prefs_.speed_limit)));
+            else if (row == speed_slow_row)
+                label(row, name.c_str(), choice(row, speed(kSlowSpeedPercents, prefs_.slow_speed)));
+            else if (row == speed_turbo_row)
+                label(row, name.c_str(), choice(row, speed(kTurboSpeedPercents, prefs_.turbo_speed)));
+            else if (row == speed_memory_layout)
             {
-                // Not a switch either: how fast the game may run, 100% being the console's own pace.
-                label(row, tr(kNames[row]), choice(row, speed_limit_name(prefs_.speed_limit)));
-                list.pop_opacity();
-                continue;
+                const int last_layout = static_cast<int>(std::size(kMemoryLayouts)) - 1;
+                label(row, name.c_str(), choice(row, kMemoryLayouts[std::clamp(prefs_.memory_layout, 0, last_layout)]));
             }
-            if (row == speed_slow_row || row == speed_turbo_row)
+            else
             {
-                // What the Slow or Turbo mode runs at (Touchpad + D-pad while a game runs).
-                const int index = row == speed_slow_row ? prefs_.slow_speed : prefs_.turbo_speed;
-                const int count = row == speed_slow_row ? kSlowSpeeds : kTurboSpeeds;
-                const int percent_value = row == speed_slow_row ?
-                    kSlowSpeedPercents[std::clamp(index, 0, count - 1)] :
-                    kTurboSpeedPercents[std::clamp(index, 0, count - 1)];
-                label(row, tr(kNames[row]), choice(row, percent(percent_value)));
-                list.pop_opacity();
-                continue;
+                label(row, name.c_str(), kToggle);
+                toggle(c, 1292.0f, row_centre(row),
+                       tween::clamp01(options_.switches[static_cast<std::size_t>(row)].value));
             }
-            if (row == speed_memory_layout)
-            {
-                // Not a switch: the memory the game's console is told it has. 4 GiB is what a
-                // Switch has; more is for a mod that keeps a heap of its own (docs/MODS.md).
-                label(row, tr(kNames[row]),
-                      choice(row, kMemoryLayouts[std::clamp(prefs_.memory_layout, 0,
-                                                            static_cast<int>(std::size(kMemoryLayouts)) - 1)]));
-                list.pop_opacity();
-                continue;
-            }
-            // Asynchronous shaders act with Vulkan only: the OpenGL renderer compiles in its own
-            // context here (graphics.cpp), and Eden then leaves them off.
-            const std::string name =
-                std::string(tr(kNames[row])) + (row == speed_async_shaders ? " (Vulkan)" : "");
-            label(row, name.c_str(), kToggle);
-            toggle(c, 1292.0f, row_centre(row),
-                   tween::clamp01(switches_[static_cast<std::size_t>(row)].value));
             list.pop_opacity();
         }
         break;
@@ -1476,10 +1442,10 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         {
             label(row, tr(kNames[row]), kToggle);
             toggle(c, 1292.0f, row_centre(row),
-                   tween::clamp01(switches_[static_cast<std::size_t>(row)].value));
+                   tween::clamp01(options_.switches[static_cast<std::size_t>(row)].value));
         }
         // What the highlighted switch does.
-        text_block(c, tr(kAbout[std::clamp(option_, 0, 2)]), 592.0f,
+        text_block(c, tr(kAbout[std::clamp(options_.row, 0, 2)]), 592.0f,
                    baseline(700.0f, 30.0f, th().size_small), th().size_small, 30.0f, th().meta, 736.0f,
                    2, kShrink);
         break;
@@ -1491,24 +1457,17 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         const std::string wallpaper_name =
             prefs_.wallpaper.empty() ? std::string{tr("None")} : prefs_.wallpaper;
         const std::string language_name = MenuLanguageLabel(fonts_, prefs_.menu_language);
+        const std::string_view values[] = {th().name, {}, wallpaper_name, language_name};
         for (int row = 0; row < rows; ++row)
         {
-            const float shown =
-                row == 0 ? text_shrink(c, th().name, 1292.0f,
-                                       baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
-                                       th().size_small, th().meta, 320.0f, Align::right) :
-                row == 2 ? text_shrink(c, wallpaper_name, 1292.0f,
-                                       baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
-                                       th().size_small, th().meta, 320.0f, Align::right) :
-                row == 3 ? text_shrink(c, language_name, 1292.0f,
-                                       baseline(dialog_row_top(modal, row), 94.0f, th().size_small),
-                                       th().size_small, th().meta, 320.0f, Align::right) :
-                           0.0f;
+            const float shown = row == 1 ? 0.0f :
+                text_shrink(c, values[row], 1292.0f, baseline(options_.row_top(modal, row), row_h, th().size_small),
+                            th().size_small, th().meta, 320.0f, Align::right);
             label(row, tr(kNames[row]), shown);
         }
-        const char *about = option_ == 0    ? tr("Choose the colours and appearance of this menu.") :
-                            option_ == 1    ? tr("Use another home screen, library and menu layout.") :
-                            option_ == 2    ? tr("Show an image of your own behind the menu.") :
+        const char *about = options_.row == 0    ? tr("Choose the colours and appearance of this menu.") :
+                            options_.row == 1    ? tr("Use another home screen, library and menu layout.") :
+                            options_.row == 2    ? tr("Show an image of your own behind the menu.") :
                                               tr("The language of this menu.");
         text_block(c, about, 592.0f, baseline(752.0f, 30.0f, th().size_small), th().size_small,
                    30.0f, th().meta, 736.0f, 2, kShrink);
@@ -1516,68 +1475,29 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
     }
     case Modal::menu_language:
     {
-        // Every language the launcher has a catalog for; the one in use carries the mark.
         for (int row = first; row <= last; ++row)
-        {
-            list.push_opacity(rows_view.row_alpha(row, kAccentRowHeight));
-            const std::string name = MenuLanguageLabel(fonts_, row);
-            label(row, name.c_str(), 64.0f);
-            if (row == prefs_.menu_language)
-            {
-                list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
-                const bool contrast = look().high_contrast;
-                look().high_contrast = false;
-                icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
-                look().high_contrast = contrast;
-            }
-            list.pop_opacity();
-        }
+            selection(row, MenuLanguageLabel(fonts_, row).c_str(), row == prefs_.menu_language);
         break;
     }
     case Modal::wallpaper:
     {
-        // "None" and every image the folder holds: what is in use carries the mark (as the
-        // theme and colour dialogs mark theirs).
-        const int current = WallpaperRow(prefs_.wallpaper, wallpaper_files_);
-        const auto row_name = [&](int row) -> const char *
-        {
-            if (row == 0)
-                return tr("None");
-            const std::size_t index = static_cast<std::size_t>(row - 1);
-            return index < wallpaper_files_.size() ? wallpaper_files_[index].c_str() : "";
-        };
+        const int current = WallpaperRow(prefs_.wallpaper, settings_.wallpapers);
         for (int row = first; row <= last; ++row)
         {
-            list.push_opacity(rows_view.row_alpha(row, kVideoRowHeight));
-            label(row, row_name(row), 64.0f);
-            if (row == current)
-            {
-                list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
-                const bool contrast = look().high_contrast;
-                look().high_contrast = false;
-                icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
-                look().high_contrast = contrast;
-            }
-            list.pop_opacity();
+            const char *name = row == 0 ? tr("None") : "";
+            if (row > 0 && row <= static_cast<int>(settings_.wallpapers.size()))
+                name = settings_.wallpapers[static_cast<std::size_t>(row - 1)].c_str();
+            selection(row, name, row == current);
         }
         break;
     }
     case Modal::theme:
     {
-        // Every theme this build has; the one in use carries the mark.
-        const std::span<const Theme> all = themes();
+        const auto all = themes();
+        const int active = theme_index();
         for (int row = 0; row < rows; ++row)
-        {
-            label(row, all[static_cast<std::size_t>(row)].name, 64.0f);
-            if (row != theme_index())
-                continue;
-            list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
-            const bool contrast = look().high_contrast;
-            look().high_contrast = false;
-            icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
-            look().high_contrast = contrast;
-        }
-        text_block(c, tr(all[static_cast<std::size_t>(std::clamp(option_, 0, rows - 1))].summary), 592.0f,
+            selection(row, all[static_cast<std::size_t>(row)].name, row == active);
+        text_block(c, tr(all[static_cast<std::size_t>(std::clamp(options_.row, 0, rows - 1))].summary), 592.0f,
                    baseline(700.0f, 30.0f, th().size_small), th().size_small, 30.0f, th().meta, 736.0f, 2,
                    kShrink);
         break;
@@ -1588,19 +1508,8 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         const int active = accent_index();
         for (int row = first; row <= last; ++row)
         {
-            list.push_opacity(rows_view.row_alpha(row, row_h));
             const char *name = row == 0 ? tr("Default") : presets[static_cast<std::size_t>(row - 1)].name;
-            label(row, name, 64.0f);
-            const bool current = (row == 0 && active < 0) || (row > 0 && row - 1 == active);
-            if (current)
-            {
-                list.circle(1268.0f, row_centre(row), 17.0f, th().accent);
-                const bool contrast = look().high_contrast;
-                look().high_contrast = false;
-                icon(c, Icon::check, 1268.0f, row_centre(row), 22.0f, th().on_accent);
-                look().high_contrast = contrast;
-            }
-            list.pop_opacity();
+            selection(row, name, row == 0 ? active < 0 : row - 1 == active);
         }
         break;
     }
@@ -1618,11 +1527,11 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         {
             label(row, tr(kNames[row]), kToggle);
             toggle(c, 1292.0f, row_centre(row),
-                   tween::clamp01(switches_[static_cast<std::size_t>(row)].value));
+                   tween::clamp01(options_.switches[static_cast<std::size_t>(row)].value));
         }
         // The folder stays available after the startup notice is gone.
         const std::string reports = services_.crash_reports_folder();
-        text_block(c, reports.empty() ? std::string{tr(kAbout[std::clamp(option_, 0, 2)])} :
+        text_block(c, reports.empty() ? std::string{tr(kAbout[std::clamp(options_.row, 0, 2)])} :
                        fill(tr("Crash reports (FTP): {0}\nAttach crash-*.txt and its matching logs to your issue."), {reports}),
                    592.0f, baseline(772.0f, 26.0f, th().size_small),
                    th().size_small, 26.0f, th().body, 736.0f, 3, kShrink);
@@ -1635,10 +1544,10 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         list.pop_clip();
         scrollbar(c, rows_view, 1340.0f, window.y, window.h);
     }
-    if (modal == Modal::performance && *performance_about(option_))
+    if (modal == Modal::performance && *performance_about(options_.row))
     {
         // What the highlighted switch (or the speed limit) does, under the window.
-        text_block(c, tr(performance_about(option_)), 592.0f,
+        text_block(c, tr(performance_about(options_.row)), 592.0f,
                    baseline(window.y + window.h + 22.0f, 30.0f, th().size_small), th().size_small, 30.0f,
                    th().meta, 736.0f, 2, kShrink);
     }
@@ -1669,14 +1578,9 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
         notice(c, message_, 592.0f, foot + 7.0f, th().size_small,
                message_warning_ ? th().warning : th().accent_pale, 736.0f, message_warning_);
     }
-    else if (modal == Modal::controls &&
-             (option_ == kControlMapping || option_ == kControlMenuKeys || option_ == kControlShortcuts))
-    {
-        static constexpr Hint kOpen[] = {
-            {Pad::updown, TR("Select")}, {Pad::cross, TR("Open")}, {Pad::circle, TR("Back")}};
-        draw_menu_hints(c, kOpen, 3, 592.0f, foot, th().copy, 736.0f);
-    }
-    else if (modal == Modal::video && option_ == video_overlay_options)
+    else if ((modal == Modal::controls &&
+              (options_.row == kControlMapping || options_.row == kControlMenuKeys || options_.row == kControlShortcuts)) ||
+             (modal == Modal::video && options_.row == video_overlay_options))
     {
         static constexpr Hint kOpen[] = {
             {Pad::updown, TR("Select")}, {Pad::cross, TR("Open")}, {Pad::circle, TR("Back")}};
@@ -1711,10 +1615,10 @@ void Launcher::draw_dialog(Canvas &c, Modal modal, float open)
 
 void Launcher::open_hud()
 {
-    hud_rows_.visible = kHudRowsShown;
-    hud_rows_.pitch = kVideoRowPitch;
-    hud_rows_.reset(kHudRows, 0);
-    modal_ = modal_shown_ = Modal::hud;
+    settings_.hud.visible = kHudRowsShown;
+    settings_.hud.pitch = kVideoRowPitch;
+    settings_.hud.reset(kHudRows, 0);
+    dialogs_.show(Modal::hud);
     message_.clear();
     cue(Cue::open);
 }
@@ -1726,19 +1630,19 @@ void Launcher::press_hud(Key key)
     const int step = key == Key::left ? -1 : 1;
     if (key == Key::circle)
     {
-        // Back to Video, on the row that opened these options (video_rows_ never left it).
-        modal_ = modal_shown_ = Modal::video;
-        option_ = video_overlay_options;
-        option_cursor_.snap(dialog_row_top(Modal::video, option_));
+        // Back to Video, on the row that opened these options (the parent list kept its position).
+        dialogs_.show(Modal::video);
+        options_.row = video_overlay_options;
+        options_.cursor.snap(options_.row_top(Modal::video, options_.row));
         message_.clear();
         cue(Cue::back);
         return;
     }
     if (key == Key::up || key == Key::down)
     {
-        if (hud_rows_.move(key == Key::down ? 1 : -1))
+        if (settings_.hud.move(key == Key::down ? 1 : -1))
         {
-            option_ = hud_rows_.selected;
+            options_.row = settings_.hud.selected;
             message_.clear();
             cue(Cue::focus);
         }
@@ -1746,14 +1650,14 @@ void Launcher::press_hud(Key key)
     }
     if (!adjust && !activate)
         return;
-    const int row = std::clamp(hud_rows_.selected, 0, kHudRows - 1);
+    const int row = std::clamp(settings_.hud.selected, 0, kHudRows - 1);
     const Preferences before = prefs_;
     if (row == hud_colors_row)
         prefs_.hud_colors = !prefs_.hud_colors;
     else if (row == hud_size_row)
-        prefs_.hud_size = (std::clamp(prefs_.hud_size, 0, kHudSizes - 1) + step + kHudSizes) % kHudSizes;
+        prefs_.hud_size = cycle_choice(prefs_.hud_size, step, kHudSizeNames);
     else if (row == hud_corner_row)
-        prefs_.hud_corner = (std::clamp(prefs_.hud_corner, 0, kHudCorners - 1) + step + kHudCorners) % kHudCorners;
+        prefs_.hud_corner = cycle_choice(prefs_.hud_corner, step, kHudCornerNames);
     else
     {
         // One of the line's pieces, turned on or off (hud.h's kHudField*).
@@ -1780,15 +1684,15 @@ void Launcher::draw_hud(Canvas &c, float open)
 
     list.push_clip({kHudWindow.x - 24.0f, kHudWindow.y - 6.0f, kHudWindow.w + 48.0f, kHudWindow.h + 12.0f});
     const auto row_top = [&](int row)
-    { return kVideoRowsTop + kVideoRowPitch * static_cast<float>(row) - hud_rows_.scroll(); };
-    for (int row = hud_rows_.first_row(); row <= hud_rows_.last_row(); ++row)
+    { return kVideoRowsTop + kVideoRowPitch * static_cast<float>(row) - settings_.hud.scroll(); };
+    for (int row = settings_.hud.first_row(); row <= settings_.hud.last_row(); ++row)
     {
-        list.push_opacity(hud_rows_.row_alpha(row, kVideoRowHeight));
+        list.push_opacity(settings_.hud.row_alpha(row, kVideoRowHeight));
         plate_rest(c, row_plate(), {592.0f, row_top(row), 736.0f, kVideoRowHeight});
         list.pop_opacity();
     }
     plate_focus(c, row_plate(),
-                {592.0f, kVideoRowsTop + hud_rows_.cursor() - hud_rows_.scroll(), 736.0f, kVideoRowHeight},
+                {592.0f, kVideoRowsTop + settings_.hud.cursor() - settings_.hud.scroll(), 736.0f, kVideoRowHeight},
                 1.0f);
 
     // A row's name takes what its control (`taken` wide, at the right) leaves of the row.
@@ -1800,7 +1704,7 @@ void Launcher::draw_hud(Canvas &c, float open)
     const auto choice = [&](int row, const std::string &value)
     {
         return chooser(c, value, 1296.0f, baseline(row_top(row), kVideoRowHeight, th().size_text),
-                       row == hud_rows_.selected ? 1.0f : 0.0f, th().accent_pale);
+                       row == settings_.hud.selected ? 1.0f : 0.0f, th().accent_pale);
     };
     constexpr float kToggle = 64.0f;
     const auto row_centre = [&](int row) { return row_top(row) + kVideoRowHeight * 0.5f; };
@@ -1809,9 +1713,9 @@ void Launcher::draw_hud(Canvas &c, float open)
         TR("Enable colors"), TR("Size"), TR("Corner"), TR("Backend"), TR("FPS"),
         TR("Frame time"), TR("Speed"), TR("CPU"), TR("GPU"), TR("Memory"), TR("Ping"),
         TR("CPU by core"), TR("Resolution")};
-    for (int row = hud_rows_.first_row(); row <= hud_rows_.last_row(); ++row)
+    for (int row = settings_.hud.first_row(); row <= settings_.hud.last_row(); ++row)
     {
-        list.push_opacity(hud_rows_.row_alpha(row, kVideoRowHeight));
+        list.push_opacity(settings_.hud.row_alpha(row, kVideoRowHeight));
         if (row == hud_colors_row)
         {
             label(row, tr(kNames[row]), kToggle);
@@ -1834,7 +1738,7 @@ void Launcher::draw_hud(Canvas &c, float open)
         list.pop_opacity();
     }
     list.pop_clip();
-    scrollbar(c, hud_rows_, 1340.0f, kHudWindow.y, kHudWindow.h);
+    scrollbar(c, settings_.hud, 1340.0f, kHudWindow.y, kHudWindow.h);
 
     const float foot = 848.0f;
     if (!message_.empty())

@@ -103,7 +103,7 @@ Arguments and results are data tables; native pointers do not cross the boundary
 Actions return `{ok, message}` or `{ok=false, error}`. Queries return their model or an
 error table. Render errors return an error table. Check these results when an operation
 can fail. Services and serialized fields are defined in
-`headless/prosperoeden/pe/ui/services.hpp` and `runtime_models.hpp`.
+`headless/prosperoeden/pe/ui/services.hpp`, `service_models.hpp` and `runtime_models.hpp`.
 
 | Queries | Purpose |
 | --- | --- |

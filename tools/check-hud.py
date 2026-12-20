@@ -38,9 +38,12 @@ assert 'hud_colors.load' in draw_hud and 'hud_fields.load' in graphics
 # and the launcher has a switch for the piece (Settings > Video > Overlay options > Resolution).
 guest_inc = (root/'headless/vulkan_guest_resolution.inc').read_text()
 port_script = (root/'tools/prepare-vulkan-port.py').read_text()
+assert 'presentation.renderer(port)' in port_script
+assert port_script.count('presentation.hud_shaders(port)') == 1
+presentation = (root/'tools/vulkan_port/presentation.py').read_text()
 assert 'Eden::Hud::GuestScreen(' in guest_inc and 'crop_rect' in guest_inc
-assert "vulkan_guest_resolution.inc" in port_script
-assert 'void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {' in port_script
+assert "vulkan_guest_resolution.inc" in presentation
+assert 'void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {' in presentation
 assert 'Hud::ForgetGuestScreen();' in graphics
 store = (root/'headless/settings_store.h').read_text()
 assert 'int hud_fields = 0x2ff;' in store and '!ValidHudFields(value.hud_fields)' in store
@@ -48,7 +51,7 @@ assert 'ValidHudFields(hud_fields)' in store
 # The three places that name the line's default all say the same: every piece, and the CPU piece
 # read as each of the four cores (bit 8 clear).
 assert 'std::atomic<int> hud_fields{0x2ff};' in graphics
-assert 'int hud_fields = 0x2ff;' in (root/'headless/prosperoeden/pe/ui/services.hpp').read_text()
+assert 'int hud_fields = 0x2ff;' in (root/'headless/prosperoeden/pe/ui/service_models.hpp').read_text()
 launcher = (root/'headless/prosperoeden/pe/ui/settings.cpp').read_text()
 assert 'hud_resolution_row' in launcher and 'TR("Resolution")' in launcher
 assert '1 << (row - hud_backend_row)' in launcher

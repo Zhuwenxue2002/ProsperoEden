@@ -11,9 +11,18 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 main = (root / 'headless/main.cpp').read_text()
 
-begin = main.index('#ifdef EDEN_DEV_PROFILE\n        // One-run A/B switches')
+# Exclude the developer parser and its invocation. Check both the assignments and
+# the order in which the session actually applies them before constructing the core.
+parser = main.index('#ifdef EDEN_DEV_PROFILE\n    struct Option {')
+reset = main.index('void ResetForGame(', parser)
+begin = main.index('#ifdef EDEN_DEV_PROFILE', reset)
 end = main.index('#else', begin)
-release = main[:begin] + main[end:]  # what a release build compiles
+assert 'ReadDevelopmentSettings();' in main[begin:end]
+release = main[:parser] + main[reset:begin] + main[end:]
+run = release.split('SessionResult GameSession::Run(', 1)[1]
+assert (run.index('tuning.ResetForGame(guest);') <
+        run.index('tuning.ConfigureVideoAndPerformance(guest, backend);') <
+        run.index('Core::System system;'))
 
 assert 'const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));' in release
 for statement in (
@@ -51,7 +60,7 @@ assert 'bool block_list = false;' in store and 'bool block_list = true;' not in 
 assert 'if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitList::enabled = true;' in release
 
 # Settings > Performance in the launcher: its eight switches are the general values.
-services = (root / 'headless/prosperoeden/eden_services.cpp').read_text()
+services = (root / 'headless/prosperoeden/eden_settings.cpp').read_text()
 load = services.split('pe::ui::Preferences EdenServices::preferences() {', 1)[1].split('\n}\n', 1)[0]
 save = services.split('bool EdenServices::set_preferences(', 1)[1].split('\n}\n', 1)[0]
 assert 'const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);' in load
@@ -91,7 +100,7 @@ assert 'EDEN_GUEST_MEMORY sparse refused bytes=%zu step=%s' in pages
 # language already says "Memory" (the overlay's piece of the same name), and the sizes are numbers,
 # so the row adds no text a catalog has to translate.
 ui = (root / 'headless/prosperoeden/pe/ui/settings.cpp').read_text()
-launcher = (root / 'headless/prosperoeden/pe/ui/services.hpp').read_text()
+launcher = (root / 'headless/prosperoeden/pe/ui/service_models.hpp').read_text()
 assert 'int memory_layout = 0;' in launcher
 assert 'speed_memory_layout, // the memory a game\'s console is told it has' in ui
 assert 'constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};' in ui
@@ -103,8 +112,9 @@ assert 'speed.memory_layout = std::clamp(preferences.memory_layout,' in save
 assert 'speed.memory_layout = preferences.memory_layout;' not in save
 assert 'prefs_.memory_layout =' in ui and 'TR("Memory")' in ui
 # A change is worth a line on where it arrives, and the words for that are already translated.
-assert ('else if (modal_ == Modal::performance && (option_ == speed_memory_layout || option_ == speed_limit_row ||' in ui
-        and 'option_ == speed_slow_row || option_ == speed_turbo_row))' in ui)
+assert ('else if (dialogs_.active() == Modal::performance && '
+        '(options_.row == speed_memory_layout || options_.row == speed_limit_row || '
+        'options_.row == speed_slow_row || options_.row == speed_turbo_row))' in ' '.join(ui.split()))
 assert 'Saved. Applies when a game starts.' in ui
 # The switches keep their own count: the dialog's rows are the switches, the speed limit and this
 # one, and the line under them describes the switches and the speed limit only.

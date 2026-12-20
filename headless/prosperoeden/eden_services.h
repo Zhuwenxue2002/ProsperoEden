@@ -132,6 +132,12 @@ public:
     std::optional<std::int64_t> ask_seed(std::int64_t, const std::atomic<bool>&) override;
     bool can_launch_game() override;
 private:
+    void InitializeProfiles();
+    void ResumePendingSaves();
+    void StopSaveWorkers();
+    static std::string GameTitle(const std::string& filename);
+    static bool ListSaveFolder(const std::string& folder, std::vector<std::string>* names);
+
     // Post-processing: the presets as the menu lists them, and a name's place among them.
     // The presets for the general settings and the game whose settings were read last (title_id,
     // kept for the next calls without one).

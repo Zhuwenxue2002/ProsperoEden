@@ -2,7 +2,9 @@
 // The RomM backend of the save stores; see romm_saves.h.
 #include "romm_saves.h"
 
+#include "remote/file_io.h"
 #include "remote/http.h"
+#include "remote/json_fields.h"
 #include "remote/romm/romm_client.h"
 #include "remote/save_archive.h"
 
@@ -12,15 +14,15 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <random>
-#include <sstream>
 #include <utility>
 
 namespace Eden::Remote::Romm {
 namespace {
 
 using Json = nlohmann::json;
+using JsonFields::Number;
+using JsonFields::Text;
 
 // Where a game's save data is on the server: Argosy keeps Eden's there too.
 constexpr const char* kSlot = "autosave";
@@ -28,42 +30,15 @@ constexpr const char* kEmulator = "eden";
 // The versions of the slot the server keeps.
 constexpr int kKept = 10;
 
-std::string Text(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
-}
-
-std::int64_t Number(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    if (found == object.end()) return 0;
-    if (found->is_number_integer()) return found->get<std::int64_t>();
-    if (found->is_number_unsigned()) return static_cast<std::int64_t>(found->get<std::uint64_t>());
-    return 0;
-}
-
-std::string ReadAll(const std::string& file) {
-    std::ifstream in(file, std::ios::binary);
-    std::stringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
-
-bool WriteAll(const std::string& file, const std::string& text) {
+bool WriteStateFile(const std::string& file, const std::string& text) {
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ignored);
-    const std::string staged = file + ".tmp";
-    {
-        std::ofstream out(staged, std::ios::binary | std::ios::trunc);
-        out << text;
-        out.close();
-        if (!out) {
-            std::remove(staged.c_str());
-            return false;
-        }
-    }
-    if (std::rename(staged.c_str(), file.c_str()) == 0) return true;
-    std::remove(staged.c_str());
-    return false;
+    return WriteWhole(file, text);
+}
+
+bool SaveDevice(const std::string& file, const Client& client, const std::string& user, const std::string& device) {
+    const Json state = {{"url", client.url()}, {"user", user}, {"device_id", device}};
+    return WriteStateFile(file, state.dump(2) + "\n");
 }
 
 // What the server says went wrong, for the log: a refusal by the scope it needs (path: what was
@@ -82,7 +57,7 @@ std::string Detail(const Client& client, const Client::Answer& answer, const std
 // folders (folder: a profile's).
 std::string ConsoleId(const std::string& folder) {
     const std::string file = std::filesystem::path(folder).parent_path().string() + "/console-id";
-    std::string id = ReadAll(file);
+    std::string id = ReadFile(file);
     while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back()))) id.pop_back();
     if (id.size() == 16) return id;
     // Unlike any other console's is all it needs to be: the time, to the nanosecond, mixed.
@@ -92,7 +67,7 @@ std::string ConsoleId(const std::string& folder) {
     char text[17];
     std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(mixed));
     id = text;
-    (void)WriteAll(file, id + "\n");
+    (void)WriteStateFile(file, id + "\n");
     return id;
 }
 
@@ -211,7 +186,7 @@ class RommSaves final : public SaveStore {
         plan->remote = std::to_string(Number(*newest, "id"));
         plan->remote_hash = Text(*newest, "content_hash");
         plan->remote_updated = ParseTime(Text(*newest, "updated_at"));
-        plan->remote_size = static_cast<std::uint64_t>(std::max<std::int64_t>(Number(*newest, "file_size_bytes"), 0));
+        plan->remote_size = JsonFields::FileSize(*newest);
         if (!local.present) plan->action = SaveAction::download;
         else if (local.hash == plan->remote_hash) plan->action = SaveAction::none;
         else plan->action = SaveAction::conflict; // the save sync tells which side changed
@@ -300,7 +275,7 @@ class RommSaves final : public SaveStore {
     // server forgot the one it had.
     bool Device(bool again, std::string* error) {
         const std::string state_file = folder_ + "/romm-device.json";
-        const Json state = Json::parse(ReadAll(state_file), nullptr, false);
+        const Json state = Json::parse(ReadFile(state_file), nullptr, false);
         if (!again && state.is_object() && Text(state, "url") == client_->url() && Text(state, "user") == user_ &&
             !Text(state, "device_id").empty()) {
             device_ = Text(state, "device_id");
@@ -317,7 +292,7 @@ class RommSaves final : public SaveStore {
             return false;
         }
         device_ = Text(made, "device_id");
-        if (!WriteAll(state_file, Json{{"url", client_->url()}, {"user", user_}, {"device_id", device_}}.dump(2) + "\n")) {
+        if (!SaveDevice(state_file, *client_, user_, device_)) {
             *error = "Cannot write " + state_file;
             return false;
         }
@@ -330,7 +305,7 @@ class RommSaves final : public SaveStore {
         if (!client_->Get("/api/saves/" + plan->remote + "?device_id=" + device_, stopped_, &body, &error)) return;
         const Json save = Json::parse(body, nullptr, false);
         if (!save.is_object()) return;
-        plan->remote_size = static_cast<std::uint64_t>(std::max<std::int64_t>(Number(save, "file_size_bytes"), 0));
+        plan->remote_size = JsonFields::FileSize(save);
         if (plan->remote_updated == 0) plan->remote_updated = ParseTime(Text(save, "updated_at"));
         // The device that made it, by its name in RomM.
         const std::string origin = Text(save, "origin_device_id");
@@ -438,9 +413,7 @@ PairingResult PairPoll(const nlohmann::json& settings, const std::string& folder
         const Json user = Json::parse(me.body, nullptr, false);
         result.user = user.is_object() ? Text(user, "username") : std::string{};
     }
-    (void)WriteAll(folder + "/romm-device.json",
-                   Json{{"url", client->url()}, {"user", result.user}, {"device_id", Text(body, "device_id")}}.dump(2) +
-                       "\n");
+    (void)SaveDevice(folder + "/romm-device.json", *client, result.user, Text(body, "device_id"));
     result.state = PairingState::approved;
     result.entry = {{"type", "romm"}, {"url", client->url()}, {"token", token}};
     if (entry.contains("platform")) result.entry["platform"] = entry["platform"]; // the source's, if it names one

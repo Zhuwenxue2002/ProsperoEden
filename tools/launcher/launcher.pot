@@ -135,7 +135,7 @@ msgid "ASTC textures"
 msgstr ""
 
 #. A switch. A shader is a small graphics program; keep the word the language's players use for it.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Asynchronous shaders"
 msgstr ""
 
@@ -143,11 +143,11 @@ msgstr ""
 msgid "Audio"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Australia"
 msgstr ""
 
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/setting_choices.hpp
 msgid "Auto"
 msgstr ""
 
@@ -259,7 +259,7 @@ msgid "Changed"
 msgstr ""
 
 #. What a mod is made of: cheat codes.
-#: eden_services.cpp, pe/ui/library.cpp
+#: eden_settings.cpp, pe/ui/library.cpp
 msgid "Cheats"
 msgstr ""
 
@@ -292,7 +292,7 @@ msgstr ""
 msgid "Checking {0}"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "China"
 msgstr ""
 
@@ -346,12 +346,12 @@ msgstr ""
 msgid "Colour"
 msgstr ""
 
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Compact memory"
 msgstr ""
 
 #. A switch: the program code a game used in earlier sessions is prepared (compiled) while the game starts. Keep it short.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Compile ahead"
 msgstr ""
 
@@ -444,7 +444,7 @@ msgstr ""
 msgid "Could not save the folder. Please try again."
 msgstr ""
 
-#: pe/ui/browse.cpp, pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/profiles.cpp
+#: pe/ui/browse.cpp, pe/ui/game_options.cpp, pe/ui/library.cpp, pe/ui/profiles.cpp
 msgid "Could not save. Please try again."
 msgstr ""
 
@@ -673,7 +673,7 @@ msgstr ""
 msgid "Enter a UDP port between 1 and 65535."
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Europe"
 msgstr ""
 
@@ -682,22 +682,22 @@ msgstr ""
 msgid "Export a copy"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Export failed. Check that the game files folder can be written."
 msgstr ""
 
 #. {0} is a folder.
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Exported to {0}."
 msgstr ""
 
 #. A switch: the emulated processor's floating-point math is less exact and faster. CPU stays.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Faster CPU emulation"
 msgstr ""
 
 #. A switch: memory transfers to the emulated graphics processor are less exact and faster. DMA is a name (unchanged).
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Faster DMA"
 msgstr ""
 
@@ -706,12 +706,12 @@ msgid "Faster games, at some cost in accuracy."
 msgstr ""
 
 #. A switch: the emulated graphics processor is less exact and faster. GPU stays.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Faster GPU emulation"
 msgstr ""
 
 #. What a mod is made of: files that replace the game's own.
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Files"
 msgstr ""
 
@@ -931,15 +931,15 @@ msgstr ""
 msgid "Import"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Import failed. The current save is unchanged."
 msgstr ""
 
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Imported."
 msgstr ""
 
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Imported. The save it replaced was backed up."
 msgstr ""
 
@@ -988,7 +988,7 @@ msgstr ""
 msgid "Italian"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Japan"
 msgstr ""
 
@@ -1034,7 +1034,7 @@ msgstr ""
 msgid "Keys and firmware: startup checks passed. Game-specific compatibility is checked at launch."
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Korea"
 msgstr ""
 
@@ -1335,7 +1335,7 @@ msgid "Nothing to import"
 msgstr ""
 
 #. A setting that is switched off.
-#: eden_services.cpp, pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/settings.cpp
+#: eden_settings.cpp, pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp, pe/ui/setting_choices.hpp, pe/ui/settings.cpp
 msgid "Off"
 msgstr ""
 
@@ -1344,7 +1344,7 @@ msgid "Offline"
 msgstr ""
 
 #. A setting that is switched on.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/game_options.cpp, pe/ui/setting_choices.hpp, pe/ui/settings.cpp
 msgid "On"
 msgstr ""
 
@@ -1426,7 +1426,7 @@ msgid "Password"
 msgstr ""
 
 #. What a mod is made of: a change to the game's program (not a game update).
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Patch"
 msgstr ""
 
@@ -1611,7 +1611,7 @@ msgid "Random"
 msgstr ""
 
 #. A switch, on by default: what a game reads back from the graphics processor is kept exact. Keep the term the language's emulator players use, or translate it plainly.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Reactive flushing"
 msgstr ""
 
@@ -1778,7 +1778,7 @@ msgstr ""
 msgid "save-sync.json cannot be read: correct it over FTP first."
 msgstr ""
 
-#: pe/ui/game_options.cpp, pe/ui/home.cpp, pe/ui/library.cpp
+#: pe/ui/game_options.cpp, pe/ui/library.cpp
 msgid "Saved for this game. Applies on next launch."
 msgstr ""
 
@@ -1920,7 +1920,7 @@ msgid "Skip"
 msgstr ""
 
 #. A switch: fewer checks when a game changes memory the graphics processor uses. CPU stays.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Skip CPU invalidation"
 msgstr ""
 
@@ -1928,7 +1928,7 @@ msgstr ""
 msgid "Skips some checks when a game changes memory the GPU uses: faster, and textures can be stale."
 msgstr ""
 
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Slow speed"
 msgstr ""
 
@@ -1949,7 +1949,7 @@ msgid "Speed"
 msgstr ""
 
 #. Settings > Performance: how fast a game may run, as a percentage of the console it was made for.
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Speed limit"
 msgstr ""
 
@@ -1967,7 +1967,7 @@ msgid "Square again unlinks {0}. Its save data stays on the console and on the s
 msgstr ""
 
 #. The app creates its user the first time a game runs.
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "Start any game once before importing a save."
 msgstr ""
 
@@ -1997,7 +1997,7 @@ msgstr ""
 msgid "System"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "Taiwan"
 msgstr ""
 
@@ -2147,7 +2147,7 @@ msgstr ""
 msgid "This game"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "This game has no save to export yet."
 msgstr ""
 
@@ -2168,7 +2168,7 @@ msgid "Time offset"
 msgstr ""
 
 #. ryujinx/, save-import/ and roms/ are folder names (unchanged); {0} is the game's ID.
-#: eden_services.cpp
+#: eden_saves.cpp
 msgid "To import, copy a Ryujinx folder to ryujinx/ or a save to save-import/{0}/, next to roms/."
 msgstr ""
 
@@ -2207,7 +2207,7 @@ msgstr ""
 msgid "Trying again."
 msgstr ""
 
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/settings.cpp
 msgid "Turbo speed"
 msgstr ""
 
@@ -2229,7 +2229,7 @@ msgid "Understood"
 msgstr ""
 
 #. A Speed limit choice: no limit at all (as fast as the console can).
-#: pe/ui/game_options.cpp, pe/ui/settings.cpp
+#: pe/ui/setting_choices.hpp
 msgid "Unlimited"
 msgstr ""
 
@@ -2256,7 +2256,7 @@ msgid "Up to date"
 msgstr ""
 
 #. Notification title: a newer release of this app is listed (not a game update).
-#: pe/ui/launcher.cpp, pe/ui/runtime_launcher.cpp, pe/ui/update.cpp
+#: pe/ui/runtime_launcher.cpp, pe/ui/update.cpp
 msgid "Update available"
 msgstr ""
 
@@ -2299,7 +2299,7 @@ msgstr ""
 msgid "Upscaling filter"
 msgstr ""
 
-#: eden_services.cpp
+#: eden_settings.cpp
 msgid "USA"
 msgstr ""
 
@@ -2321,7 +2321,7 @@ msgid "Version {0}"
 msgstr ""
 
 #. {0}: the newer release's number, for example 1.000.050; homebrew.page is a site's name and stays as it is.
-#: pe/ui/browse.cpp, pe/ui/launcher.cpp
+#: pe/ui/browse.cpp, pe/ui/update.cpp
 msgid "Version {0} is on homebrew.page"
 msgstr ""
 
@@ -2474,7 +2474,7 @@ msgid "{0} games installed"
 msgstr ""
 
 #. {0} is 60 or 120 (hertz).
-#: pe/ui/game_options.cpp, pe/ui/library.cpp, pe/ui/settings.cpp
+#: pe/ui/library.cpp, pe/ui/setting_choices.hpp
 msgid "{0} Hz"
 msgstr ""
 
@@ -2539,7 +2539,7 @@ msgid "{0} · Profile {1}"
 msgstr ""
 
 #. A percentage (a volume): write it as the language does, for example with a space before the sign.
-#: pe/ui/game_options.cpp, pe/ui/library.cpp, pe/ui/remote.cpp, pe/ui/settings.cpp, pe/ui/update.cpp
+#: pe/ui/library.cpp, pe/ui/remote.cpp, pe/ui/setting_choices.hpp, pe/ui/update.cpp
 msgid "{0}%"
 msgstr ""
 

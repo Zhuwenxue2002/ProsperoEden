@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pe/ui/launcher.hpp"
+#include "pe/ui/setting_choices.hpp"
 #include "pe/ui/launch_commit.hpp"
 
 #include <algorithm>
@@ -15,15 +16,6 @@ using audio::Cue;
 
 namespace
 {
-// How long the notification of a newer release stays.
-constexpr float kUpdateNoticeSeconds = 10.0f;
-// The update dialog's full height (update.cpp).
-constexpr float kUpdatePanelHeight = 688.0f;
-} // namespace
-
-namespace
-{
-
 constexpr Rect kScreen{0.0f, 0.0f, 1920.0f, 1080.0f};
 
 } // namespace
@@ -37,39 +29,28 @@ Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, b
     // The look the player chose; a theme this build does not have leaves the first in use.
     use_theme(prefs_.theme);
     use_accent(prefs_.accent);
-    sources_ = services_.sources();
-    sources_generation_ = sources_.generation; // the list read below has the sources' games
-    downloads_ = services_.downloads();
+    remote_.initialize();
     apply_look();
-    read_profiles();
+    users_.read(services_);
     read_home();
     menu_language_generation_ = pe::catalog().generation();
-    home_session_ = session_line(home_.last_title_id);
-    home_focus_ = 0;
-    home_springs_[0].snap(1.0f);
-    rail_active_[0].snap(1.0f);
-    settings_.wrap = false;
-    settings_.visible = th().list_settings ? 10 : 13;
-    settings_.pitch = th().list_settings ? 84.0f : 88.0f;
-    settings_.reset(13, 0);
-    section_.snap(1.0f);
-    detail_.snap(1.0f);
-    cue(home_.launch_failed ? Cue::notify : first_start ? Cue::welcome : Cue::resume);
+    home_.session = session_line(home_.info.last_title_id);
+    home_.focus = 0;
+    home_.highlights[0].snap(1.0f);
+    nav_.active[0].snap(1.0f);
+    settings_.reset_categories(0);
+    settings_.section.snap(1.0f);
+    library_.detail.snap(1.0f);
+    cue(home_.info.launch_failed ? Cue::notify : first_start ? Cue::welcome : Cue::resume);
     opening_on_ = first_start && textures_.splash() != 0;
     start_scan();
 }
 
 Launcher::~Launcher()
 {
-    room_directory_stop_ = true;
-    if (room_directory_request_.valid()) room_directory_request_.wait();
-    room_edit_stop_ = true;
-    if (room_edit_.valid()) room_edit_.wait();
-    seed_edit_stop_ = true;
-    if (seed_edit_.valid()) seed_edit_.wait();
-    // The game list may still be reading; it uses the services this launcher was given.
-    if (scan_.valid())
-        scan_.wait();
+    rooms_.stop();
+    game_.close_keyboard();
+    library_.wait_for_scan();
 }
 
 std::vector<Cue> Launcher::take_cues()
@@ -96,57 +77,25 @@ void Launcher::say(const std::string &text, bool warning)
 
 void Launcher::open(Screen screen, bool forward)
 {
-    leaving_ = screen_;
-    screen_ = screen;
-    forward_ = forward;
-    rail_focus_ = false;
-    screen_time_ = 0.0f;
-    transition_.start(th().screen_seconds);
+    nav_.open(screen, forward, th().screen_seconds);
     message_.clear();
     popup_.clear();
     cue(forward ? Cue::open : Cue::back);
 }
 
-void Launcher::open_modal(Modal modal)
+void Launcher::open_modal(Modal modal, int selected)
 {
-    modal_ = modal_shown_ = modal;
-    option_ = 0;
-    option_cursor_.snap(dialog_row_top(modal, 0));
+    dialogs_.show(modal);
+    const int count = OptionList::layout_for(modal).visible > 0 ? dialog_rows(modal) : 0;
+    options_.reset(modal, selected, count, prefs_);
     message_.clear();
     popup_.clear();
-    // Switches show their state at once; they only animate when changed.
-    const std::array<bool, 8> states = switch_states(modal);
-    for (std::size_t i = 0; i < states.size(); ++i)
-        switches_[i].snap(states[i] ? 1.0f : 0.0f);
     cue(Cue::modal_open);
-}
-
-std::array<bool, 8> Launcher::switch_states(Modal modal) const
-{
-    switch (modal)
-    {
-    case Modal::video:
-        return {prefs_.hud, false, false};
-    case Modal::performance:
-        return {prefs_.block_list,  prefs_.async_shaders,     prefs_.fast_gpu, prefs_.unsafe_cpu,
-                prefs_.unsafe_dma,  prefs_.reactive_flushing, prefs_.skip_invalidation,
-                prefs_.compact_memory};
-    case Modal::audio:
-        return {prefs_.mute, false, false};
-    case Modal::controls:
-        return {prefs_.vibration, false, false};
-    case Modal::accessibility:
-        return {prefs_.large_text, prefs_.high_contrast, prefs_.reduce_motion};
-    case Modal::wallpaper:
-        return {}; // no switches: the dialog only lists the folder's images
-    default:
-        return {prefs_.detailed_logging, prefs_.immediate_logs, prefs_.update_notices};
-    }
 }
 
 void Launcher::close_modal()
 {
-    modal_ = Modal::none;
+    dialogs_.close();
     message_.clear();
     popup_.clear();
     cue(Cue::modal_close);
@@ -182,16 +131,9 @@ void Launcher::launch(const std::string &file, const std::string &title, const s
         return;
     }
     // Its save data first, when the profile keeps it on a server.
-    if (services_.save_sync_wanted(file))
+    if (sync_.prepare(file, title, cover))
     {
-        sync_file_ = file;
-        sync_title_ = title;
-        sync_cover_ = cover;
-        sync_launch_ = true;
-        sync_started_ = false;
-        sync_time_ = 0.0f;
-        save_sync_wait_ = 1.0f; // looked at in this frame's update
-        modal_ = modal_shown_ = Modal::save_sync;
+        dialogs_.show(Modal::save_sync);
         message_.clear();
         cue(Cue::modal_open);
         return;
@@ -207,12 +149,41 @@ void Launcher::start_game(const std::string &file, const std::string &title, con
         return;
     }
     selected_game_ = commit_launch(services_, file);
-    if (selected_game_.empty()) { say(tr("Game cannot start now."), true); cue(Cue::error); return; }
+    if (selected_game_.empty())
+    {
+        say(tr("Game cannot start now."), true);
+        cue(Cue::error);
+        return;
+    }
     launch_title_ = title;
     launch_cover_ = cover;
     launch_.start(th().launch_seconds);
-    press_ = 1.0f;
+    nav_.press = 1.0f;
     cue(Cue::launch);
+}
+
+Launcher::DialogHandlers Launcher::dialog_handlers(Modal modal)
+{
+    switch (modal)
+    {
+    case Modal::none: return {};
+    case Modal::game: return {&Launcher::press_game, nullptr};
+    case Modal::mods: return {&Launcher::press_mods, nullptr};
+    case Modal::cheats: return {&Launcher::press_cheats, nullptr};
+    case Modal::game_options: return {&Launcher::press_game_options, nullptr};
+    case Modal::mapping: return {&Launcher::press_mapping, &Launcher::draw_mapping};
+    case Modal::shortcuts: return {&Launcher::press_shortcuts, &Launcher::draw_shortcuts};
+    case Modal::hud: return {&Launcher::press_hud, &Launcher::draw_hud};
+    case Modal::profiles: return {&Launcher::press_profiles, &Launcher::draw_profiles};
+    case Modal::update: return {&Launcher::press_update, &Launcher::draw_update};
+    case Modal::download: return {&Launcher::press_download, &Launcher::draw_download};
+    case Modal::source: return {&Launcher::press_choice, &Launcher::draw_choice};
+    case Modal::sources: return {&Launcher::press_sources, &Launcher::draw_sources};
+    case Modal::save_sync: return {&Launcher::press_save_sync, &Launcher::draw_save_sync};
+    case Modal::sync_setup: return {&Launcher::press_sync_setup, &Launcher::draw_sync_setup};
+    case Modal::pairing: return {&Launcher::press_pairing, &Launcher::draw_pairing};
+    default: return {&Launcher::press_dialog, &Launcher::draw_dialog};
+    }
 }
 
 void Launcher::press(Key key)
@@ -229,57 +200,25 @@ void Launcher::press(Key key)
     // Any button closes a warning's card, and the press still does its own work: "press again"
     // stays one press, and a change that fails again says so in the same frame.
     popup_.clear();
-    if (modal_ == Modal::game)
-        return press_game(key);
-    if (modal_ == Modal::mods)
-        return press_mods(key);
-    if (modal_ == Modal::cheats)
-        return press_cheats(key);
-    if (modal_ == Modal::game_options)
-        return press_game_options(key);
-    if (modal_ == Modal::mapping)
-        return press_mapping(key);
-    if (modal_ == Modal::menu_mapping)
-        return press_menu_mapping(key);
-    if (modal_ == Modal::shortcuts)
-        return press_shortcuts(key);
-    if (modal_ == Modal::hud)
-        return press_hud(key);
-    if (modal_ == Modal::profiles)
-        return press_profiles(key);
-    if (modal_ == Modal::update)
-        return press_update(key);
-    if (modal_ == Modal::download)
-        return press_download(key);
-    if (modal_ == Modal::source)
-        return press_choice(key);
-    if (modal_ == Modal::sources)
-        return press_sources(key);
-    if (modal_ == Modal::save_sync)
-        return press_save_sync(key);
-    if (modal_ == Modal::sync_setup)
-        return press_sync_setup(key);
-    if (modal_ == Modal::pairing)
-        return press_pairing(key);
-    if (modal_ != Modal::none)
-        return press_dialog(key);
+    if (const auto handler = dialog_handlers(dialogs_.active()).press)
+        return (this->*handler)(key);
     // The rail, and the sections it holds: L1 and R1 go from one to the next.
-    if (rail_focus_)
+    if (nav_.rail_focus)
         return press_rail(key);
     if ((key == Key::l1 || key == Key::r1) && at_section())
     {
-        int next = (section() + (key == Key::r1 ? 1 : kSections - 1)) % kSections;
+        int next = (nav_.section() + (key == Key::r1 ? 1 : Navigation::count - 1)) % Navigation::count;
         if (th().top_nav && next == 1)
             next = key == Key::r1 ? 2 : 0;
         go_section(next);
         return;
     }
-    switch (screen_)
+    switch (nav_.screen)
     {
     case Screen::home:
         return press_home(key);
     case Screen::library:
-        return press_library(key);
+        return press_game_grid(key);
     case Screen::multiplayer:
         return press_multiplayer(key);
     case Screen::settings:
@@ -297,9 +236,8 @@ void Launcher::press(Key key)
     }
 }
 
-void Launcher::update(float dt)
+void Launcher::update_opening(float dt)
 {
-    time_ += dt;
     intro_ += dt;
     if (opening_on_)
     {
@@ -313,21 +251,10 @@ void Launcher::update(float dt)
             textures_.drop_splash();
         }
     }
-    screen_time_ += dt;
-    message_age_ += dt;
-    // Settings > Appearance > Menu language loaded another catalog: the text the screens keep
-    // from their last read is read again — the home screen's status and last game, and the
-    // Library's language labels (a scan reads them for the language chosen here).
-    if (menu_language_generation_ != pe::catalog().generation())
-    {
-        menu_language_generation_ = pe::catalog().generation();
-        // read_home() takes the metadata reader's lock, which a running scan holds for its whole
-        // run: the frame would stop until it ends. Both are done below once no scan runs.
-        home_text_stale_ = true;
-        // The games' language labels came from a scan that read the old catalog: scan again once
-        // no scan is in flight, so they are read in the language chosen here.
-        language_rescan_ = true;
-    }
+}
+
+void Launcher::update_background(float dt)
+{
     backdrop_.update(dt);
     // The wallpaper (Settings > Appearance > Wallpaper): the same call with the same file does
     // nothing, so the choice is only read when it changed.
@@ -338,139 +265,108 @@ void Launcher::update(float dt)
     }
     if (th().game_backdrop)
     {
-        if (screen_ == Screen::home && !home_.last_cover.empty())
-            textures_.load_game_backdrop(home_.last_cover);
-        else if (screen_ == Screen::library && !games_.empty())
-            textures_.load_game_backdrop(games_[static_cast<std::size_t>(library_.selected)].cover);
+        if (nav_.screen == Screen::home && !home_.info.last_cover.empty())
+            textures_.load_game_backdrop(home_.info.last_cover);
+        else if (nav_.screen == Screen::library && !library_.games.empty())
+            textures_.load_game_backdrop(library_.selected().cover);
         else
             textures_.clear_game_backdrop();
     }
     textures_.pump(dt);
+}
+
+void Launcher::poll_pages(float dt)
+{
     finish_scan(false);
-    if (!scan_.valid())
+    if (!library_.scanning())
     {
         // A scan just read this game's metadata: home() says its language, update and DLC from
         // what the scan kept, so this does not read the game again.
-        if (home_text_stale_)
+        if (home_.text_stale)
         {
-            home_text_stale_ = false;
+            home_.text_stale = false;
             read_home();
-            name_home_games();
+            home_.name_games(library_.games);
         }
-        if (language_rescan_)
+        if (library_.language_rescan)
         {
-            language_rescan_ = false;
+            library_.language_rescan = false;
             start_scan();
         }
     }
     poll_sources(dt);
     poll_save_sync(dt);
-    poll_pairing(dt);
-    refresh_sync_setup(dt);
+    if (dialogs_.active() == Modal::pairing)
+    {
+        if (const auto sound = pair_.poll(dt))
+            cue(*sound);
+    }
+    pair_.refresh(dt, nav_.screen == Screen::settings && dialogs_.active() == Modal::none);
     update_multiplayer();
     update_game_options();
-    update_controllers(dt);
-    transition_.update(dt);
-    press_ = std::max(0.0f, press_ - dt / 0.18f);
+    // One sound however many changed at once. Keep it quiet while a game starts.
+    if (const auto sound = home_.update_controllers(dt, services_.controllers()); sound && selected_game_.empty())
+        cue(*sound);
+}
 
-    modal_open_.target = modal_ != Modal::none ? 1.0f : 0.0f;
-    modal_open_.update(dt, 20.0f);
-    if (modal_ == Modal::none && modal_open_.value < 0.01f)
-        modal_shown_ = Modal::none;
-    const bool home_dim = screen_ == Screen::home ||
-                         (th().top_nav && (screen_ == Screen::library || screen_ == Screen::settings));
-    dim_.target = home_dim ? 0.0f : 1.0f;
-    dim_.update(dt, 8.0f);
-
+void Launcher::animate_pages(float dt)
+{
     const Theme &t = th();
-    for (std::size_t i = 0; i < home_springs_.size(); ++i)
-    {
-        home_springs_[i].target = static_cast<int>(i) == home_focus_ && !rail_focus_ && !home_on_grid_ ? 1.0f : 0.0f;
-        home_springs_[i].update(dt, t.focus_spring);
-    }
-    for (std::size_t i = 0; i < settings_springs_.size(); ++i)
-    {
-        settings_springs_[i].target = static_cast<int>(i) == settings_.selected && !rail_focus_ ? 1.0f : 0.0f;
-        settings_springs_[i].update(dt, t.focus_spring);
-    }
-    rail_open_.target = rail_focus_ ? 1.0f : 0.0f;
-    rail_open_.update(dt, 18.0f);
-    for (int i = 0; i < kSections; ++i)
-    {
-        const std::size_t index = static_cast<std::size_t>(i);
-        rail_springs_[index].target = rail_focus_ && rail_index_ == i ? 1.0f : 0.0f;
-        rail_springs_[index].update(dt, t.focus_spring);
-        rail_active_[index].target = section() == i ? 1.0f : 0.0f;
-        rail_active_[index].update(dt, 14.0f);
-    }
-    library_.update(dt);
-    grid_rows_.update(dt);
-    grid_x_.update(dt, t.cursor_spring);
-    grid_y_.update(dt, t.cursor_spring);
-    pane_.target = modal_ == Modal::game_options || modal_ == Modal::mods || modal_ == Modal::cheats ||
-                           (modal_ == Modal::mapping && mapping_for_game_) ? 1.0f : 0.0f;
-    pane_.update(dt, 18.0f);
-    settings_.update(dt);
-    files_.update(dt);
-    language_.update(dt);
-    video_rows_.update(dt);
-    performance_rows_.update(dt);
-    controls_rows_.update(dt);
-    accent_rows_.update(dt);
-    wallpaper_rows_.update(dt);
-    menu_language_rows_.update(dt);
-    game_rows_.update(dt);
-    mod_rows_.update(dt);
-    cheat_rows_.update(dt);
-    option_rows_.update(dt);
-    mapping_rows_.update(dt);
-    menu_mapping_rows_.update(dt);
-    room_rows_.update(dt);
-    hud_rows_.update(dt);
-    profile_rows_.update(dt);
-    source_rows_.update(dt);
-    choice_rows_.update(dt);
-    sync_rows_.update(dt);
-    sync_setup_rows_.update(dt);
-    mode_.target = selected_docked_ ? 0.0f : 1.0f;
-    mode_.update(dt, 22.0f);
-    const bool mods_on = library_.selected >= 0 && library_.selected < static_cast<int>(games_.size()) &&
-                         games_[static_cast<std::size_t>(library_.selected)].mods_enabled;
-    mods_switch_.target = mods_on ? 1.0f : 0.0f;
-    mods_switch_.update(dt, 22.0f);
-    detail_.target = 1.0f;
-    detail_.update(dt, 14.0f);
-    if (!selected_read_ && (screen_ == Screen::library || (screen_ == Screen::home && th().minimal_home)) &&
-        detail_.value > 0.5f)
+    nav_.update(dt, t.top_nav, t.focus_spring);
+    dialogs_.update(dt);
+    home_.update_focus(dt, nav_.rail_focus, t.focus_spring);
+    settings_.update(dt, nav_.rail_focus, t.focus_spring);
+    library_.update(dt, t.cursor_spring);
+    const Modal active = dialogs_.active();
+    const bool game_pane = active == Modal::game_options || active == Modal::mods || active == Modal::cheats ||
+                           (active == Modal::mapping && mapping_.target == MappingTarget::game);
+    game_.update(dt, game_pane);
+    browser_.rows.update(dt);
+    options_.update(dt, dialogs_, prefs_, t.cursor_spring);
+    mapping_.rows.update(dt);
+    rooms_.rows.update(dt);
+    users_.rows.update(dt);
+    remote_.rows.update(dt);
+    remote_.choices.update(dt);
+    sync_.rows.update(dt);
+    pair_.rows.update(dt);
+}
+
+void Launcher::update_library_details(float dt)
+{
+    const bool visible = nav_.screen == Screen::library || (nav_.screen == Screen::home && th().minimal_home);
+    if (!library_.details_read && visible && library_.detail.value > 0.5f)
         read_selected_details();
-    section_.target = 1.0f;
-    section_.update(dt, 14.0f);
-    if (modal_ != Modal::none)
-        option_cursor_.target = dialog_row_top(modal_, option_);
-    option_cursor_.update(dt, t.cursor_spring);
-    const std::array<bool, 8> states = switch_states(modal_shown_);
-    for (std::size_t i = 0; i < states.size(); ++i)
-    {
-        switches_[i].target = states[i] ? 1.0f : 0.0f;
-        switches_[i].update(dt, 22.0f);
-    }
 
     // Games removed from the game files folder while the menu is open leave it within a moment.
-    presence_wait_ += dt;
-    if (presence_wait_ >= 2.0f && selected_game_.empty())
+    library_.presence_wait += dt;
+    if (library_.presence_wait >= 2.0f && selected_game_.empty())
     {
-        presence_wait_ = 0.0f;
+        library_.presence_wait = 0.0f;
         check_games_present();
     }
+}
 
-    // A newer release: the update dialog, or a notification when the app cannot install it.
-    update_offer(dt);
-    update_install(dt);
-    if (update_notice_left_ > 0.0f)
-        update_notice_left_ = std::max(0.0f, update_notice_left_ - dt);
-    // It slides away over its last moments.
-    update_notice_in_.target = update_notice_left_ > 0.4f ? 1.0f : 0.0f;
-    update_notice_in_.update(dt, 14.0f);
+void Launcher::update(float dt)
+{
+    time_ += dt;
+    update_opening(dt);
+    nav_.elapsed += dt;
+    message_age_ += dt;
+
+    // Refresh cached home text and library labels once the current scan releases the reader.
+    if (menu_language_generation_ != pe::catalog().generation())
+    {
+        menu_language_generation_ = pe::catalog().generation();
+        home_.text_stale = true;
+        library_.language_rescan = true;
+    }
+
+    update_background(dt);
+    poll_pages(dt);
+    animate_pages(dt);
+    update_library_details(dt);
+    update_release(dt);
 
     clock_wait_ += dt;
     if (clock_wait_ >= 1.0f)
@@ -487,83 +383,14 @@ void Launcher::update(float dt)
     }
 }
 
-void Launcher::update_offer(float dt)
-{
-    (void)dt;
-    if (!update_waiting_ && update_notice_left_ <= 0.0f && selected_game_.empty() && update_.version.empty())
-    {
-        UpdateOffer offer;
-        if (services_.take_update(&offer) && !offer.version.empty())
-        {
-            // "v1.000.050" and "1.000.050" both read as the number.
-            const std::string &newer = offer.version;
-            update_version_ = newer.size() > 1 && (newer[0] == 'v' || newer[0] == 'V') ? newer.substr(1) : newer;
-            // Update notices off (Settings > Diagnostics): neither the dialog nor the notification.
-            // The version stays known, and About names it.
-            if (!prefs_.update_notices)
-                return;
-            if (offer.installable && first_start_)
-            {
-                // Asked each time the app opens (not on returning from a game).
-                update_ = offer;
-                notes_laid_out_ = false;
-                update_waiting_ = true;
-            }
-            else
-            {
-                update_notice_left_ = kUpdateNoticeSeconds;
-                cue(Cue::notify);
-            }
-        }
-    }
-    // The dialog waits for the welcome and for whatever dialog is open to close.
-    if (update_waiting_ && modal_ == Modal::none && modal_shown_ == Modal::none && !transition_.running &&
-        selected_game_.empty() && intro_ > 1.2f)
-    {
-        update_waiting_ = false;
-        update_stage_ = UpdateStage::offer;
-        update_stage_time_ = 0.0f;
-        update_choice_ = 0;
-        update_choice_x_.snap(0.0f);
-        update_height_.snap(kUpdatePanelHeight);
-        rail_focus_ = false;
-        modal_ = modal_shown_ = Modal::update;
-        message_.clear();
-        cue(Cue::notify);
-    }
-}
-
 void Launcher::draw_screen(Canvas &c, Screen screen)
 {
-    drawing_shown_ = screen == screen_;
+    nav_.drawing_current = screen == nav_.screen;
     if (th().top_nav)
     {
         draw_home(c);
         if (screen == Screen::home)
-        {
-            draw_library(c);
-            return;
-        }
-        {
-            switch (screen)
-            {
-            case Screen::library:
-                return draw_library(c);
-            case Screen::multiplayer:
-                return draw_multiplayer(c);
-            case Screen::settings:
-                return draw_settings(c);
-            case Screen::files:
-                return draw_files(c);
-            case Screen::language:
-                return draw_language(c);
-            case Screen::about:
-                return draw_about(c);
-            default:
-                break;
-            }
-        }
-        return;
+            return draw_library(c);
     }
     switch (screen)
     {
@@ -582,40 +409,6 @@ void Launcher::draw_screen(Canvas &c, Screen screen)
     case Screen::about:
         return draw_about(c);
     }
-}
-
-void Launcher::draw_update_notice(Canvas &c)
-{
-    const float shown = tween::clamp01(update_notice_in_.value);
-    if (shown <= 0.01f || update_version_.empty())
-        return;
-    gfx::DrawList &list = c.list;
-    const Theme &t = th();
-    // Top right, over whatever the menu shows; it comes in from the right edge.
-    const Rect card{1344.0f, 44.0f, 480.0f, 108.0f};
-    list.push_opacity(shown);
-    list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - shown) * 72.0f * motion(), 0.0f);
-    glass(c, card, t.radius_card, t.panel.with_alpha(0.97f), t.accent.with_alpha(0.55f), 1.4f);
-    // A mark at the left: a disc of the accent with an arrow up.
-    const float cx = card.x + 48.0f;
-    const float cy = card.y + 50.0f;
-    list.circle(cx, cy, 22.0f, t.accent);
-    list.line(cx, cy + 9.0f, cx, cy - 9.0f, 2.8f, t.on_accent);
-    list.line(cx - 8.0f, cy - 2.0f, cx, cy - 10.0f, 2.8f, t.on_accent);
-    list.line(cx + 8.0f, cy - 2.0f, cx, cy - 10.0f, 2.8f, t.on_accent);
-    {
-        const Heavy heavy(c, 0.6f);
-        text_shrink(c, tr("Update available"), card.x + 88.0f, baseline(card.y + 18.0f, 34.0f, t.size_text),
-                    t.size_text, t.title, card.w - 112.0f);
-    }
-    text_shrink(c, fill(tr("Version {0} is on homebrew.page"), {update_version_}), card.x + 88.0f,
-                baseline(card.y + 54.0f, 30.0f, t.size_small), t.size_small, t.copy, card.w - 112.0f);
-    // The time it has left.
-    const float left = tween::clamp01(update_notice_left_ / kUpdateNoticeSeconds);
-    list.rounded_rect({card.x + 22.0f, card.y + card.h - 12.0f, (card.w - 44.0f) * left, 3.0f}, 1.5f,
-                      t.accent.with_alpha(0.8f));
-    list.pop_transform();
-    list.pop_opacity();
 }
 
 void Launcher::draw_message_popup(Canvas &c)
@@ -762,71 +555,46 @@ void Launcher::draw(gfx::DrawList &list)
     const float zoom =
         launching ? 1.0f + 0.045f * tween::cubic_in_out(launch_.progress()) * motion() : 1.0f;
     list.push_transform(zoom, 960.0f, 540.0f, 0.0f, 0.0f);
-    if (transition_.running && !th().top_nav)
+    if (nav_.transition.running && !th().top_nav)
     {
         // The old screen leaves toward the rail as the new one arrives from the other side. The
         // rail and the artwork stay where they are.
-        const float p = transition_.progress();
+        const float p = nav_.transition.progress();
         const float e = tween::cubic_in_out(p);
-        const float direction = forward_ ? 1.0f : -1.0f;
+        const float direction = nav_.forward ? 1.0f : -1.0f;
         list.push_opacity(1.0f - tween::cubic_out(p / 0.55f));
         list.push_transform(1.0f, 0.0f, 0.0f, -direction * 64.0f * e * motion(), 0.0f);
-        draw_screen(c, leaving_);
+        draw_screen(c, nav_.leaving);
         list.pop_transform();
         list.pop_opacity();
         list.push_opacity(tween::cubic_out((p - 0.2f) / 0.8f));
         list.push_transform(1.0f, 0.0f, 0.0f, direction * 64.0f * (1.0f - e) * motion(), 0.0f);
-        draw_screen(c, screen_);
+        draw_screen(c, nav_.screen);
         list.pop_transform();
         list.pop_opacity();
     }
     else
     {
-        draw_screen(c, screen_);
+        draw_screen(c, nav_.screen);
     }
 
     // A game's settings are a page of their own over the Library, beside the rail; its button
     // mapping is a dialog over that page.
-    const float opened = tween::clamp01(modal_open_.value);
-    const bool mapping_of_game = modal_shown_ == Modal::mapping && mapping_for_game_;
-    const bool page = modal_shown_ == Modal::game || modal_shown_ == Modal::mods || modal_shown_ == Modal::cheats ||
-                      modal_shown_ == Modal::game_options || mapping_of_game;
+    const float opened = dialogs_.progress();
+    const auto draw_modal = dialog_handlers(dialogs_.shown()).draw;
+    const bool mapping_of_game = dialogs_.shown() == Modal::mapping && mapping_.target == MappingTarget::game;
+    const bool page = dialogs_.shown() != Modal::none && (!draw_modal || mapping_of_game);
     if (page)
         draw_game_page(c, opened);
     if (!page || opened < 0.99f)
         draw_rail(c);
     draw_clock(c);
-    if (th().top_nav && (screen_ == Screen::home || screen_ == Screen::library))
+    if (th().top_nav && (nav_.screen == Screen::home || nav_.screen == Screen::library))
         draw_home_status(c);
-    if (modal_shown_ != Modal::none && (!page || mapping_of_game))
+    if (draw_modal)
     {
         list.rounded_rect(kScreen, 0.0f, th().scrim.with_alpha(0.72f * opened));
-        if (modal_shown_ == Modal::mapping)
-            draw_mapping(c, opened);
-        else if (modal_shown_ == Modal::menu_mapping)
-            draw_menu_mapping(c, opened);
-        else if (modal_shown_ == Modal::shortcuts)
-            draw_shortcuts(c, opened);
-        else if (modal_shown_ == Modal::hud)
-            draw_hud(c, opened);
-        else if (modal_shown_ == Modal::profiles)
-            draw_profiles(c, opened);
-        else if (modal_shown_ == Modal::update)
-            draw_update(c, opened);
-        else if (modal_shown_ == Modal::download)
-            draw_download(c, opened);
-        else if (modal_shown_ == Modal::source)
-            draw_choice(c, opened);
-        else if (modal_shown_ == Modal::save_sync)
-            draw_save_sync(c, opened);
-        else if (modal_shown_ == Modal::sync_setup)
-            draw_sync_setup(c, opened);
-        else if (modal_shown_ == Modal::pairing)
-            draw_pairing(c, opened);
-        else if (modal_shown_ == Modal::sources)
-            draw_sources(c, opened);
-        else
-            draw_dialog(c, modal_shown_, opened);
+        (this->*draw_modal)(c, opened);
     }
     list.pop_transform();
     draw_update_notice(c);
@@ -835,9 +603,9 @@ void Launcher::draw(gfx::DrawList &list)
     if (launching)
         draw_launch(c);
     // Closing for the update: the screen goes dark over the last moments.
-    if (modal_shown_ == Modal::update && update_stage_ == UpdateStage::closing)
+    if (dialogs_.shown() == Modal::update && release_.stage == UpdateStage::closing)
     {
-        const float dark = tween::cubic_in_out((update_stage_time_ - 2.2f) / 0.8f);
+        const float dark = tween::cubic_in_out((release_.stage_time - 2.2f) / 0.8f);
         if (dark > 0.0f)
             list.rounded_rect(kScreen, 0.0f, Color{0.0f, 0.0f, 0.0f, dark});
     }

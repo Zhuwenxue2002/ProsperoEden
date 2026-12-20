@@ -39,9 +39,10 @@ def main():
     if '"/launcher/menu_language"' not in store or "std::string menu_language;" not in store:
         problems.append("settings_store.h does not carry menu_language")
     services = (LAUNCHER / "eden_services.cpp").read_text(encoding="utf-8")
+    settings_service = (LAUNCHER / "eden_settings.cpp").read_text(encoding="utf-8")
     for statement in ("menu_language_index(saved.menu_language)", "menu_language_tag(preferences.menu_language)"):
-        if statement not in services:
-            problems.append(f"eden_services.cpp does not map {statement}")
+        if statement not in settings_service:
+            problems.append(f"eden_settings.cpp does not map {statement}")
     # A scan translates on its own thread: it must keep the catalog it started with.
     if "const pe::CatalogSnapshot text;" not in services:
         problems.append("eden_services.cpp lets a scan translate from the catalog the menu can reload")
@@ -55,18 +56,26 @@ def main():
         if statement not in frontend:
             problems.append(f"frontend.cpp does not apply the choice: {statement}")
     runtime = (LAUNCHER / "pe/ui/runtime_launcher.cpp").read_text(encoding="utf-8")
-    if "v.menu_language=before.menu_language;" not in runtime:
+    if not re.search(r"\bv\.menu_language\s*=\s*before\.menu_language;", runtime):
         problems.append("runtime_launcher.cpp lets a pack's preference patch reset the menu language")
 
     # The list animates: move() only sets the springs' targets, so the frame update must advance it.
     launcher = (LAUNCHER / "pe/ui/launcher.cpp").read_text(encoding="utf-8")
-    if "menu_language_rows_.update(dt);" not in launcher:
-        problems.append("launcher.cpp does not animate the menu language list (menu_language_rows_.update)")
+    settings = (LAUNCHER / "pe/ui/settings.cpp").read_text(encoding="utf-8")
+    if ("options_.update(dt, dialogs_, prefs_, t.cursor_spring);" not in launcher or
+            "options_.reset(modal, selected, count, prefs_);" not in launcher or
+            "OptionList::layout_for(modal).visible > 0 ? dialog_rows(modal) : 0" not in launcher or
+            not re.search(r"void OptionList::update\([^{}]*\{[^}]*rows\.update\(dt\);", settings) or
+            not re.search(r"void OptionList::reset\([^}]*rows\.reset\(count, selected\);", settings) or
+            "open_modal(Modal::menu_language, prefs_.menu_language);" not in settings or
+            not re.search(r"case Modal::menu_language:\s*case Modal::accent:\s*"
+                          r"return \{[^}]*kAccentRowsShown\};", settings)):
+        problems.append("the menu language list must open and animate with the scrolling settings dialogs")
     # read_home() waits for the metadata reader, which a scan holds: the frame must not call it.
-    if "home_text_stale_" not in launcher or "if (!scan_.valid())" not in launcher:
+    if "home_.text_stale" not in launcher or "if (!library_.scanning())" not in launcher:
         problems.append("launcher.cpp reads the home text while a scan can hold the metadata reader")
     library = (LAUNCHER / "pe/ui/library.cpp").read_text(encoding="utf-8")
-    if "home_text_stale_ = true;" not in library:
+    if "home_.text_stale = true;" not in library:
         problems.append("library.cpp lets read_home() wait for a scan that holds the metadata reader")
     for problem in problems:
         print(f"check-menu-language: {problem}", file=sys.stderr)

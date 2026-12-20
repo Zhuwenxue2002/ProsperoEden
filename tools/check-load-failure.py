@@ -9,8 +9,8 @@ assert s.count(backing)==1 and s.index(backing)<s.index(kernel)
 # Check the precise catch boundary from the frontend: original error is written
 # while the owning core is alive, before stack unwinding begins.
 m=(r/'headless/main.cpp').read_text()
-start=m.index('                Core::SystemResultStatus loaded;')
-end=m.index('                if (loaded !=',start)
+start=m.index('Core::SystemResultStatus loaded;')
+end=m.index('if (loaded !=',start)
 body=m[start:end]
 with tempfile.TemporaryDirectory(prefix='eden-load-failure-') as tmp:
  p=Path(tmp);src=p/'test.cpp';exe=p/'test'
@@ -61,9 +61,9 @@ print('Failed-load process released before kernel shutdown PASS')
 # The game's content provider holds files of the system's file system. It is declared before the
 # system (which keeps its address) and emptied before the system is destroyed; a provider that
 # outlived a session released those files after their file system and crashed the next launch.
-provider=m.index('            FileSys::ManualContentProvider game_contents;\n')
-system=m.index('            Core::System system;\n')
-clear=m.index('            SCOPE_EXIT { game_contents.ClearAllEntries(); };\n')
+provider=m.index('FileSys::ManualContentProvider game_contents;\n')
+system=m.index('Core::System system;\n')
+clear=m.index('SCOPE_EXIT { game_contents.ClearAllEntries(); };\n')
 assert provider<system<clear and 'static FileSys::ManualContentProvider' not in m
 with tempfile.TemporaryDirectory(prefix='eden-contents-order-') as tmp:
  p=Path(tmp);src=p/'test.cpp';exe=p/'test'
