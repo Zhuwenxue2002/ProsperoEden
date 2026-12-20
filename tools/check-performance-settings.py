@@ -11,9 +11,18 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 main = (root / 'headless/main.cpp').read_text()
 
-begin = main.index('#ifdef EDEN_DEV_PROFILE\n        // One-run A/B switches')
+# Exclude the developer parser and its invocation. Check both the assignments and
+# the order in which the session actually applies them before constructing the core.
+parser = main.index('#ifdef EDEN_DEV_PROFILE\n    struct Option {')
+reset = main.index('void ResetForGame(', parser)
+begin = main.index('#ifdef EDEN_DEV_PROFILE', reset)
 end = main.index('#else', begin)
-release = main[:begin] + main[end:]  # what a release build compiles
+assert 'ReadDevelopmentSettings();' in main[begin:end]
+release = main[:parser] + main[reset:begin] + main[end:]
+run = release.split('SessionResult GameSession::Run(', 1)[1]
+assert (run.index('tuning.ResetForGame(guest);') <
+        run.index('tuning.ConfigureVideoAndPerformance(guest, backend);') <
+        run.index('Core::System system;'))
 
 assert 'const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));' in release
 for statement in (

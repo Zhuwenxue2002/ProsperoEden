@@ -22,9 +22,12 @@ assert main.rfind('#ifndef PS5_NATIVE', 0, presentation) > main.rfind('#endif', 
 assert 'completion->wake.wait(lock, completed);' in main
 assert 'completion->return_to_menu' in main
 # Everything up to the release branch's plain wait is development-only.
-release_wait = '#else\n                        completion->wake.wait(lock, completed);\n#endif'
-assert main.count(release_wait) == 1
-development_wait = main.split('#ifdef EDEN_DEV_PROFILE\n                        for ', 1)[1].split(release_wait, 1)[0]
+assert 'WaitForGame(lock, completed);' in main
+wait = main.split('void WaitForGame(', 1)[1].split('bool WaitForExit(', 1)[0]
+branches = '\n'.join(line.strip() for line in wait.splitlines())
+release_wait = '#else\ncompletion->wake.wait(lock, completed);\n#endif'
+assert branches.count(release_wait) == 1
+development_wait = branches.split('#ifdef EDEN_DEV_PROFILE\n', 1)[1].split(release_wait, 1)[0]
 assert main.count('Performance::Snapshot()') == development_wait.count('Performance::Snapshot()') == 1
 assert main.count('window.CaptureNextFrame(') == 1 + development_wait.count('window.CaptureNextFrame(') == 4
 assert 'completion->wake.wait(lock, completed);' in development_wait
