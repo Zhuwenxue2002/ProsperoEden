@@ -911,6 +911,328 @@ static void InitializeConsoleServices() {
 }
 #endif
 
+// Overrides are read anew for each game. A development option may override the
+// saved block list, vertex input or guest memory settings for just this run.
+struct SessionTuning {
+    bool dev_block_list = false;
+    int dev_vertex_input = -1;
+    bool dev_cram_on = true;
+    bool dev_cram_scan = true;
+    bool dev_cram_dedup = false;
+    bool dev_cram_fine = false;
+
+#ifdef EDEN_DEV_PROFILE
+    struct Option {
+        const std::string& entry;
+        std::size_t value_start;
+        const char* value;
+        bool digit_0_to_3;
+
+        explicit Option(const std::string& text) : entry(text) {
+            const auto separator = entry.find('=');
+            value_start = separator == std::string::npos ? entry.size() : separator + 1;
+            value = entry.c_str() + value_start;
+            digit_0_to_3 = entry.size() == value_start + 1 && *value >= '0' && *value <= '3';
+        }
+    };
+
+    bool ApplyMemory(const std::string& entry) {
+        if (entry == "dma_accuracy=unsafe") {
+            Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
+        } else if (entry == "cram=off") {
+            // The guest's memory as a service (src/guest_memory_service.inc).
+            dev_cram_on = false;
+        } else if (entry == "cram_scan=off") {
+            dev_cram_scan = false;
+        } else if (entry == "cram_dedup=on") {
+            dev_cram_dedup = true;
+        } else if (entry == "cram_fine=on") {
+            dev_cram_fine = true;
+        } else if (entry == "placement=off") {
+            Eden::Performance::SetSecondaryPlacement(false);
+        } else if (entry == "fastmem=off" || entry == "fastmem=on") {
+            Eden::Fastmem::Request(entry.ends_with("on"));
+        } else if (entry == "fastmem_large=off") {
+            // Window aliases stay 16 KiB mappings, never 2 MiB ones.
+            Eden::Fastmem::RequestLarge(false);
+        } else if (entry == "fastmem_sites=off") {
+            // Window and reserved register kept, every access on the page-table path.
+            Eden::Fastmem::RequestSites(false);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    static bool ApplyScheduling(const Option& option) {
+        const auto& [entry, value_start, value, digit_0_to_3] = option;
+        if (entry.starts_with("cpu_write_ahead=")) {
+            // Buffer pages after a tracked write marked CPU-modified with it (performance.h).
+            Eden::Performance::cpu_write_ahead =
+                static_cast<unsigned>(std::min(256UL, std::strtoul(value, nullptr, 10)));
+        } else if (entry.starts_with("cache_spin=")) {
+            // try_lock retries before a guest core sleeps on a GPU cache lock (0 = upstream).
+            Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+        } else if (entry.starts_with("tex_partial_kb=")) {
+            Eden::Performance::tex_partial_min = std::strtoull(value, nullptr, 10) << 10;
+        } else if (entry == "dma_batch=off") {
+            // One engine call per GPU command word, as upstream (performance.h dma_batch).
+            Eden::Performance::dma_batch = false;
+            std::printf("EDEN_DEV_DMA_BATCH 0\n");
+        } else if (entry.starts_with("dispatch_draws=")) {
+            // Draws between Vulkan worker hand-offs: a power of two from 8 (upstream) to 512.
+            const unsigned long draws = std::strtoul(value, nullptr, 10);
+            if (draws >= 8 && draws <= 512 && (draws & (draws - 1)) == 0)
+                Eden::Performance::dispatch_mask = static_cast<unsigned>(draws - 1);
+        } else if (entry.starts_with("compose_delay_us=")) {
+            // Guest vsync signalled first, composition N us later (VI conductor; 0 = upstream).
+            Eden::Performance::compose_delay_us = std::stoi(entry.substr(value_start));
+        } else if (entry.starts_with("idle_spin_us=")) {
+            // Guest cores spin this long on their interrupt flag before sleeping (W1).
+            Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)) * 50);
+        } else if (entry.starts_with("kspin=")) {
+            // PAUSE iterations a guest kernel spin lock retries before blocking (performance.h).
+            Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)));
+        } else if (entry.starts_with("pc_core=") && digit_0_to_3) {
+            // Host PC samples from this guest core instead of core 0 (with --pc-sample).
+            Eden::Performance::pc_sample_core = static_cast<unsigned>(*value - '0');
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    bool ApplyCpu(const std::string& entry) {
+        if (entry == "jit_list=on" || entry == "jit_list=off") {
+            // The saved block list (jit_list.h), whatever the settings file says.
+            Eden::JitList::enabled = entry.ends_with("on");
+            dev_block_list = true;
+        } else if (entry == "cpu_accuracy=unsafe") {
+            // Dynarmic's unsafe FP shortcuts on top of Auto (reduced-error estimates, inaccurate NaN).
+            Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
+        } else if (entry == "replay=off") {
+            // The profile title takes controller and runner input instead of the timed replay.
+        } else if (entry == "large_pages=off" || entry == "sparse_tables=off" || entry == "heap=whole") {
+            // Read directly by the page allocator (src/memory_pages.cpp) before this parse:
+            // 16 KiB pages only; Eden's large tables dense; the heap's 3 GiB taken at start.
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    bool ApplyGraphics(const Option& option) {
+        const std::string& entry = option.entry;
+        const auto value_start = option.value_start;
+        if (entry == "gpu_accuracy=low") {
+            // Nothing calls UpdateGPUAccuracy() here; set the live value too.
+            Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
+            Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
+        } else if (entry == "vertex_input_dynamic=off" || entry == "vertex_input_dynamic=on") {
+            dev_vertex_input = entry.ends_with("on") ? 1 : 0;
+        } else if (entry.starts_with("radv_debug=")) {
+            // Read by RADV at instance creation, which happens after this parse.
+            setenv("RADV_DEBUG", option.value, 1);
+        } else if (entry.starts_with("env=") && entry.find('=', value_start) != std::string::npos) {
+            // Other driver switches read at device creation, e.g. env=RADV_PS5_BORDER_REBIND=1.
+            const auto split = entry.find('=', value_start);
+            setenv(entry.substr(value_start, split - value_start).c_str(), entry.c_str() + split + 1, 1);
+        } else if (entry == "vram=aggressive") {
+            // Eden's own larger integrated-GPU budget (6 GiB instead of 4 GiB), the default.
+            Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Aggressive);
+        } else if (entry == "vram=conservative") {
+            Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Conservative);
+        } else if (entry == "astc=cpu") {
+            Settings::values.accelerate_astc.SetValue(Settings::AstcDecodeMode::Cpu);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    static bool ApplyDiagnostics(const Option& option) {
+        const auto& [entry, value_start, value, digit_0_to_3] = option;
+        if (entry == "log=render") {
+            // Renderer debug logging for crash probes (fetched every few seconds).
+            Common::Log::Filter filter;
+            filter.ParseFilterString("*:Info Render:Debug Render.Vulkan:Debug HW.GPU:Debug Shader:Debug");
+            Common::Log::SetGlobalFilter(filter);
+        } else if (entry.starts_with("boot_trace=") && entry.find(':') != std::string::npos) {
+            // Individual guest GPU submissions/dispatches from START to END ms after now.
+            const auto colon = entry.find(':');
+            const long long now = Eden::Performance::NowNs();
+            Eden::Performance::boot_trace_begin =
+                now + std::stoll(entry.substr(value_start, colon - value_start)) * 1000000;
+            Eden::Performance::boot_trace_end = now + std::stoll(entry.substr(colon + 1)) * 1000000;
+        } else if (entry == "hcr=eden" || entry == "hcr=exact" || entry == "hcr=cpu") {
+            Eden::DevVulkan::hcr_mode = entry == "hcr=eden" ? 0 : entry == "hcr=exact" ? 1 : 2;
+        } else if (entry == "gpu_clock=normal" || entry == "gpu_clock=boost" || entry == "gpu_clock=overclock") {
+            // Guest-visible GPU timestamp scale (Eden's fast_gpu_time; Boost is the default).
+            Settings::values.gpu_clock.SetValue(entry.ends_with("normal") ? Settings::GpuClock::Normal :
+                entry.ends_with("boost") ? Settings::GpuClock::Boost : Settings::GpuClock::Overclock);
+        } else if (entry.starts_with("rom=")) {
+            // Development title override, applied when the title is selected.
+        } else if (entry.starts_with("log_filter=")) {
+            // Any Eden log filter for crash probes, '+' for spaces,
+            // e.g. log_filter=*:Info+Service:Debug+Service.HID:Info.
+            std::string text = entry.substr(value_start);
+            std::replace(text.begin(), text.end(), '+', ' ');
+            Common::Log::Filter filter;
+            filter.ParseFilterString(text);
+            Common::Log::SetGlobalFilter(filter);
+        } else if (Eden::Watch::Parse(entry)) {
+            // Write watch / code dump on the main module, armed after load (watch.h).
+        } else if (entry.starts_with("dyna_state=") && digit_0_to_3) {
+            Settings::values.dyna_state.SetValue(
+                static_cast<Settings::ExtendedDynamicState>(*value - '0'));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    void ReadDevelopmentSettings() {
+        std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
+        for (std::string entry; dev_settings >> entry;) {
+            if (ApplyDevelopmentFlag(entry)) continue;
+            const Option option{entry};
+            if (ApplyMemory(entry) || ApplyScheduling(option) || ApplyCpu(entry) ||
+                ApplyGraphics(option) || ApplyDiagnostics(option))
+                continue;
+            std::printf("EDEN_DEV_SETTINGS unknown=%s\n", entry.c_str());
+        }
+        std::printf("EDEN_DEV_SETTINGS dma_accuracy=%u gpu_accuracy=%u null_descriptor=%u "
+                    "descriptor_buffer=%u robustness2=%u vertex_input_dynamic=%u dyna_state=%u "
+                    "sparse=%u multirange=%u custom_border=%u submit_sync=%u fastmem=%u fastmem_sites=%u\n",
+                    unsigned(Settings::values.dma_accuracy.GetValue()),
+                    unsigned(Settings::values.current_gpu_accuracy),
+                    unsigned(!Eden::DevVulkan::disable_null_descriptor),
+                    unsigned(!Eden::DevVulkan::disable_descriptor_buffer),
+                    unsigned(Eden::DevVulkan::robustness2),
+                    unsigned(dev_vertex_input != 0),
+                    unsigned(Settings::values.dyna_state.GetValue()),
+                    unsigned(!Eden::DevVulkan::disable_sparse),
+                    unsigned(!Eden::DevVulkan::disable_multi_range),
+                    unsigned(!Eden::DevVulkan::disable_custom_border),
+                    unsigned(Eden::DevVulkan::sync_submissions),
+                    unsigned(Eden::Fastmem::Requested()), unsigned(Eden::Fastmem::SitesRequested()));
+        std::printf("EDEN_DEV_MEMORY direct_memory=%lld vram_mode=%u\n",
+                    static_cast<long long>(sceKernelGetDirectMemorySize()),
+                    unsigned(Settings::values.vram_usage_mode.GetValue()));
+    }
+#endif
+
+    void ResetForGame([[maybe_unused]] const char* guest) {
+        Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;
+        // The exact GPU and DMA levels too, every session: one app run starts many games, and a
+        // level the game before lowered ("performance" in the settings file, below) would stay.
+        Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);
+        Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
+        Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Default);
+        Settings::values.memory_layout_mode = Settings::MemoryLayout::Memory_4Gb;
+#ifdef EDEN_DEV_PROFILE
+        // One-run A/B switches written by the development runner; absent = defaults.
+        ReadDevelopmentSettings();
+        Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Docked);
+        std::puts("[headless-startup] console_mode=docked");
+#else
+        Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
+#if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
+        const bool docked = Eden::LoadGameDocked(eden_game_title_id(guest));
+        Settings::values.use_docked_mode.SetValue(docked ? Settings::ConsoleMode::Docked
+                                                       : Settings::ConsoleMode::Handheld);
+        Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
+#endif
+#endif
+        // The guest's memory as a service, before the session takes it (dev-settings cram=off ...).
+        Common::SetGuestMemoryService(dev_cram_on, dev_cram_scan, dev_cram_dedup);
+    }
+
+#if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
+    int ConfigureVideoAndPerformance(const char* guest, Eden::GraphicsBackend backend) const {
+        // Settings > Video, with what the game does differently (Library > Game settings > Video).
+        const auto video = Eden::PreferencesFor(eden_game_title_id(guest));
+        ApplyVideoSettings(guest, video, backend);
+
+        // Speed against accuracy ("performance" in the settings file, settings_store.h): each
+        // one is off unless chosen there, for every game or for this one. The levels start
+        // every session at their exact values (above), so one that is not chosen is off.
+        const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));
+        Settings::values.use_asynchronous_shaders = speed.async_shaders;
+        if (speed.fast_gpu) {
+            // Nothing calls UpdateGPUAccuracy() here; set the live value too.
+            Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
+            Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
+        }
+        if (speed.unsafe_cpu) Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
+        if (speed.unsafe_dma) Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
+        Settings::values.use_reactive_flushing.SetValue(speed.reactive_flushing);
+        Settings::values.skip_cpu_inner_invalidation.SetValue(speed.skip_invalidation);
+        // Settings > Performance > Compact memory: the guest's memory in 16 KiB pages where a
+        // written slot is mostly zeroes (src/guest_memory_service.inc), before the session takes it.
+        Common::SetGuestMemoryFine(speed.compact_memory || dev_cram_fine);
+        // Settings > Performance > Memory: the memory the guest's console is told it has
+        // (Eden's memory layout). A mod that keeps a heap of its own asks the kernel how much
+        // memory there is and reserves what it wants from it; on the Switch's own 4 GiB it finds
+        // less than it asked for and the game stops before its first picture, which is the
+        // kernel's "jumped to an unmapped address" and not a crash of ours. The larger layouts
+        // are the console's developer memories: the guest's kernel divides the larger block the
+        // same way, so the mod's heap is there. Above 4 GiB the guest's memory is the block
+        // backed where the kernel uses it (src/memory_pages.cpp), so the pool below only has to
+        // hold what a session touches, not the whole of it.
+        Settings::values.memory_layout_mode =
+            speed.memory_layout == 1 ? Settings::MemoryLayout::Memory_6Gb
+            : speed.memory_layout == 2 ? Settings::MemoryLayout::Memory_8Gb
+                                       : Settings::MemoryLayout::Memory_4Gb;
+        Eden::Report("launch",
+                     ("Memory layout: " + std::string{Eden::kMemoryLayoutKeys[speed.memory_layout]} +
+                      " (" + std::to_string(Eden::kMemoryLayoutGib[speed.memory_layout]) +
+                      " GiB), direct memory pool " +
+                      std::to_string(sceKernelGetDirectMemorySize() >> 20) + " MiB")
+                         .c_str());
+        // Settings > Performance > Speed limit: how fast the game may run, as a percentage of
+        // the console it was made for. Eden's vsync clock comes that much sooner (vi/conductor.cpp
+        // on several cores), so a game that waits for it runs faster: one locked to 30 FPS can
+        // reach 60 at 200% where the console has the time to spare, and one that counts its
+        // frames to keep time plays faster with them. Unlimited switches the limit off. 100%,
+        // the default, is Eden's own default and what every session had before.
+        const int speed_percent = Eden::kSpeedLimitPercent[speed.speed_limit];
+        Settings::values.use_speed_limit.SetValue(speed_percent > 0);
+        Settings::values.speed_limit.SetValue(static_cast<u16>(speed_percent > 0 ? speed_percent : 100));
+        // Settings > Performance > Slow and Turbo speed: what those modes run at, and every
+        // session starts in the standard mode (a shortcut switches them while a game runs).
+        Settings::values.slow_speed_limit.SetValue(
+            static_cast<u16>(Eden::kSlowSpeedPercent[speed.slow_speed]));
+        Settings::values.turbo_speed_limit.SetValue(
+            static_cast<u16>(Eden::kTurboSpeedPercent[speed.turbo_speed]));
+        Settings::values.current_speed_mode.SetValue(Settings::SpeedMode::Standard);
+        // The block list is off unless the settings turn it on (block-list.txt in the app
+        // folder still does, further down).
+        if (!dev_block_list) Eden::JitList::enabled = speed.block_list;
+        // Set for every session: the value outlives one.
+        Settings::values.vertex_input_dynamic_state.SetValue(dev_vertex_input != 0);
+        // The report reads the values back: what the emulator has, whoever set it.
+        const auto on = [](bool value) { return value ? "on" : "off"; };
+        Eden::Report("launch", (std::string("Performance: block list ") + on(Eden::JitList::enabled) +
+                                ", async shaders " + on(Settings::values.use_asynchronous_shaders.GetValue()) +
+                                ", fast GPU " + on(!Settings::IsGPULevelHigh()) +
+                                ", unsafe CPU " +
+                                on(Settings::values.cpu_accuracy.GetValue() == Settings::CpuAccuracy::Unsafe) +
+                                ", unsafe DMA " +
+                                on(Settings::values.dma_accuracy.GetValue() == Settings::DmaAccuracy::Unsafe) +
+                                ", reactive flushing " + on(Settings::values.use_reactive_flushing.GetValue()) +
+                                ", skip invalidation " +
+                                on(Settings::values.skip_cpu_inner_invalidation.GetValue()) +
+                                ", speed limit " +
+                                (Settings::values.use_speed_limit.GetValue() ?
+                                     std::to_string(Settings::values.speed_limit.GetValue()) + "%" :
+                                     std::string{"unlimited"})).c_str());
+        ConfigureModsAndCrashReport(guest, video, backend);
+        return speed_percent;
+    }
+#endif
+};
+
 struct GameSession {
     std::FILE* report;
 #ifdef PS5_NATIVE
@@ -934,6 +1256,7 @@ struct GameSession {
     bool game = false;
     bool cpu_pressure = false;
     bool shutdown_sweep = false;
+    int session_speed_percent = 100;
 
 #ifdef PS5_NATIVE
 #ifdef EDEN_DEV_VULKAN
@@ -1058,14 +1381,10 @@ struct GameSession {
 #endif
     }
 
-    SessionResult Run(const std::string& user_dir) {
-#if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
-        Eden::Stall::Arm();
-#endif
-        Passed("session_start");
+    bool PrepareSessionPaths(const std::string& user_dir) const {
         if (!std::filesystem::is_directory(user_dir)) {
             std::fputs("Run from the isolated directory containing user/.\n", stderr);
-            return SessionResult::invalid_setup;
+            return false;
         }
         Common::FS::CreateEdenPaths();
 #ifdef PS5_NATIVE
@@ -1074,12 +1393,9 @@ struct GameSession {
         // load folder stays, where nothing is expected.
         if (const std::string mods = Eden::AssetsPath("mods"); Eden::DirectoryExists(mods))
             Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir, mods);
-#endif
-#ifdef PS5_NATIVE
-        if (Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) != user_dir) return SessionResult::invalid_setup;
+        if (Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) != user_dir) return false;
         std::puts("[headless-startup] absolute_paths_ready");
-#endif
-#ifndef PS5_NATIVE
+#else
         Common::Log::Initialize();
 #endif
         if (game) {
@@ -1090,27 +1406,30 @@ struct GameSession {
 #endif
             Common::Log::SetGlobalFilter(filter);
         }
-        Common::Log::Start();
-        SCOPE_EXIT { Common::Log::Stop(); };
+        return true;
+    }
+
 #ifdef PS5_NATIVE
-        {
-            // The pool the guest's memory, the JIT, the heap and the Vulkan heaps share. A PS5 Pro
-            // gives 13,504 MiB to a title with attribute3 bit 22 (sce_sys/param.json) and 12,288 MiB
-            // without it (base PS5 memory; system software 13.60): the line says which one this run has.
-            // The app has a second pool, flexible memory: the program itself, the system's
-            // libraries and what they allocate. 448 MiB unless kernel.flexibleMemorySize in
-            // sce_sys/param.json says otherwise, and what that pool is smaller by, this one is
-            // larger by; so a Pro is told by 13 GiB, which no setting of the other pool reaches
-            // on a base console.
-            const std::int64_t pool = sceKernelGetDirectMemorySize();
-            const bool pro = pool > (std::int64_t{13} << 30);
-            std::size_t flexible = 0;
-            (void)sceKernelAvailableFlexibleMemorySize(&flexible);
-            Eden::Report("memory", ("direct memory pool " + std::to_string(pool >> 20) + " MiB, PS5 Pro memory mode " +
-                                    (pro ? "active" : "inactive") + ", flexible memory free " +
-                                    std::to_string(flexible >> 20) + " MiB").c_str());
-        }
+    static void ReportMemoryPools() {
+        // The pool the guest's memory, the JIT, the heap and the Vulkan heaps share. A PS5 Pro
+        // gives 13,504 MiB to a title with attribute3 bit 22 (sce_sys/param.json) and 12,288 MiB
+        // without it (base PS5 memory; system software 13.60): the line says which one this run has.
+        // The app has a second pool, flexible memory: the program itself, the system's
+        // libraries and what they allocate. 448 MiB unless kernel.flexibleMemorySize in
+        // sce_sys/param.json says otherwise, and what that pool is smaller by, this one is
+        // larger by; so a Pro is told by 13 GiB, which no setting of the other pool reaches
+        // on a base console.
+        const std::int64_t pool = sceKernelGetDirectMemorySize();
+        const bool pro = pool > (std::int64_t{13} << 30);
+        std::size_t flexible = 0;
+        (void)sceKernelAvailableFlexibleMemorySize(&flexible);
+        Eden::Report("memory", ("direct memory pool " + std::to_string(pool >> 20) + " MiB, PS5 Pro memory mode " +
+                                (pro ? "active" : "inactive") + ", flexible memory free " +
+                                std::to_string(flexible >> 20) + " MiB").c_str());
+    }
 #endif
+
+    void ConfigureRenderer() const {
 #ifdef EDEN_PS5_OPENGL
         Settings::values.renderer_backend = backend == Eden::GraphicsBackend::Vulkan ?
             Settings::RendererBackend::Vulkan : Settings::RendererBackend::OpenGL_GLSL;
@@ -1135,267 +1454,9 @@ struct GameSession {
 #else
         Settings::values.renderer_backend = Settings::RendererBackend::Null;
 #endif
-        Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;
-        // The exact GPU and DMA levels too, every session: one app run starts many games, and a
-        // level the game before lowered ("performance" in the settings file, below) would stay.
-        Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);
-        Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
-        Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Default);
-        Settings::values.memory_layout_mode = Settings::MemoryLayout::Memory_4Gb;
-        // A development run that names jit_list in dev-settings decides the block list by itself.
-        [[maybe_unused]] bool dev_block_list = false;  // read where a session applies its settings
-        [[maybe_unused]] int dev_vertex_input = -1;  // likewise: dev-settings vertex_input_dynamic=off/on
-        [[maybe_unused]] bool dev_cram_on = true, dev_cram_scan = true, dev_cram_dedup = false, dev_cram_fine = false;
-#ifdef EDEN_DEV_PROFILE
-        // One-run A/B switches written by the development runner; absent = defaults.
-        {
-            std::ifstream dev_settings(Eden::AppFile("dev-settings.txt"));
-            for (std::string entry; dev_settings >> entry;) {
-                if (ApplyDevelopmentFlag(entry)) continue;
-                const auto separator = entry.find('=');
-                const auto value_start = separator == std::string::npos ? entry.size() : separator + 1;
-                const char* value = entry.c_str() + value_start;
-                const bool digit_0_to_3 = entry.size() == value_start + 1 && *value >= '0' && *value <= '3';
-                if (entry == "dma_accuracy=unsafe") {
-                    Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
-                } else if (entry == "cram=off") {
-                    // The guest's memory as a service (src/guest_memory_service.inc).
-                    dev_cram_on = false;
-                } else if (entry == "cram_scan=off") {
-                    dev_cram_scan = false;
-                } else if (entry == "cram_dedup=on") {
-                    dev_cram_dedup = true;
-                } else if (entry == "cram_fine=on") {
-                    dev_cram_fine = true;
-                } else if (entry == "placement=off") {
-                    Eden::Performance::SetSecondaryPlacement(false);
-                } else if (entry == "fastmem=off" || entry == "fastmem=on") {
-                    Eden::Fastmem::Request(entry.ends_with("on"));
-                } else if (entry == "fastmem_large=off") {
-                    // Window aliases stay 16 KiB mappings, never 2 MiB ones.
-                    Eden::Fastmem::RequestLarge(false);
-                } else if (entry == "fastmem_sites=off") {
-                    // Window and reserved register kept, every access on the page-table path.
-                    Eden::Fastmem::RequestSites(false);
-                } else if (entry.starts_with("cpu_write_ahead=")) {
-                    // Buffer pages after a tracked write marked CPU-modified with it (performance.h).
-                    Eden::Performance::cpu_write_ahead =
-                        static_cast<unsigned>(std::min(256UL, std::strtoul(value, nullptr, 10)));
-                } else if (entry.starts_with("cache_spin=")) {
-                    // try_lock retries before a guest core sleeps on a GPU cache lock (0 = upstream).
-                    Eden::Performance::cache_lock_spins = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
-                } else if (entry.starts_with("tex_partial_kb=")) {
-                    Eden::Performance::tex_partial_min = std::strtoull(value, nullptr, 10) << 10;
-                } else if (entry == "dma_batch=off") {
-                    // One engine call per GPU command word, as upstream (performance.h dma_batch).
-                    Eden::Performance::dma_batch = false;
-                    std::printf("EDEN_DEV_DMA_BATCH 0\n");
-                } else if (entry.starts_with("dispatch_draws=")) {
-                    // Draws between Vulkan worker hand-offs: a power of two from 8 (upstream) to 512.
-                    const unsigned long draws = std::strtoul(value, nullptr, 10);
-                    if (draws >= 8 && draws <= 512 && (draws & (draws - 1)) == 0)
-                        Eden::Performance::dispatch_mask = static_cast<unsigned>(draws - 1);
-                } else if (entry.starts_with("compose_delay_us=")) {
-                    // Guest vsync signalled first, composition N us later (VI conductor; 0 = upstream).
-                    Eden::Performance::compose_delay_us = std::stoi(entry.substr(value_start));
-                } else if (entry.starts_with("idle_spin_us=")) {
-                    // Guest cores spin this long on their interrupt flag before sleeping (W1).
-                    Eden::Performance::idle_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)) * 50);
-                } else if (entry.starts_with("kspin=")) {
-                    // PAUSE iterations a guest kernel spin lock retries before blocking (performance.h).
-                    Eden::Performance::kernel_spin_iterations = static_cast<unsigned>(std::stoul(entry.substr(value_start)));
-                } else if (entry.starts_with("pc_core=") && digit_0_to_3) {
-                    // Host PC samples from this guest core instead of core 0 (with --pc-sample).
-                    Eden::Performance::pc_sample_core = static_cast<unsigned>(*value - '0');
-                } else if (entry == "jit_list=on" || entry == "jit_list=off") {
-                    // The saved block list (jit_list.h), whatever the settings file says.
-                    Eden::JitList::enabled = entry.ends_with("on");
-                    dev_block_list = true;
-                } else if (entry == "cpu_accuracy=unsafe") {
-                    // Dynarmic's unsafe FP shortcuts on top of Auto (reduced-error estimates, inaccurate NaN).
-                    Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
-                } else if (entry == "replay=off") {
-                    // The profile title takes controller and runner input instead of the timed replay.
-                } else if (entry == "large_pages=off" || entry == "sparse_tables=off" || entry == "heap=whole") {
-                    // Read directly by the page allocator (src/memory_pages.cpp) before this parse:
-                    // 16 KiB pages only; Eden's large tables dense; the heap's 3 GiB taken at start.
-                } else if (entry == "gpu_accuracy=low") {
-                    // Nothing calls UpdateGPUAccuracy() here; set the live value too.
-                    Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
-                    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
-                } else if (entry == "vertex_input_dynamic=off" || entry == "vertex_input_dynamic=on") {
-                    dev_vertex_input = entry.ends_with("on") ? 1 : 0;
-                } else if (entry.starts_with("radv_debug=")) {
-                    // Read by RADV at instance creation, which happens after this parse.
-                    setenv("RADV_DEBUG", value, 1);
-                } else if (entry.starts_with("env=") && entry.find('=', value_start) != std::string::npos) {
-                    // Other driver switches read at device creation, e.g. env=RADV_PS5_BORDER_REBIND=1.
-                    const auto split = entry.find('=', value_start);
-                    setenv(entry.substr(value_start, split - value_start).c_str(), entry.c_str() + split + 1, 1);
-                } else if (entry == "vram=aggressive") {
-                    // Eden's own larger integrated-GPU budget (6 GiB instead of 4 GiB), the default.
-                    Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Aggressive);
-                } else if (entry == "vram=conservative") {
-                    Settings::values.vram_usage_mode.SetValue(Settings::VramUsageMode::Conservative);
-                } else if (entry == "astc=cpu") {
-                    Settings::values.accelerate_astc.SetValue(Settings::AstcDecodeMode::Cpu);
-                } else if (entry == "log=render") {
-                    // Renderer debug logging for crash probes (fetched every few seconds).
-                    Common::Log::Filter filter;
-                    filter.ParseFilterString("*:Info Render:Debug Render.Vulkan:Debug HW.GPU:Debug Shader:Debug");
-                    Common::Log::SetGlobalFilter(filter);
-                } else if (entry.starts_with("boot_trace=") && entry.find(':') != std::string::npos) {
-                    // Individual guest GPU submissions/dispatches from START to END ms after now.
-                    const auto colon = entry.find(':');
-                    const long long now = Eden::Performance::NowNs();
-                    Eden::Performance::boot_trace_begin =
-                        now + std::stoll(entry.substr(value_start, colon - value_start)) * 1000000;
-                    Eden::Performance::boot_trace_end = now + std::stoll(entry.substr(colon + 1)) * 1000000;
-                } else if (entry == "hcr=eden" || entry == "hcr=exact" || entry == "hcr=cpu") {
-                    Eden::DevVulkan::hcr_mode = entry == "hcr=eden" ? 0 : entry == "hcr=exact" ? 1 : 2;
-                } else if (entry == "gpu_clock=normal" || entry == "gpu_clock=boost" || entry == "gpu_clock=overclock") {
-                    // Guest-visible GPU timestamp scale (Eden's fast_gpu_time; Boost is the default).
-                    Settings::values.gpu_clock.SetValue(entry.ends_with("normal") ? Settings::GpuClock::Normal :
-                        entry.ends_with("boost") ? Settings::GpuClock::Boost : Settings::GpuClock::Overclock);
-                } else if (entry.starts_with("rom=")) {
-                    // Development title override, applied when the title is selected.
-                } else if (entry.starts_with("log_filter=")) {
-                    // Any Eden log filter for crash probes, '+' for spaces,
-                    // e.g. log_filter=*:Info+Service:Debug+Service.HID:Info.
-                    std::string text = entry.substr(value_start);
-                    std::replace(text.begin(), text.end(), '+', ' ');
-                    Common::Log::Filter filter;
-                    filter.ParseFilterString(text);
-                    Common::Log::SetGlobalFilter(filter);
-                } else if (Eden::Watch::Parse(entry)) {
-                    // Write watch / code dump on the main module, armed after load (watch.h).
-                } else if (entry.starts_with("dyna_state=") && digit_0_to_3) {
-                    Settings::values.dyna_state.SetValue(
-                        static_cast<Settings::ExtendedDynamicState>(*value - '0'));
-                } else {
-                    std::printf("EDEN_DEV_SETTINGS unknown=%s\n", entry.c_str());
-                }
-            }
-            std::printf("EDEN_DEV_SETTINGS dma_accuracy=%u gpu_accuracy=%u null_descriptor=%u "
-                        "descriptor_buffer=%u robustness2=%u vertex_input_dynamic=%u dyna_state=%u "
-                        "sparse=%u multirange=%u custom_border=%u submit_sync=%u fastmem=%u fastmem_sites=%u\n",
-                        unsigned(Settings::values.dma_accuracy.GetValue()),
-                        unsigned(Settings::values.current_gpu_accuracy),
-                        unsigned(!Eden::DevVulkan::disable_null_descriptor),
-                        unsigned(!Eden::DevVulkan::disable_descriptor_buffer),
-                        unsigned(Eden::DevVulkan::robustness2),
-                        unsigned(dev_vertex_input != 0),
-                        unsigned(Settings::values.dyna_state.GetValue()),
-                        unsigned(!Eden::DevVulkan::disable_sparse),
-                        unsigned(!Eden::DevVulkan::disable_multi_range),
-                        unsigned(!Eden::DevVulkan::disable_custom_border),
-                        unsigned(Eden::DevVulkan::sync_submissions),
-                        unsigned(Eden::Fastmem::Requested()), unsigned(Eden::Fastmem::SitesRequested()));
-            std::printf("EDEN_DEV_MEMORY direct_memory=%lld vram_mode=%u\n",
-                        static_cast<long long>(sceKernelGetDirectMemorySize()),
-                        unsigned(Settings::values.vram_usage_mode.GetValue()));
-        }
-        Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Docked);
-        std::puts("[headless-startup] console_mode=docked");
-#else
-        Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
-#if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-        const bool docked = Eden::LoadGameDocked(eden_game_title_id(guest));
-        Settings::values.use_docked_mode.SetValue(docked ? Settings::ConsoleMode::Docked
-                                                       : Settings::ConsoleMode::Handheld);
-        Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
-#endif
-#endif
-        // The guest's memory as a service, before the session takes it (dev-settings cram=off ...).
-        Common::SetGuestMemoryService(dev_cram_on, dev_cram_scan, dev_cram_dedup);
-        // The speed limit the session starts at, for the Slow and Turbo shortcuts: returning to the
-        // standard mode restores exactly these (Touchpad + D-pad, pad.cpp).
-        int session_speed_percent = 100;
-        bool session_speed_limited = true;
-#if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-        {
-            // Settings > Video, with what the game does differently (Library > Game settings > Video).
-            const auto video = Eden::PreferencesFor(eden_game_title_id(guest));
-            ApplyVideoSettings(guest, video, backend);
+    }
 
-            // Speed against accuracy ("performance" in the settings file, settings_store.h): each
-            // one is off unless chosen there, for every game or for this one. The levels start
-            // every session at their exact values (above), so one that is not chosen is off.
-            const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));
-            Settings::values.use_asynchronous_shaders = speed.async_shaders;
-            if (speed.fast_gpu) {
-                // Nothing calls UpdateGPUAccuracy() here; set the live value too.
-                Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
-                Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
-            }
-            if (speed.unsafe_cpu) Settings::values.cpu_accuracy = Settings::CpuAccuracy::Unsafe;
-            if (speed.unsafe_dma) Settings::values.dma_accuracy.SetValue(Settings::DmaAccuracy::Unsafe);
-            Settings::values.use_reactive_flushing.SetValue(speed.reactive_flushing);
-            Settings::values.skip_cpu_inner_invalidation.SetValue(speed.skip_invalidation);
-            // Settings > Performance > Compact memory: the guest's memory in 16 KiB pages where a
-            // written slot is mostly zeroes (src/guest_memory_service.inc), before the session takes it.
-            Common::SetGuestMemoryFine(speed.compact_memory || dev_cram_fine);
-            // Settings > Performance > Memory: the memory the guest's console is told it has
-            // (Eden's memory layout). A mod that keeps a heap of its own asks the kernel how much
-            // memory there is and reserves what it wants from it; on the Switch's own 4 GiB it finds
-            // less than it asked for and the game stops before its first picture, which is the
-            // kernel's "jumped to an unmapped address" and not a crash of ours. The larger layouts
-            // are the console's developer memories: the guest's kernel divides the larger block the
-            // same way, so the mod's heap is there. Above 4 GiB the guest's memory is the block
-            // backed where the kernel uses it (src/memory_pages.cpp), so the pool below only has to
-            // hold what a session touches, not the whole of it.
-            Settings::values.memory_layout_mode =
-                speed.memory_layout == 1 ? Settings::MemoryLayout::Memory_6Gb
-                : speed.memory_layout == 2 ? Settings::MemoryLayout::Memory_8Gb
-                                           : Settings::MemoryLayout::Memory_4Gb;
-            Eden::Report("launch",
-                         ("Memory layout: " + std::string{Eden::kMemoryLayoutKeys[speed.memory_layout]} +
-                          " (" + std::to_string(Eden::kMemoryLayoutGib[speed.memory_layout]) +
-                          " GiB), direct memory pool " +
-                          std::to_string(sceKernelGetDirectMemorySize() >> 20) + " MiB")
-                             .c_str());
-            // Settings > Performance > Speed limit: how fast the game may run, as a percentage of
-            // the console it was made for. Eden's vsync clock comes that much sooner (vi/conductor.cpp
-            // on several cores), so a game that waits for it runs faster: one locked to 30 FPS can
-            // reach 60 at 200% where the console has the time to spare, and one that counts its
-            // frames to keep time plays faster with them. Unlimited switches the limit off. 100%,
-            // the default, is Eden's own default and what every session had before.
-            const int speed_percent = Eden::kSpeedLimitPercent[speed.speed_limit];
-            Settings::values.use_speed_limit.SetValue(speed_percent > 0);
-            Settings::values.speed_limit.SetValue(static_cast<u16>(speed_percent > 0 ? speed_percent : 100));
-            session_speed_percent = speed_percent;
-            session_speed_limited = speed_percent > 0;
-            // Settings > Performance > Slow and Turbo speed: what those modes run at, and every
-            // session starts in the standard mode (a shortcut switches them while a game runs).
-            Settings::values.slow_speed_limit.SetValue(
-                static_cast<u16>(Eden::kSlowSpeedPercent[speed.slow_speed]));
-            Settings::values.turbo_speed_limit.SetValue(
-                static_cast<u16>(Eden::kTurboSpeedPercent[speed.turbo_speed]));
-            Settings::values.current_speed_mode.SetValue(Settings::SpeedMode::Standard);
-            // The block list is off unless the settings turn it on (block-list.txt in the app
-            // folder still does, further down).
-            if (!dev_block_list) Eden::JitList::enabled = speed.block_list;
-            // Set for every session: the value outlives one.
-            Settings::values.vertex_input_dynamic_state.SetValue(dev_vertex_input != 0);
-            // The report reads the values back: what the emulator has, whoever set it.
-            const auto on = [](bool value) { return value ? "on" : "off"; };
-            Eden::Report("launch", (std::string("Performance: block list ") + on(Eden::JitList::enabled) +
-                                    ", async shaders " + on(Settings::values.use_asynchronous_shaders.GetValue()) +
-                                    ", fast GPU " + on(!Settings::IsGPULevelHigh()) +
-                                    ", unsafe CPU " +
-                                    on(Settings::values.cpu_accuracy.GetValue() == Settings::CpuAccuracy::Unsafe) +
-                                    ", unsafe DMA " +
-                                    on(Settings::values.dma_accuracy.GetValue() == Settings::DmaAccuracy::Unsafe) +
-                                    ", reactive flushing " + on(Settings::values.use_reactive_flushing.GetValue()) +
-                                    ", skip invalidation " +
-                                    on(Settings::values.skip_cpu_inner_invalidation.GetValue()) +
-                                    ", speed limit " +
-                                    (Settings::values.use_speed_limit.GetValue() ?
-                                         std::to_string(Settings::values.speed_limit.GetValue()) + "%" :
-                                         std::string{"unlimited"})).c_str());
-            ConfigureModsAndCrashReport(guest, video, backend);
-        }
-#endif
+    void ConfigureSystem() const {
         Settings::values.sink_id = Settings::AudioEngine::Null;
         Settings::values.use_multi_core = true;
         // A game's library applets (its error dialog, profile picker, amiibo screen, Mii editor,
@@ -1431,77 +1492,143 @@ struct GameSession {
         Settings::values.nvdec_emulation = game ? Settings::NvdecEmulation::Cpu
                                                 : Settings::NvdecEmulation::Off;
         Settings::values.use_gdbstub = false;
+    }
+
+    void ConfigureLanguage() const {
         // Settings > Language: the system language games see, with its console region.
         static_assert(static_cast<int>(Settings::Language::EnglishBritish) == 12 &&
                       static_cast<int>(Settings::Language::ChineseTraditional) == 16 &&
                       static_cast<int>(Settings::Language::Thai) == 19 &&
                       static_cast<int>(Settings::Region::Taiwan) == 6, "Eden's language or region order changed");
-        {
-            // Eden only finds a game's supported languages when an update supplies its control data.
-            // Without them it hands the game the chosen language as it is, and a game that does not
-            // know it (an older one given pt-BR) falls back to Japanese. So the game gets its own
-            // closest language, the one the launcher shows for it (eden_game_language).
-            const int choice = Eden::PreferencesFor(game_title).language;
-            int language = Eden::kLanguageSettings[choice];
+        // Eden only finds a game's supported languages when an update supplies its control data.
+        // Without them it hands the game the chosen language as it is, and a game that does not
+        // know it (an older one given pt-BR) falls back to Japanese. So the game gets its own
+        // closest language, the one the launcher shows for it (eden_game_language).
+        const int choice = Eden::PreferencesFor(game_title).language;
+        int language = Eden::kLanguageSettings[choice];
 #ifdef PS5_NATIVE
-            if (game && guest)
-                language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), eden_game_title_id(guest), language);
+        if (game && guest)
+            language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), eden_game_title_id(guest), language);
 #endif
-            Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
-            Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));
-            const std::string code(reinterpret_cast<const char*>(
-                &Service::Set::available_language_codes[static_cast<std::size_t>(language)]), 8);
-            Eden::Report("launch", ("Language: " + std::string(code.c_str()) + " (chosen " +
-                                    Eden::kLanguageKeys[choice] + ")").c_str());
+        Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
+        Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));
+        const std::string code(reinterpret_cast<const char*>(
+            &Service::Set::available_language_codes[static_cast<std::size_t>(language)]), 8);
+        Eden::Report("launch", ("Language: " + std::string(code.c_str()) + " (chosen " +
+                                Eden::kLanguageKeys[choice] + ")").c_str());
+    }
+
+    std::unique_ptr<Eden::Pad> OpenControllers() const {
+        if (!devices && !game) return {};
+        Eden::BootTrace::Line("opening the controllers");
+        auto pad = std::make_unique<Eden::Pad>();
+        if (!pad->Open()) throw std::runtime_error("PS5 controller initialization failed");
+        Eden::BootTrace::Line("controllers open");
+        Settings::values.audio_output_device_id = "ps5";
+        // AudioIn sessions take their stream from the input sink, a separate one: left at the
+        // default it was upstream's NullSink, which releases no samples (audio.cpp).
+        Settings::values.audio_input_device_id = "ps5";
+        // Settings > Controls, or the game's own (Library > Game settings > Controls).
+        const auto controls = Eden::PreferencesFor(game_title);
+        Settings::values.vibration_enabled.SetValue(controls.vibration);
+        pad->SetMapping(controls.mapping);
+        Eden::Report("launch", (std::string("Controls: vibration ") +
+                                (controls.vibration ? std::to_string(controls.vibration_strength) + "%" : "off") +
+                                ", buttons " + (controls.mapping == Eden::kDefaultMapping ? std::string("as usual") :
+                                Eden::Settings::MappingJson(controls.mapping).dump())).c_str());
+        // One Pro Controller per signed-in user's DualSense; later changes apply mid-game.
+        const unsigned connected = pad->ConnectedPlayers();
+        (void)pad->TakeConnectionChanges();
+        // The game's own Controller type (Game settings > Controls), a Pro Controller without
+        // one. The handheld is a controller of its own, for player 1 only.
+        Eden::session_controller = controls.controller;
+        const bool handheld = Eden::ControllerSetting(controls.controller) == Settings::ControllerType::Handheld;
+        Eden::handheld_in_use = handheld;
+        for (std::size_t index = 0; index < Eden::Pad::kMaxPlayers; ++index) {
+            auto& player = Settings::values.players.GetValue()[index];
+            player.connected = handheld ? false : index == 0 || (connected & (1u << index)) != 0;
+            player.controller_type = handheld ? Settings::ControllerType::ProController :
+                                                Eden::ControllerSetting(controls.controller);
+            // DualSense rumble (headless/pad.cpp) at the strength of Settings > Controls: a
+            // percentage of what the game asks for.
+            player.vibration_enabled = true;
+            player.vibration_strength = controls.vibration_strength;
         }
-        std::unique_ptr<Eden::Pad> pad;
+        {
+            auto& player = Settings::values.players.GetValue()[8];  // Eden's handheld controller
+            player.connected = handheld;
+            player.controller_type = Settings::ControllerType::Handheld;
+            player.vibration_enabled = true;
+            player.vibration_strength = controls.vibration_strength;
+        }
+        if (controls.controller >= 0)
+            Eden::Report("launch", (std::string("Controller type: ") +
+                                    Eden::kControllerKeys[controls.controller]).c_str());
+        return pad;
+    }
+
+#ifdef PS5_NATIVE
+    void ConfigureProfileAndClock() const {
+        if (game) {
+            // Who is playing (profiles.h): Eden opens this user of its list, and the game's
+            // save data is that user's.
+            const auto who = Eden::Profiles::Resolve();
+            Settings::values.current_user = who.current;
+            if (!who.profiles.empty())
+                Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
+                                        " (" + std::to_string(who.current + 1) + " of " +
+                                        std::to_string(who.profiles.size()) + ")").c_str());
+        }
+        // The game's RNG seed fixes where its code is loaded and nothing else
+        // (load_address.h): Eden's own setting stays off, so the random numbers the game
+        // is given still differ from start to start.
+        Settings::values.rng_seed_enabled.SetValue(false);
+        Eden::code_seed = -1;
+        if (game && guest) {
+            const auto game_settings = Eden::LoadGameSettings(eden_game_title_id(guest));
+            if (game_settings.rng_seed >= 0) {
+                Eden::code_seed = game_settings.rng_seed;
+                Eden::Report("launch", ("RNG seed: " + std::to_string(game_settings.rng_seed)).c_str());
+            }
+            // Library > Game settings > System > Custom RTC: Eden adds this offset to the
+            // console's clock when the core starts (core.cpp). Set for every session, so a
+            // game without one sees the console's own time. Eden's time service reads these
+            // while it starts (standard_steady_clock_resource.cpp's GetTimeInSeconds); do
+            // not re-apply them with System::ApplySettings after Load, which runs before
+            // system.Run() resumes CoreTiming and can block on the paused timer.
+            Settings::values.custom_rtc_enabled.SetValue(game_settings.rtc_enabled);
+            Settings::values.custom_rtc_offset.SetValue(
+                static_cast<std::int64_t>(game_settings.rtc_offset_minutes) * 60);
+            if (game_settings.rtc_enabled)
+                Eden::Report("launch", ("Custom RTC: " + std::to_string(game_settings.rtc_offset_minutes) +
+                                        " minutes from the console's clock").c_str());
+        }
+    }
+#endif
+
+    SessionResult Run(const std::string& user_dir) {
+#if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
+        Eden::Stall::Arm();
+#endif
+        Passed("session_start");
+        if (!PrepareSessionPaths(user_dir)) return SessionResult::invalid_setup;
+        Common::Log::Start();
+        SCOPE_EXIT { Common::Log::Stop(); };
+#ifdef PS5_NATIVE
+        ReportMemoryPools();
+#endif
+        ConfigureRenderer();
+        SessionTuning tuning;
+        tuning.ResetForGame(guest);
+#if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
+        session_speed_percent = tuning.ConfigureVideoAndPerformance(guest, backend);
+#endif
+        const bool session_speed_limited = session_speed_percent > 0;
+        ConfigureSystem();
+        ConfigureLanguage();
+
+        auto pad = OpenControllers();
         bool return_to_menu = false;
-        if (devices || game) {
-            Eden::BootTrace::Line("opening the controllers");
-            pad = std::make_unique<Eden::Pad>();
-            if (!pad->Open()) throw std::runtime_error("PS5 controller initialization failed");
-            Eden::BootTrace::Line("controllers open");
-            Settings::values.audio_output_device_id = "ps5";
-            // AudioIn sessions take their stream from the input sink, a separate one: left at the
-            // default it was upstream's NullSink, which releases no samples (audio.cpp).
-            Settings::values.audio_input_device_id = "ps5";
-            // Settings > Controls, or the game's own (Library > Game settings > Controls).
-            const auto controls = Eden::PreferencesFor(game_title);
-            Settings::values.vibration_enabled.SetValue(controls.vibration);
-            pad->SetMapping(controls.mapping);
-            Eden::Report("launch", (std::string("Controls: vibration ") +
-                                    (controls.vibration ? std::to_string(controls.vibration_strength) + "%" : "off") +
-                                    ", buttons " + (controls.mapping == Eden::kDefaultMapping ? std::string("as usual") :
-                                    Eden::Settings::MappingJson(controls.mapping).dump())).c_str());
-            // One Pro Controller per signed-in user's DualSense; later changes apply mid-game.
-            const unsigned connected = pad->ConnectedPlayers();
-            (void)pad->TakeConnectionChanges();
-            // The game's own Controller type (Game settings > Controls), a Pro Controller without
-            // one. The handheld is a controller of its own, for player 1 only.
-            Eden::session_controller = controls.controller;
-            const bool handheld = Eden::ControllerSetting(controls.controller) == Settings::ControllerType::Handheld;
-            Eden::handheld_in_use = handheld;
-            for (std::size_t index = 0; index < Eden::Pad::kMaxPlayers; ++index) {
-                auto& player = Settings::values.players.GetValue()[index];
-                player.connected = handheld ? false : index == 0 || (connected & (1u << index)) != 0;
-                player.controller_type = handheld ? Settings::ControllerType::ProController :
-                                                    Eden::ControllerSetting(controls.controller);
-                // DualSense rumble (headless/pad.cpp) at the strength of Settings > Controls: a
-                // percentage of what the game asks for.
-                player.vibration_enabled = true;
-                player.vibration_strength = controls.vibration_strength;
-            }
-            {
-                auto& player = Settings::values.players.GetValue()[8];  // Eden's handheld controller
-                player.connected = handheld;
-                player.controller_type = Settings::ControllerType::Handheld;
-                player.vibration_enabled = true;
-                player.vibration_strength = controls.vibration_strength;
-            }
-            if (controls.controller >= 0)
-                Eden::Report("launch", (std::string("Controller type: ") +
-                                        Eden::kControllerKeys[controls.controller]).c_str());
-        }
         {
 #ifdef EDEN_PS5_OPENGL
             static unsigned memory_session = 0;
@@ -1523,40 +1650,7 @@ struct GameSession {
             // released the first session's files after their file system).
             FileSys::ManualContentProvider game_contents;
 #ifdef PS5_NATIVE
-            if (game) {
-                // Who is playing (profiles.h): Eden opens this user of its list, and the game's
-                // save data is that user's.
-                const auto who = Eden::Profiles::Resolve();
-                Settings::values.current_user = who.current;
-                if (!who.profiles.empty())
-                    Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
-                                            " (" + std::to_string(who.current + 1) + " of " +
-                                            std::to_string(who.profiles.size()) + ")").c_str());
-            }
-            // The game's RNG seed fixes where its code is loaded and nothing else
-            // (load_address.h): Eden's own setting stays off, so the random numbers the game
-            // is given still differ from start to start.
-            Settings::values.rng_seed_enabled.SetValue(false);
-            Eden::code_seed = -1;
-            if (game && guest) {
-                const auto game_settings = Eden::LoadGameSettings(eden_game_title_id(guest));
-                if (game_settings.rng_seed >= 0) {
-                    Eden::code_seed = game_settings.rng_seed;
-                    Eden::Report("launch", ("RNG seed: " + std::to_string(game_settings.rng_seed)).c_str());
-                }
-                // Library > Game settings > System > Custom RTC: Eden adds this offset to the
-                // console's clock when the core starts (core.cpp). Set for every session, so a
-                // game without one sees the console's own time. Eden's time service reads these
-                // while it starts (standard_steady_clock_resource.cpp's GetTimeInSeconds); do
-                // not re-apply them with System::ApplySettings after Load, which runs before
-                // system.Run() resumes CoreTiming and can block on the paused timer.
-                Settings::values.custom_rtc_enabled.SetValue(game_settings.rtc_enabled);
-                Settings::values.custom_rtc_offset.SetValue(
-                    static_cast<std::int64_t>(game_settings.rtc_offset_minutes) * 60);
-                if (game_settings.rtc_enabled)
-                    Eden::Report("launch", ("Custom RTC: " + std::to_string(game_settings.rtc_offset_minutes) +
-                                            " minutes from the console's clock").c_str());
-            }
+            ConfigureProfileAndClock();
 #endif
             Core::System system;
             SCOPE_EXIT { game_contents.ClearAllEntries(); };
