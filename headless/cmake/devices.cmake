@@ -38,7 +38,11 @@ eden_source_override(hid_core frontend/emulated_controller.cpp "${PORT_BUILD_DIR
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/hid/resources/npad/npad.cpp" npad_source)
 set(npad_update "        auto& controller = controller_data[aruid_index][controller_idx];\n        const auto is_connected = controller.device->IsConnected();")
 eden_patch(npad_source "${npad_update}"
-    "        auto& controller = controller_data[aruid_index][controller_idx];\n        if (controller.device == nullptr) {\n            continue;  // ProsperoEden: this applet resource is not activated yet\n        }\n        const auto is_connected = controller.device->IsConnected();"
+    [=[        auto& controller = controller_data[aruid_index][controller_idx];
+        if (controller.device == nullptr) {
+            continue;  // ProsperoEden: this applet resource is not activated yet
+        }
+        const auto is_connected = controller.device->IsConnected();]=]
     "Pinned NPad controller update changed")
 # Since 67bada77 the NPad registers its controller callbacks in its constructor, before the HID
 # service hands it an applet resource: a motion sample from the pad thread in that window called
@@ -68,9 +72,16 @@ write_derived("${PORT_BUILD_DIR}/sink_details.cpp" "#include \"audio_devices.h\"
 # Mirror mono PCM into both hardware channels in the existing upmix path.
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_stream.cpp" stream_source)
 string(REPLACE "    if (type == StreamType::In)\n        return;"
-    "    if (type == StreamType::In)\n        return;\n    static_assert(std::is_same_v<decltype(samples_buffer), Common::RingBuffer<s16, 0x10000>>);\n    if (buffer.frames * device_channels > 0x10000 - samples_buffer.Size())\n        throw std::overflow_error(\"Audio PCM queue capacity exceeded\");" stream_source "${stream_source}")
+    [=[    if (type == StreamType::In)
+        return;
+    static_assert(std::is_same_v<decltype(samples_buffer), Common::RingBuffer<s16, 0x10000>>);
+    if (buffer.frames * device_channels > 0x10000 - samples_buffer.Size())
+        throw std::overflow_error("Audio PCM queue capacity exceeded");]=] stream_source "${stream_source}")
 string(REPLACE "        samples_buffer.Push(new_samples);"
-    "        if (system_channels == 1 && device_channels == 2) {\n            for (std::size_t i = 0; i < new_samples.size(); i += 2) new_samples[i + 1] = new_samples[i];\n        }\n        samples_buffer.Push(new_samples);" stream_source "${stream_source}")
+    [=[        if (system_channels == 1 && device_channels == 2) {
+            for (std::size_t i = 0; i < new_samples.size(); i += 2) new_samples[i + 1] = new_samples[i];
+        }
+        samples_buffer.Push(new_samples);]=] stream_source "${stream_source}")
 # Refresh the held frame before a partial hardware block underruns.
 string(REPLACE "    std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);" "" stream_source "${stream_source}")
 string(REPLACE "        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);"

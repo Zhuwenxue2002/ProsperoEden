@@ -24,7 +24,13 @@ eden_patch(physical_core_source "${idle_old}" [=[void PhysicalCore::Idle() {
 }]=]
     "Pinned PhysicalCore::Idle changed")
 string(REPLACE "${prefetch_old}"
-    "            } else {\n                interface->LogBacktrace(process);\n                if (prefetch_abort)\n                    ::Eden::RecordGuestFault(\"guest thread \" + Core::GetThreadName(thread).value_or(\"?\") +\n                                             \" jumped to an unmapped address\");\n            }\n            thread->RequestSuspend(kernel, SuspendType::Debug);"
+    [=[            } else {
+                interface->LogBacktrace(process);
+                if (prefetch_abort)
+                    ::Eden::RecordGuestFault("guest thread " + Core::GetThreadName(thread).value_or("?") +
+                                             " jumped to an unmapped address");
+            }
+            thread->RequestSuspend(kernel, SuspendType::Debug);]=]
     physical_core_source "${physical_core_source}")
 write_derived("${PORT_BUILD_DIR}/physical_core.cpp"
     "#include \"${EDEN_PORT_DIR}/guest_fault.h\"\n#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/arm/debug.h\"\n${physical_core_source}")
@@ -78,7 +84,11 @@ if(EDEN_DEV_PROFILE)
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp" ctrl_source)
     set(ctrl_old "    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot]() {\n            auto& event_ = events[slot];")
     eden_patch(ctrl_source "${ctrl_old}"
-        "    const auto wait_start = ::Eden::Performance::NowNs();\n    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot, wait_start]() {\n            ::Eden::Performance::AddSince(::Eden::Performance::guest_sync_wait, wait_start);\n            auto& event_ = events[slot];"
+        [=[    const auto wait_start = ::Eden::Performance::NowNs();
+    event.wait_handle =
+        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot, wait_start]() {
+            ::Eden::Performance::AddSince(::Eden::Performance::guest_sync_wait, wait_start);
+            auto& event_ = events[slot];]=]
         "Pinned nvhost_ctrl event wait changed")
     # Development: Eden stalls the guest when a syncpoint event wait failed three times; log the
     # stall and its length (a stall that never ends leaves only the begin line).
@@ -102,7 +112,14 @@ if(EDEN_DEV_PROFILE)
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_file.cpp" fs_file_source)
     set(fs_file_old "    R_RETURN(\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size));")
     eden_patch(fs_file_source "${fs_file_old}"
-        "    const auto fs_start = ::Eden::Performance::NowNs();\n    const Result fs_result =\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);\n    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_file, fs_start);\n    ::Eden::Performance::guest_fs_file_bytes.fetch_add(static_cast<unsigned long long>(*out_size.Get()), std::memory_order_relaxed);\n    // Few per boot (save data): every read with its result.\n    LOG_WARNING(Service_FS, \"EDEN_FS_FILE_READ offset={:#x} size={} read={} result={:#x} ns={}\", offset, size, *out_size.Get(), fs_result.raw, ::Eden::Performance::NowNs() - fs_start);\n    R_RETURN(fs_result);"
+        [=[    const auto fs_start = ::Eden::Performance::NowNs();
+    const Result fs_result =
+        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);
+    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_file, fs_start);
+    ::Eden::Performance::guest_fs_file_bytes.fetch_add(static_cast<unsigned long long>(*out_size.Get()), std::memory_order_relaxed);
+    // Few per boot (save data): every read with its result.
+    LOG_WARNING(Service_FS, "EDEN_FS_FILE_READ offset={:#x} size={} read={} result={:#x} ns={}", offset, size, *out_size.Get(), fs_result.raw, ::Eden::Performance::NowNs() - fs_start);
+    R_RETURN(fs_result);]=]
         "Pinned IFile::Read changed")
     write_derived("${PORT_BUILD_DIR}/fs_i_file.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${fs_file_source}")
     eden_source_override(core hle/service/filesystem/fsp/fs_i_file.cpp "${PORT_BUILD_DIR}/fs_i_file.cpp")
@@ -111,7 +128,12 @@ if(EDEN_DEV_PROFILE)
     eden_require(fs_storage_source "${fs_storage_old}" "Pinned IStorage::Read changed")
     # The pinned handler ignores the backend's byte count and reports success; report any
     # short storage read (the guest would get stale buffer bytes).
-    string(REPLACE "${fs_storage_old}" "    const auto fs_start = ::Eden::Performance::NowNs();\n    const auto fs_read = backend->Read(out_bytes.data(), length, offset);\n    if (fs_read != static_cast<std::size_t>(length))\n        LOG_ERROR(Service_FS, \"EDEN_FS_SHORT_STORAGE offset={:#x} length={} read={} size={}\", offset, length, fs_read, backend->GetSize());\n    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_storage, fs_start);\n    ::Eden::Performance::guest_fs_storage_bytes.fetch_add(static_cast<unsigned long long>(length), std::memory_order_relaxed);" fs_storage_source "${fs_storage_source}")
+    string(REPLACE "${fs_storage_old}" [=[    const auto fs_start = ::Eden::Performance::NowNs();
+    const auto fs_read = backend->Read(out_bytes.data(), length, offset);
+    if (fs_read != static_cast<std::size_t>(length))
+        LOG_ERROR(Service_FS, "EDEN_FS_SHORT_STORAGE offset={:#x} length={} read={} size={}", offset, length, fs_read, backend->GetSize());
+    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_storage, fs_start);
+    ::Eden::Performance::guest_fs_storage_bytes.fetch_add(static_cast<unsigned long long>(length), std::memory_order_relaxed);]=] fs_storage_source "${fs_storage_source}")
     # Open/entry results for the few named-path requests (save data, BCAT, SD).
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_filesystem.cpp" fs_system_source)
     # (Statements carry semicolons, so no CMake lists here; quoted arguments keep them.)
@@ -143,7 +165,15 @@ if(EDEN_DEV_PROFILE)
     # Named-path filesystem requests (save data): the requesting guest thread and its
     # return chain, from its context saved at svcSendSyncRequest (boot-race probe).
     string(REPLACE "            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n"
-        "            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n            if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == \"IFileSystem\") {\n                std::string frames;\n                for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))\n                    frames += std::format(\" {}+{:X}\", entry.module, entry.offset);\n                LOG_WARNING(Service_FS, \"EDEN_FS_CALLER command={} thread={} name={} frames={}\", ctx.GetCommand(),\n                            ctx.GetThread().GetThreadId(), Core::GetThreadName(&ctx.GetThread()).value_or(\"-\"), frames);\n            }\n"
+        [=[            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
+            if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
+                std::string frames;
+                for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))
+                    frames += std::format(" {}+{:X}", entry.module, entry.offset);
+                LOG_WARNING(Service_FS, "EDEN_FS_CALLER command={} thread={} name={} frames={}", ctx.GetCommand(),
+                            ctx.GetThread().GetThreadId(), Core::GetThreadName(&ctx.GetThread()).value_or("-"), frames);
+            }
+]=]
         hle_source "${hle_source}")
     write_derived("${PORT_BUILD_DIR}/hle_service.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/arm/debug.h\"\n${hle_source}")
     eden_source_override(core hle/service/service.cpp "${PORT_BUILD_DIR}/hle_service.cpp")

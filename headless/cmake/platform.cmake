@@ -5,7 +5,12 @@ if(PS5_NATIVE)
     # directly so every core/log/cache path remains inside its writable mount.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/fs/path_util.cpp" paths_source)
     string(REPLACE "#else\n        eden_path = GetCurrentDir() / PORTABLE_DIR;"
-        "#elif defined(PS5_NATIVE)\n        eden_path = Eden::UserDir();\n        eden_path_cache = eden_path / CACHE_DIR;\n        eden_path_config = eden_path / CONFIG_DIR;\n#else\n        eden_path = GetCurrentDir() / PORTABLE_DIR;" paths_source "${paths_source}")
+        [=[#elif defined(PS5_NATIVE)
+        eden_path = Eden::UserDir();
+        eden_path_cache = eden_path / CACHE_DIR;
+        eden_path_config = eden_path / CONFIG_DIR;
+#else
+        eden_path = GetCurrentDir() / PORTABLE_DIR;]=] paths_source "${paths_source}")
     string(REPLACE "#else\n        // In Ryujinx's infinite wisdom"
         "#elif defined(PS5_NATIVE)\n        GenerateLegacyPath(EmuPath::RyujinxDir, eden_path / RYUJINX_DIR);\n#else\n        // In Ryujinx's infinite wisdom" paths_source "${paths_source}")
     # Eden's user folder follows the storage layout (storage_paths.h: /data/prosperoeden/user with
@@ -67,7 +72,16 @@ if(PS5_NATIVE)
     # and never created here (Eden makes one for every game that starts).
     eden_patch(bis_source
         "    return GetOrCreateDirectoryRelative(load_root, std::format(\"/{:016X}\", title_id));\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot"
-        "    const auto wanted = std::format(\"{:016X}\", title_id);\n    VirtualDir shared;\n    if (load_root != nullptr)\n        for (const auto& folder : load_root->GetSubdirectories())\n            if (Common::ToUpper(folder->GetName()) == wanted) shared = folder;\n    // With the game's own folder's mods and the cheats/ folders' cheats (game_folder_vfs.h).\n    return Eden::GameFolderMods::Root(std::move(shared), title_id, wanted);\n}\n\nVirtualDir BISFactory::GetModificationDumpRoot")
+        [=[    const auto wanted = std::format("{:016X}", title_id);
+    VirtualDir shared;
+    if (load_root != nullptr)
+        for (const auto& folder : load_root->GetSubdirectories())
+            if (Common::ToUpper(folder->GetName()) == wanted) shared = folder;
+    // With the game's own folder's mods and the cheats/ folders' cheats (game_folder_vfs.h).
+    return Eden::GameFolderMods::Root(std::move(shared), title_id, wanted);
+}
+
+VirtualDir BISFactory::GetModificationDumpRoot]=])
     # game_folder_vfs.h pulls settings_store.h (nlohmann/json, <ranges>): after the module imports,
     # so the imported common.container headers are parsed first (no zip_view duplicate).
     string(REPLACE "import common.fs;" "import common.fs;\nimport common;\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"" bis_source "${bis_source}")

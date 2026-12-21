@@ -38,9 +38,24 @@ write_derived("${PORT_BUILD_DIR}/include/${worker_header}" "${worker_source}")
 # Finalization can wait for process/page-table light locks. Holding the outer
 # scheduler lock postpones that wait until its stack-owned queue is already gone.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_thread.cpp" thread_source)
-set(old_finish "        // Acquire the scheduler lock.\n        KScopedSchedulerLock sl{kernel};\n\n        // Signal.\n        m_signaled = true;\n        KSynchronizationObject::NotifyAvailable(kernel);\n\n        // Close the thread.\n        this->Close(kernel);")
+set(old_finish [=[        // Acquire the scheduler lock.
+        KScopedSchedulerLock sl{kernel};
+
+        // Signal.
+        m_signaled = true;
+        KSynchronizationObject::NotifyAvailable(kernel);
+
+        // Close the thread.
+        this->Close(kernel);]=])
 eden_patch(thread_source "${old_finish}"
-    "        {\n            KScopedSchedulerLock sl{kernel};\n            m_signaled = true;\n            KSynchronizationObject::NotifyAvailable(kernel);\n        }\n\n        // Finalization may block; scheduling must be enabled here.\n        this->Close(kernel);"
+    [=[        {
+            KScopedSchedulerLock sl{kernel};
+            m_signaled = true;
+            KSynchronizationObject::NotifyAvailable(kernel);
+        }
+
+        // Finalization may block; scheduling must be enabled here.
+        this->Close(kernel);]=]
     "Pinned thread termination changed; review finalization lock scope.")
 
 # Which guest thread was blocked, on what, and for how long. A core with nothing to run reads the
@@ -137,7 +152,14 @@ file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/kernel.cpp" kernel_source)
 # slab heaps). A pool's pages follow when they are handed out (k_memory_manager.cpp below).
 set(guest_backing_site "        DeriveInitialMemoryLayout();\n        Init::InitializeSlabHeaps(system, *memory_layout);")
 eden_patch(kernel_source "${guest_backing_site}"
-    "        DeriveInitialMemoryLayout();\n        for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {\n            const u64 dram = Core::DramMemoryMap::Base;\n            if (region.IsDerivedFrom(KMemoryRegionType_DramUserPool) || region.GetLastAddress() < dram) continue;\n            const u64 start = std::max<u64>(region.GetAddress(), dram);\n            ::Common::CommitGuestMemory(start - dram, region.GetLastAddress() - start + 1);\n        }\n        Init::InitializeSlabHeaps(system, *memory_layout);"
+    [=[        DeriveInitialMemoryLayout();
+        for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {
+            const u64 dram = Core::DramMemoryMap::Base;
+            if (region.IsDerivedFrom(KMemoryRegionType_DramUserPool) || region.GetLastAddress() < dram) continue;
+            const u64 start = std::max<u64>(region.GetAddress(), dram);
+            ::Common::CommitGuestMemory(start - dram, region.GetLastAddress() - start + 1);
+        }
+        Init::InitializeSlabHeaps(system, *memory_layout);]=]
     "Pinned kernel start changed; review where the guest's memory is backed.")
 string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_memory_manager.cpp" pool_source)
@@ -177,14 +199,31 @@ string(REPLACE "    std::mutex server_lock;" "    std::vector<KThread*> service_
 string(REPLACE "    void Initialize(KernelCore& kernel) {"
     "    void Initialize(KernelCore& kernel) {\n        services_closing = false;" kernel_source "${kernel_source}")
 string(REPLACE "        {\n            std::scoped_lock lk{server_lock};\n            server_managers.clear();\n        }"
-    "        decltype(server_managers) closing_managers;\n        {\n            std::scoped_lock lk{server_lock};\n            services_closing = true;\n            closing_managers.swap(server_managers);\n        }\n        for (auto& manager : closing_managers) manager->RequestStop();\n        closing_managers.clear();\n        for (auto* thread : service_threads) {\n            s32 index;\n            KSynchronizationObject* objects[] = {thread};\n            ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());\n            thread->Close(system.Kernel());\n        }\n        service_threads.clear();" kernel_source "${kernel_source}")
+    [=[        decltype(server_managers) closing_managers;
+        {
+            std::scoped_lock lk{server_lock};
+            services_closing = true;
+            closing_managers.swap(server_managers);
+        }
+        for (auto& manager : closing_managers) manager->RequestStop();
+        closing_managers.clear();
+        for (auto* thread : service_threads) {
+            s32 index;
+            KSynchronizationObject* objects[] = {thread};
+            ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());
+            thread->Close(system.Kernel());
+        }
+        service_threads.clear();]=] kernel_source "${kernel_source}")
 if(EDEN_DEV_PROFILE)
     # Development: time the service shutdown phases and every slow manager destruction, named by
     # the service process that ran it.
     string(PREPEND kernel_source "#include <algorithm>\n#include <chrono>\n#include <cstdio>\n#include <string>\n")
     string(REPLACE "    bool services_closing = false;" "    bool services_closing = false;\n    std::vector<std::string> server_names;" kernel_source "${kernel_source}")
     string(REPLACE "            impl->server_managers.emplace_back(std::move(server_manager));\n        }"
-        "            impl->server_managers.emplace_back(std::move(server_manager));\n            auto* eden_process = GetCurrentProcessPointer(*this);\n            impl->server_names.emplace_back(eden_process ? eden_process->GetName() : \"?\");\n        }" kernel_source "${kernel_source}")
+        [=[            impl->server_managers.emplace_back(std::move(server_manager));
+            auto* eden_process = GetCurrentProcessPointer(*this);
+            impl->server_names.emplace_back(eden_process ? eden_process->GetName() : "?");
+        }]=] kernel_source "${kernel_source}")
     string(REPLACE [=[        decltype(server_managers) closing_managers;
         {
             std::scoped_lock lk{server_lock};

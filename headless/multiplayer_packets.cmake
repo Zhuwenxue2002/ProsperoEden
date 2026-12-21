@@ -85,7 +85,15 @@ int RoomMember::GetPingMilliseconds() const {
 }
 ]=])
 eden_patch(member_source "#include <atomic>"
-    "#include <atomic>\n#include <algorithm>\n#include <chrono>\n#include <cerrno>\n#include <cstdio>\n#include \"multiplayer_logging.h\"\n#include \"multiplayer_validation.h\"\n#include \"multiplayer_send.h\"\n#include \"multiplayer_nonblocking.h\"")
+    [=[#include <atomic>
+#include <algorithm>
+#include <chrono>
+#include <cerrno>
+#include <cstdio>
+#include "multiplayer_logging.h"
+#include "multiplayer_validation.h"
+#include "multiplayer_send.h"
+#include "multiplayer_nonblocking.h"]=])
 eden_patch(member_source [=[                case ENET_EVENT_TYPE_RECEIVE:
                     switch (event.packet->data[0]) {]=] [=[                case ENET_EVENT_TYPE_RECEIVE:
                     if (!Eden::Multiplayer::ValidRoomPacket(

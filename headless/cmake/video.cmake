@@ -79,7 +79,16 @@ if(EDEN_PS5_OPENGL)
     file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_rasterizer.cpp" rasterizer_source)
     set(draw_end "        }\n    });\n}\n\nvoid RasterizerOpenGL::DrawIndirect()")
     eden_patch(rasterizer_source "${draw_end}"
-        "        }\n        static unsigned traced_draws{};\n        if (traced_draws < 3) {\n            ++traced_draws;\n            LOG_INFO(Render_OpenGL, \"EDEN_GUEST_GL_DRAW count={} error={}\", traced_draws, glGetError());\n        }\n    });\n}\n\nvoid RasterizerOpenGL::DrawIndirect()"
+        [=[        }
+        static unsigned traced_draws{};
+        if (traced_draws < 3) {
+            ++traced_draws;
+            LOG_INFO(Render_OpenGL, "EDEN_GUEST_GL_DRAW count={} error={}", traced_draws, glGetError());
+        }
+    });
+}
+
+void RasterizerOpenGL::DrawIndirect()]=]
         "Pinned guest draw callback changed")
     if(EDEN_DEV_PROFILE)
         file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_texture_cache.cpp" texture_source)
@@ -143,7 +152,11 @@ if(EDEN_PS5_OPENGL)
             "                const auto count = ++dispatches;\n                if (count <= 3) LOG_INFO(Render_OpenGL, \"EDEN_GPU_DISPATCH_BEGIN count={}\", count);\n${dispatch_call}\n                if (count <= 3) LOG_INFO(Render_OpenGL, \"EDEN_GPU_DISPATCH_END count={}\", count);" gpu_worker "${gpu_worker}")
         # A full queue must not retain a producer after its consumer stops.
         string(REPLACE "    state.queue.EmplaceWait(std::move(command_data), fence, block);"
-            "    while (!stop_source.stop_requested() &&\n           !state.queue.TryEmplace(std::move(command_data), fence, block))\n        std::this_thread::sleep_for(std::chrono::microseconds(100));\n    if (stop_source.stop_requested())\n        return state.signaled_fence.load(std::memory_order_relaxed);"
+            [=[    while (!stop_source.stop_requested() &&
+           !state.queue.TryEmplace(std::move(command_data), fence, block))
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    if (stop_source.stop_requested())
+        return state.signaled_fence.load(std::memory_order_relaxed);]=]
             gpu_worker "${gpu_worker}")
         file(READ "${EDEN_PORT_DIR}/native_gpu_thread.inc" native_gpu_lifecycle)
         string(REPLACE "#include \"diagnostics.h\"" "#include \"${EDEN_PORT_DIR}/diagnostics.h\""
@@ -185,17 +198,43 @@ if(EDEN_PS5_OPENGL)
     string(PREPEND gpu_source "#include <glad/glad.h>\n")
     write_derived("${PORT_BUILD_DIR}/include/video_core/gpu_thread.h" "${gpu_thread_header}")
     target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
-    set(old_gpu_destructor "    ~Impl() {\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }")
+    set(old_gpu_destructor [=[    ~Impl() {
+        // The renderer must go before the channels and the scheduler (declared after it):
+        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound
+        // channel's Maxwell3D state.
+        renderer.reset();
+    }]=])
     eden_patch(gpu_source "${old_gpu_destructor}"
-        "    ~Impl() {\n        gpu_thread.Stop();\n        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }"
+        [=[    ~Impl() {
+        gpu_thread.Stop();
+        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }
+        // The renderer must go before the channels and the scheduler (declared after it):
+        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound
+        // channel's Maxwell3D state.
+        renderer.reset();
+    }]=]
         "Pinned GPU destructor changed")
     # Join before unique_ptr destruction clears GPU::impl: queued draws call back
     # through GPU::TickWork. NotifyShutdown also protects service-owned state.
     # Eden joins its worker first; here the waiters are woken first, so that a guest thread waiting
     # on the worker cannot keep it from ending.
-    set(old_gpu_shutdown "    void NotifyShutdown() {\n        shutting_down = true;\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
+    set(old_gpu_shutdown [=[    void NotifyShutdown() {
+        shutting_down = true;
+        gpu_thread.NotifyShutdown();
+        std::unique_lock lk{sync_mutex};
+        shutting_down.store(true, std::memory_order::relaxed);
+        sync_cv.notify_all();
+    }]=])
     eden_patch(gpu_source "${old_gpu_shutdown}"
-        "    void NotifyShutdown() {\n        shutting_down = true;\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }"
+        [=[    void NotifyShutdown() {
+        shutting_down = true;
+        {
+            std::unique_lock lk{sync_mutex};
+            shutting_down.store(true, std::memory_order::relaxed);
+            sync_cv.notify_all();
+        }
+        gpu_thread.Stop();
+    }]=]
         "Pinned GPU shutdown changed")
     # In-flight guest waits must also unwind before Stop can join the worker. VideoCore::Host
     # carries no shutdown flag of its own; it offers IsPoweredOn, which upstream's own
@@ -270,13 +309,23 @@ ${dma_count_word}
     # Once the worker has joined, queued callbacks can never execute. Drop them
     # before waking waiters: some callbacks borrow their callers' stack storage.
     string(REPLACE "        gpu_thread.Stop();\n    }"
-        "        gpu_thread.Stop();\n        {\n            std::lock_guard lock{sync_request_mutex};\n            sync_requests.clear();\n            sync_requests_stopped = true;\n        }\n        sync_request_cv.notify_all();\n    }" gpu_source "${gpu_source}")
+        [=[        gpu_thread.Stop();
+        {
+            std::lock_guard lock{sync_request_mutex};
+            sync_requests.clear();
+            sync_requests_stopped = true;
+        }
+        sync_request_cv.notify_all();
+    }]=] gpu_source "${gpu_source}")
     string(REPLACE "    u64 pending_composite_fence{};" "    bool sync_requests_stopped{}; // Protected by sync_request_mutex.\n    u64 pending_composite_fence{};" gpu_source "${gpu_source}")
     string(REPLACE "        const u64 fence = ++last_sync_fence;" "        if (sync_requests_stopped) return CurrentSyncRequestFence();\n        const u64 fence = ++last_sync_fence;" gpu_source "${gpu_source}")
     string(REPLACE "return CurrentSyncRequestFence() >= fence;" "return sync_requests_stopped || CurrentSyncRequestFence() >= fence;" gpu_source "${gpu_source}")
     string(REPLACE "GPU::~GPU() = default;" "GPU::~GPU() { impl->NotifyShutdown(); }" gpu_source "${gpu_source}")
     string(REPLACE "void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {"
-        "void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {\n    static std::atomic<unsigned> submissions{};\n    const auto count = ++submissions;\n    if (count <= 3) LOG_INFO(Render_OpenGL, \"EDEN_GUEST_GPU_SUBMIT count={} channel={}\", count, channel);"
+        [=[void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
+    static std::atomic<unsigned> submissions{};
+    const auto count = ++submissions;
+    if (count <= 3) LOG_INFO(Render_OpenGL, "EDEN_GUEST_GPU_SUBMIT count={} channel={}", count, channel);]=]
         gpu_source "${gpu_source}")
     if(EDEN_DEV_PROFILE)
         string(PREPEND gpu_source "#include \"${EDEN_PORT_DIR}/performance.h\"\n")
@@ -331,7 +380,15 @@ if(EDEN_DEV_PROFILE)
         "    if (rasterizer->AccelerateConditionalRendering()) {\n        execute_on = true;\n        ::Eden::Performance::CountCondition(0);\n        return;\n    }"
         maxwell_source "${maxwell_source}")
     string(REPLACE "${condition_end}"
-        "    }\n    }\n    ::Eden::Performance::CountCondition(\n        regs.render_enable_override == Regs::RenderEnable::Override::AlwaysRender ? 1u :\n        regs.render_enable_override == Regs::RenderEnable::Override::NeverRender ? 2u :\n        3u + static_cast<unsigned>(regs.render_enable.mode) * 2u + (execute_on ? 1u : 0u));\n}\n\nvoid Maxwell3D::ProcessCounterReset() {"
+        [=[    }
+    }
+    ::Eden::Performance::CountCondition(
+        regs.render_enable_override == Regs::RenderEnable::Override::AlwaysRender ? 1u :
+        regs.render_enable_override == Regs::RenderEnable::Override::NeverRender ? 2u :
+        3u + static_cast<unsigned>(regs.render_enable.mode) * 2u + (execute_on ? 1u : 0u));
+}
+
+void Maxwell3D::ProcessCounterReset() {]=]
         maxwell_source "${maxwell_source}")
     write_derived("${PORT_BUILD_DIR}/maxwell_3d.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${maxwell_source}")
     eden_source_override(video_core engines/maxwell_3d.cpp "${PORT_BUILD_DIR}/maxwell_3d.cpp")

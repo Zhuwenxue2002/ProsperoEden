@@ -14,14 +14,23 @@ macro(eden_shared_jit_emitter_header)
         "#include \"dynarmic/backend/x64/emit_x64.h\"\n#include \"dynarmic/backend/x64/jit_group.h\""
         "Pinned A64 emitter includes changed")
     string(REPLACE "    A64::Jit* jit_interface = nullptr;"
-        "    A64::Jit* jit_interface = nullptr;\n    // ProsperoEden: the process's shared blocks (the JIT sets it), and the guest range and\n    // unlinked branch sites of the last Emit, registered by the JIT.\n    JitGroup* eden_group = nullptr;\n    u64 eden_range_first = 0;\n    u64 eden_range_last = 0;\n    std::vector<JitGroup::PendingSite> eden_pending_sites;"
+        [=[    A64::Jit* jit_interface = nullptr;
+    // ProsperoEden: the process's shared blocks (the JIT sets it), and the guest range and
+    // unlinked branch sites of the last Emit, registered by the JIT.
+    JitGroup* eden_group = nullptr;
+    u64 eden_range_first = 0;
+    u64 eden_range_last = 0;
+    std::vector<JitGroup::PendingSite> eden_pending_sites;]=]
         emitter_header "${emitter_header}")
 endmacro()
 
 # a64_emit_x64.cpp: per-core values from the JIT state, linking through the group, no
 # registration in Emit (the JIT registers the block).
 macro(eden_shared_jit_emitter)
-    set(eden_register "    const auto range = boost::icl::discrete_interval<u64>::closed(descriptor.PC(), end_location.PC() - 1);\n    block_ranges.AddRange(range, descriptor);\n\n    auto bdesc = RegisterBlock(descriptor, entrypoint, size);")
+    set(eden_register [=[    const auto range = boost::icl::discrete_interval<u64>::closed(descriptor.PC(), end_location.PC() - 1);
+    block_ranges.AddRange(range, descriptor);
+
+    auto bdesc = RegisterBlock(descriptor, entrypoint, size);]=])
     set(eden_dispatch "        code.mov(r8, u64(fast_dispatch_table.data()));")
     set(eden_get_tpidr "        code.mov(result, u64(conf.tpidr_el0));")
     set(eden_get_tpidrro "        code.mov(result, u64(conf.tpidrro_el0));")
@@ -34,7 +43,10 @@ macro(eden_shared_jit_emitter)
         eden_require(emitter "${${anchor}}" "Pinned A64 emitter (${anchor}) changed")
     endforeach()
     string(REPLACE "${eden_register}"
-        "    // ProsperoEden: the JIT publishes the block in its JitGroup (a64_interface.cpp).\n    eden_range_first = descriptor.PC();\n    eden_range_last = end_location.PC() - 1;\n    const BlockDescriptor bdesc{entrypoint, size};"
+        [=[    // ProsperoEden: the JIT publishes the block in its JitGroup (a64_interface.cpp).
+    eden_range_first = descriptor.PC();
+    eden_range_last = end_location.PC() - 1;
+    const BlockDescriptor bdesc{entrypoint, size};]=]
         emitter "${emitter}")
     string(REPLACE "${eden_dispatch}"
         "        code.mov(r8, qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_fast_dispatch)]);"
@@ -86,9 +98,15 @@ endmacro()
 # a32/a64_emit_x64_memory.cpp: what the macros above load.
 macro(eden_shared_jit_memory_unit bits)
     if(${bits} EQUAL 64)
-        string(PREPEND memory_source "#define EDEN_EXCLUSIVE_ADDRESS(reg) code.mov(reg, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_exclusive_address)])\n#define EDEN_EXCLUSIVE_VALUE(reg) code.mov(reg, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_exclusive_value)])\n#define EDEN_CONF_ARG() code.mov(code.ABI_PARAM1, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_conf)])\n")
+        string(PREPEND memory_source [=[#define EDEN_EXCLUSIVE_ADDRESS(reg) code.mov(reg, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_exclusive_address)])
+#define EDEN_EXCLUSIVE_VALUE(reg) code.mov(reg, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_exclusive_value)])
+#define EDEN_CONF_ARG() code.mov(code.ABI_PARAM1, code.qword[code.ABI_JIT_PTR + offsetof(A64JitState, eden_conf)])
+]=])
     else()
-        string(PREPEND memory_source "#define EDEN_EXCLUSIVE_ADDRESS(reg) code.mov(reg, std::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, conf.processor_id)))\n#define EDEN_EXCLUSIVE_VALUE(reg) code.mov(reg, std::bit_cast<u64>(GetExclusiveMonitorValuePointer(conf.global_monitor, conf.processor_id)))\n#define EDEN_CONF_ARG() code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(&conf))\n")
+        string(PREPEND memory_source [=[#define EDEN_EXCLUSIVE_ADDRESS(reg) code.mov(reg, std::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, conf.processor_id)))
+#define EDEN_EXCLUSIVE_VALUE(reg) code.mov(reg, std::bit_cast<u64>(GetExclusiveMonitorValuePointer(conf.global_monitor, conf.processor_id)))
+#define EDEN_CONF_ARG() code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(&conf))
+]=])
     endif()
 endmacro()
 
@@ -100,7 +118,19 @@ macro(eden_shared_jit_interface)
     file(READ "${EDEN_SHARED_JIT_DIR}/jit_impl.inc" eden_impl)
     eden_replace_block(jit_source "${eden_impl_begin}" "${eden_impl_end}"
         "${eden_group_support}\n${eden_impl}\n")
-    string(PREPEND jit_source "#include <algorithm>\n#include <atomic>\n#include <chrono>\n#include <cstddef>\n#include <cstdio>\n#include <memory>\n#include <thread>\n#include <vector>\n#include \"dynarmic/backend/x64/exclusive_monitor_friend.h\"\n#include \"dynarmic/backend/x64/jit_group.h\"\nextern \"C\" void eden_jit_phases(unsigned core, unsigned long long translate, unsigned long long optimize, unsigned long long emit, unsigned long long location) __attribute__((weak));\nextern \"C\" unsigned long long eden_jit_clock_ns() __attribute__((weak));\n")
+    string(PREPEND jit_source [=[#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <memory>
+#include <thread>
+#include <vector>
+#include "dynarmic/backend/x64/exclusive_monitor_friend.h"
+#include "dynarmic/backend/x64/jit_group.h"
+extern "C" void eden_jit_phases(unsigned core, unsigned long long translate, unsigned long long optimize, unsigned long long emit, unsigned long long location) __attribute__((weak));
+extern "C" unsigned long long eden_jit_clock_ns() __attribute__((weak));
+]=])
 endmacro()
 
 # The JIT state layout, the group header and the callback argument registry, all compiled for

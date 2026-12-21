@@ -27,7 +27,10 @@ ${compose_old}"
 string(PREPEND conductor_source "#include \"${EDEN_PORT_DIR}/display_refresh.h\"\n#include <thread>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n")
 eden_patch(conductor_source
     "    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);\n    return static_cast<s64>(speed_scale * (1000000000.f / effective_fps));"
-    "    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);\n    ::Eden::Display::game_millihertz.store(static_cast<int>(effective_fps * 1000.f / speed_scale),\n                                           std::memory_order_relaxed);\n    return static_cast<s64>(speed_scale * (1000000000.f / effective_fps));")
+    [=[    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);
+    ::Eden::Display::game_millihertz.store(static_cast<int>(effective_fps * 1000.f / speed_scale),
+                                           std::memory_order_relaxed);
+    return static_cast<s64>(speed_scale * (1000000000.f / effective_fps));]=])
 write_derived("${PORT_BUILD_DIR}/vi_conductor.cpp" "${conductor_source}")
 eden_source_override(core hle/service/vi/conductor.cpp "${PORT_BUILD_DIR}/vi_conductor.cpp")
 
@@ -42,7 +45,10 @@ string(REPLACE "    session.is_active = true;"
 string(REPLACE "void Container::CloseSession(SessionId session_id) {\n    std::scoped_lock lk(impl->session_guard);"
     "void Container::CloseSession(SessionId session_id) {\n    std::unique_lock lk(impl->session_guard);" nvcontainer "${nvcontainer}")
 string(REPLACE "    impl->id_pool.emplace_front(session_id.id);"
-    "    impl->id_pool.emplace_front(session_id.id);\n    auto* process = std::exchange(session.process, nullptr);\n    lk.unlock(); // Process finalization may close other services.\n    process->Close(static_cast<Core::System&>(impl->host1x.System()).Kernel());" nvcontainer "${nvcontainer}")
+    [=[    impl->id_pool.emplace_front(session_id.id);
+    auto* process = std::exchange(session.process, nullptr);
+    lk.unlock(); // Process finalization may close other services.
+    process->Close(static_cast<Core::System&>(impl->host1x.System()).Kernel());]=] nvcontainer "${nvcontainer}")
 write_derived("${PORT_BUILD_DIR}/nvdrv_container.cpp" "${nvcontainer}")
 eden_source_override(core hle/service/nvdrv/core/container.cpp "${PORT_BUILD_DIR}/nvdrv_container.cpp")
 # Finalize alone leaves both event references and its owner process open.

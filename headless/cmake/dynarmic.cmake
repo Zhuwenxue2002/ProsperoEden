@@ -51,7 +51,12 @@ if(PS5_NATIVE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # ConstantPool has completed construction before this body. Isolate its last
     # page from executable prelude, without accessing fields during construction.
     string(REPLACE "    EnableWriting();\n    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);"
-        "    align(sysconf(_SC_PAGESIZE));\n    write_begin = getSize();\n    executable_end = write_begin;\n    if (hasWritableAlias() && mprotect(const_cast<u8*>(getCode()), write_begin, PROT_READ) != 0) std::abort();\n    EnableWriting();\n    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);" code_source "${code_source}")
+        [=[    align(sysconf(_SC_PAGESIZE));
+    write_begin = getSize();
+    executable_end = write_begin;
+    if (hasWritableAlias() && mprotect(const_cast<u8*>(getCode()), write_begin, PROT_READ) != 0) std::abort();
+    EnableWriting();
+    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);]=] code_source "${code_source}")
     # Keep generated helper routines RX even while guest blocks are being patched.
     string(REPLACE "    prelude_complete = true;"
         "    align(sysconf(_SC_PAGESIZE));\n    prelude_complete = true;" code_source "${code_source}")
@@ -397,7 +402,9 @@ set(pressure_log "            std::fprintf(stderr, \"EDEN_JIT_PRESSURE core=%u c
 if(PS5_NATIVE)
     # Every whole-cache evacuation (first 200 per core, with the monotonic time the
     # performance reports use) and a counter for them (eden_jit_evacuation).
-    set(pressure_log "            static thread_local unsigned pressure_count;\n            if (++pressure_count <= 200) std::printf(\"EDEN_JIT_PRESSURE core=%u capacity=%u remaining=%zu count=%u mono_ns=%lld\\n\", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining(), pressure_count, static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));\n            if (eden_jit_evacuation) eden_jit_evacuation(unsigned(conf.processor_id));")
+    set(pressure_log [=[            static thread_local unsigned pressure_count;
+            if (++pressure_count <= 200) std::printf("EDEN_JIT_PRESSURE core=%u capacity=%u remaining=%zu count=%u mono_ns=%lld\n", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining(), pressure_count, static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
+            if (eden_jit_evacuation) eden_jit_evacuation(unsigned(conf.processor_id));]=])
 endif()
 string(REPLACE "${pressure_site}"
     "${pressure_log}\n${pressure_site}"
@@ -411,7 +418,16 @@ if(PS5_NATIVE AND EDEN_DEV_PROFILE)
     # Development: the compile phases of every block (eden_jit_phases).
     set(phase_old "            A64::Translate(ir_block, arch_descriptor, conf);\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;")
     eden_patch(jit_source "${phase_old}"
-        "            const auto eden_t0 = std::chrono::steady_clock::now();\n            A64::Translate(ir_block, arch_descriptor, conf);\n            const auto eden_t1 = std::chrono::steady_clock::now();\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto eden_t2 = std::chrono::steady_clock::now();\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;\n            if (eden_jit_phases) {\n                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };\n                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());\n            }"
+        [=[            const auto eden_t0 = std::chrono::steady_clock::now();
+            A64::Translate(ir_block, arch_descriptor, conf);
+            const auto eden_t1 = std::chrono::steady_clock::now();
+            Optimization::Optimize(ir_block, conf, polyfill_options);
+            const auto eden_t2 = std::chrono::steady_clock::now();
+            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;
+            if (eden_jit_phases) {
+                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };
+                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());
+            }]=]
         "Pinned JIT compile batch changed.")
     string(PREPEND jit_source "extern \"C\" void eden_jit_phases(unsigned core, unsigned long long translate, unsigned long long optimize, unsigned long long emit, unsigned long long location) __attribute__((weak));\n")
 endif()
@@ -424,11 +440,17 @@ eden_source_override(dynarmic backend/x64/a64_interface.cpp "${PORT_BUILD_DIR}/a
 if(PS5_NATIVE)
     file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp" a32_interface)
     string(REPLACE "            invalidate_entire_cache = true;"
-        "            static thread_local unsigned pressure_count;\n            if (++pressure_count <= 3) std::printf(\"EDEN_JIT_PRESSURE bits=32 core=%u capacity=%u remaining=%zu\\n\", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining());\n            invalidate_entire_cache = true;"
+        [=[            static thread_local unsigned pressure_count;
+            if (++pressure_count <= 3) std::printf("EDEN_JIT_PRESSURE bits=32 core=%u capacity=%u remaining=%zu\n", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining());
+            invalidate_entire_cache = true;]=]
         a32_interface "${a32_interface}")
     set(a32_emit "        return emitter.Emit(ir_block);\n    }")
     eden_patch(a32_interface "${a32_emit}"
-        "        const auto emitted = emitter.Emit(ir_block);\n        if (eden_jit_block)\n            eden_jit_block(unsigned(conf.processor_id), descriptor.Value(), reinterpret_cast<const void*>(emitted.entrypoint), emitted.size);\n        return emitted;\n    }"
+        [=[        const auto emitted = emitter.Emit(ir_block);
+        if (eden_jit_block)
+            eden_jit_block(unsigned(conf.processor_id), descriptor.Value(), reinterpret_cast<const void*>(emitted.entrypoint), emitted.size);
+        return emitted;
+    }]=]
         "Pinned A32 block emission changed")
     write_derived("${PORT_BUILD_DIR}/a32_interface.cpp" "#include <cstdio>\nextern \"C\" void eden_jit_block(unsigned core, unsigned long long location, const void* entry, unsigned long long size) __attribute__((weak));\n${a32_interface}")
     eden_source_override(dynarmic backend/x64/a32_interface.cpp "${PORT_BUILD_DIR}/a32_interface.cpp")

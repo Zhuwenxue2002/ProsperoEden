@@ -74,7 +74,16 @@ eden_patch(mlpt_source
 eden_patch(mlpt_source "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
     "    FreeSparsePages(base_ptr, alloc_size);\n")
 eden_patch(mlpt_source "#else\n    void* base = ptr;\n#endif\n"
-    "#else\n    void* base = ptr;\n    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.\n    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);\n    const auto chunk_end = chunk_begin + first_level_chunk_size;\n    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)\n        CommitSparsePage(page);\n    CommitSparsePage(chunk_end - 1);\n#endif\n")
+    [=[#else
+    void* base = ptr;
+    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.
+    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);
+    const auto chunk_end = chunk_begin + first_level_chunk_size;
+    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)
+        CommitSparsePage(page);
+    CommitSparsePage(chunk_end - 1);
+#endif
+]=])
 # This is an implementation of common.memory. The module already exports the PE
 # sparse-page declarations via :eden_memory.
 eden_patch(mlpt_source "module;\n" "module;\n\n#include <cstdint>\n")
