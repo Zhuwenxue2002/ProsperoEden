@@ -181,29 +181,17 @@ target_sources(shader_recompiler PRIVATE "${PORT_BUILD_DIR}/emit_spirv_context_g
 # (AllocateSparsePages, src/memory_pages.cpp), and each first-level chunk is committed when the
 # table reserves it for a mapping (AllocateLevel), which is the only way a mapping is written.
 file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/multi_level_page_table.cpp" mlpt_source)
-foreach(mlpt_site
-        "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
-        "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
-        "#else\n    void* base = ptr;\n#endif\n")
-    eden_require(mlpt_source "${mlpt_site}"
-        "Pinned multi_level_page_table.inc changed; review how the GPU page table is reserved.")
-endforeach()
-string(REPLACE
+eden_patch(mlpt_source
     "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
-    "    void* base{AllocateSparsePages(alloc_size)};\n" mlpt_source "${mlpt_source}")
-string(REPLACE "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
-    "    FreeSparsePages(base_ptr, alloc_size);\n" mlpt_source "${mlpt_source}")
-string(REPLACE "#else\n    void* base = ptr;\n#endif\n"
-    "#else\n    void* base = ptr;\n    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.\n    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);\n    const auto chunk_end = chunk_begin + first_level_chunk_size;\n    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)\n        CommitSparsePage(page);\n    CommitSparsePage(chunk_end - 1);\n#endif\n"
-    mlpt_source "${mlpt_source}")
-string(REPLACE "export namespace Common {\n"
-    "export namespace Common {\nvoid* AllocateSparsePages(std::size_t size) noexcept;\nvoid FreeSparsePages(void* base, std::size_t size) noexcept;\nvoid CommitSparsePage(std::uintptr_t page) noexcept;\n"
-    mlpt_source "${mlpt_source}")
-string(REPLACE "module;\n" "module;\n\n#include <cstdint>\n" mlpt_source "${mlpt_source}")
-set(mlpt_unit "${mlpt_source}")
-eden_require(mlpt_unit "AllocateSparsePages(alloc_size)"
-    "Pinned multi_level_page_table.cpp changed; it no longer includes the .inc as expected.")
-write_derived("${PORT_BUILD_DIR}/multi_level_page_table.cpp" "${mlpt_unit}")
+    "    void* base{AllocateSparsePages(alloc_size)};\n")
+eden_patch(mlpt_source "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
+    "    FreeSparsePages(base_ptr, alloc_size);\n")
+eden_patch(mlpt_source "#else\n    void* base = ptr;\n#endif\n"
+    "#else\n    void* base = ptr;\n    // The chunk is written next (MemoryManager::PageTableOp): give its slots memory of their own.\n    const auto chunk_begin = reinterpret_cast<std::uintptr_t>(ptr);\n    const auto chunk_end = chunk_begin + first_level_chunk_size;\n    for (std::uintptr_t page = chunk_begin; page < chunk_end; page += 0x200000)\n        CommitSparsePage(page);\n    CommitSparsePage(chunk_end - 1);\n#endif\n")
+# This is an implementation of common.memory. The module already exports the PE
+# sparse-page declarations via :eden_memory.
+eden_patch(mlpt_source "module;\n" "module;\n\n#include <cstdint>\n")
+write_derived("${PORT_BUILD_DIR}/multi_level_page_table.cpp" "${mlpt_source}")
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources memory/multi_level_page_table.cpp)
 list(APPEND common_sources "${PORT_BUILD_DIR}/multi_level_page_table.cpp")
@@ -332,11 +320,8 @@ foreach(bits 32 64)
     if(bits EQUAL 32 AND EDEN_A32_FASTMEM)
         file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/a32_emit_x64.h" emitter_header)
         set(site_member "    A32::Jit* jit_interface;")
-        string(FIND "${emitter_header}" "${site_member}" site_member_at)
-        string(FIND "${emitter}" "    fastmem_patch_info.clear();" site_clear_at)
-        if(site_member_at LESS 0 OR site_clear_at LESS 0)
-            message(FATAL_ERROR "Pinned A32 checked-site ownership anchors changed")
-        endif()
+        eden_require(emitter_header "${site_member}" "Pinned A32 JIT interface changed")
+        eden_require(emitter "    fastmem_patch_info.clear();" "Pinned A32 checked-site cleanup changed")
         string(REPLACE "${site_member}" "${site_member}\n    std::deque<Eden::CheckedSite> checked_sites;" emitter_header "${emitter_header}")
         write_derived("${PORT_BUILD_DIR}/include/dynarmic/backend/x64/a32_emit_x64.h"
             "#include \"${EDEN_PORT_DIR}/dynarmic/checked_site.h\"\n${emitter_header}")
@@ -549,6 +534,9 @@ eden_patch(memory_emitter "${mark_test}" [=[        if (*ctx.conf.page_table_mar
     # Exclusive operations already allocated these two registers before their
     # monitor/early-exit branches. Never introduce a conditional allocator spill.
     string(FIND "${memory_source}" "void AxxEmitX64::EmitExclusiveReadMemoryInline" exclusive_start)
+    if(exclusive_start LESS 0)
+        message(FATAL_ERROR "Pinned ${memory_inc}: EmitExclusiveReadMemoryInline is missing")
+    endif()
     string(SUBSTRING "${memory_source}" 0 ${exclusive_start} memory_prefix)
     string(SUBSTRING "${memory_source}" ${exclusive_start} -1 memory_exclusive)
     # Keep upstream's monitor and compare/exchange implementation, but allow
@@ -1713,17 +1701,12 @@ string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nimport commo
 # Its two places: a run of pages in one piece, and the blocks of a page group.
 set(continuous_site "    // If we failed to allocate, quit now.\n    if (allocated_block == 0) {\n        return 0;\n    }\n")
 set(group_site "                KPhysicalAddress allocated_block = cur_manager->AllocateBlock(index, random);\n                if (allocated_block == 0) {\n                    break;\n                }\n")
-string(FIND "${pool_source}" "${continuous_site}" continuous_at)
-string(FIND "${pool_source}" "${group_site}" group_at)
-if(continuous_at LESS 0 OR group_at LESS 0)
-    message(FATAL_ERROR "Pinned guest page allocation changed; review where the guest's memory is backed.")
-endif()
-string(REPLACE "${continuous_site}"
+eden_patch(pool_source "${continuous_site}"
     "${continuous_site}    ::Common::CommitGuestMemoryOnHandOut(GetInteger(allocated_block) - Core::DramMemoryMap::Base, num_pages * PageSize);\n"
-    pool_source "${pool_source}")
-string(REPLACE "${group_site}"
+    "Pinned contiguous guest page allocation changed")
+eden_patch(pool_source "${group_site}"
     "${group_site}                ::Common::CommitGuestMemoryOnHandOut(GetInteger(allocated_block) - Core::DramMemoryMap::Base, pages_per_alloc * PageSize);\n"
-    pool_source "${pool_source}")
+    "Pinned guest page group allocation changed")
 # With the guest's memory as a service (src/guest_memory_service.inc), a page filled with zeroes
 # where the slot still shows the zero block is left alone, and pages the guest's kernel frees
 # give whole slots back.
