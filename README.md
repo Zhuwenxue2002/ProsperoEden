@@ -37,7 +37,7 @@
 
 **ProsperoEden is an unofficial PlayStation 5 port of [Eden](https://github.com/eden-emulator/mirror)** - an accurate, high-performance emulator. All credit for the emulator core belongs to the Eden project and its contributors. ProsperoEden is not affiliated with or endorsed by the Eden team or Sony.
 
-当前测试版为 **v1.005.007（Beta 6）**，用于验证 L6 重构在 PS5 上的表现。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005007)。
+当前测试版为 **v1.005.008（Beta 7）**，用于验证 L7 重构在 PS5 上的表现。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005008)。
 
 ## Source code
 

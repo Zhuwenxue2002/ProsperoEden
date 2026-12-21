@@ -2,6 +2,14 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.008
+
+Beta 7 updates the Eden core to `fee2923f` (L7). PS5 hardware validation is pending.
+
+- The launcher now reads profile settings once and saves related edits together.
+- Mod and cheat selections are loaded together.
+- Updated PS5 build checks for Eden source changes and Vulkan driver patches.
+
 ## v1.005.007
 
 Beta 6 updates the Eden core to `8aeb5cdd` (L6). PS5 hardware validation is pending.
