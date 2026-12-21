@@ -5,7 +5,7 @@ These files are the PS5 Native App Boilerplate's (`examples/update-check` and
 for one thing: `self_update_ps5.c` takes the paths of the helper, of the app's
 `param.json` and of the sequence file from `SELF_UPDATE_HELPER_PATH`,
 `SELF_UPDATE_PARAM_PATH` and `SELF_UPDATE_SEQUENCE_PATH` when they are defined.
-ProsperoEden defines them (`headless/CMakeLists.txt`, `eden_paths.h`,
+ProsperoEden defines them (`headless/cmake/launcher.cmake`, `eden_paths.h`,
 `headless/update_notice.cpp`) because its folder is not `/app0` once it runs
 with filesystem access.
 

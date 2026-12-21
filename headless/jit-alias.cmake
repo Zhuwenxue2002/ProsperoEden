@@ -10,7 +10,10 @@ string(REPLACE "top_ = newTop;" "top_ = newTop;\n\t\twriteTop_ = alloc_->writabl
 string(REPLACE "top_[size_++] =" "writeTop_[size_++] =" xbyak_header "${xbyak_header}")
 string(REPLACE "uint8_t *const data = top_ + offset;" "uint8_t *const data = writeTop_ + offset;" xbyak_header "${xbyak_header}")
 string(REPLACE "const uint8_t *getCode() const { return top_; }"
-    "bool hasWritableAlias() const { return writeTop_ != top_; }\n\tvoid commitMemory(size_t bytes) { if (type_ != USER_BUF) alloc_->commit(top_, bytes); }\n\tuint8_t *writableAddress(const void *p) const { return writeTop_ + (static_cast<const uint8_t*>(p) - top_); }\n\tconst uint8_t *getCode() const { return top_; }" xbyak_header "${xbyak_header}")
+    [=[bool hasWritableAlias() const { return writeTop_ != top_; }
+	void commitMemory(size_t bytes) { if (type_ != USER_BUF) alloc_->commit(top_, bytes); }
+	uint8_t *writableAddress(const void *p) const { return writeTop_ + (static_cast<const uint8_t*>(p) - top_); }
+	const uint8_t *getCode() const { return top_; }]=] xbyak_header "${xbyak_header}")
 write_derived("${PORT_BUILD_DIR}/include/xbyak/xbyak.h" "${xbyak_header}")
 # xbyak_util includes its sibling header: keep every consumer on the same layout.
 foreach(sibling xbyak_mnemonic.h xbyak_util.h)
@@ -24,14 +27,8 @@ target_compile_definitions(dynarmic PUBLIC EDEN_JIT_ALIAS_LAYOUT=1)
 string(REPLACE "    memset(ret, 0, alloc_size);" "    memset(writableAddress(ret), 0, alloc_size);" code_source "${code_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/constant_pool.cpp" pool_source)
 set(pool_write "    pool[it->second] = u128{lo, hi};")
-string(FIND "${pool_source}" "${pool_write}" pool_write_at)
-if(pool_write_at LESS 0)
-    message(FATAL_ERROR "Pinned constant pool write changed")
-endif()
-string(REPLACE "${pool_write}"
-    "    *reinterpret_cast<u128*>(code.writableAddress(&pool[it->second])) = u128{lo, hi};" pool_source "${pool_source}")
+eden_patch(pool_source "${pool_write}"
+    "    *reinterpret_cast<u128*>(code.writableAddress(&pool[it->second])) = u128{lo, hi};"
+    "Pinned constant pool write changed")
 write_derived("${PORT_BUILD_DIR}/constant_pool.cpp" "${pool_source}")
-get_target_property(alias_sources dynarmic SOURCES)
-list(FILTER alias_sources EXCLUDE REGEX "(^|/)constant_pool\\.cpp$")
-set_property(TARGET dynarmic PROPERTY SOURCES "${alias_sources}")
-target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/constant_pool.cpp")
+eden_source_override(dynarmic backend/x64/constant_pool.cpp "${PORT_BUILD_DIR}/constant_pool.cpp")

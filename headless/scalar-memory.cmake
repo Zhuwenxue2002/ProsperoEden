@@ -28,10 +28,7 @@ set(low64 [=[        // TODO: DefineValue directly on Argument for index == 0
         code.movq(dest, source);
         ctx.reg_alloc.DefineValue(code, inst, dest);]=])
 foreach(anchor low32 low64)
-    string(FIND "${scalar_registers}" "${${anchor}}" offset)
-    if(offset LESS 0)
-        message(FATAL_ERROR "Pinned scalar lane extraction changed")
-    endif()
+    eden_require(scalar_registers "${${anchor}}" "Pinned scalar lane extraction changed")
 endforeach()
 set(low_lane [=[        // Scratch ownership preserves any still-live full vector.
         const auto result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
@@ -42,21 +39,17 @@ write_derived("${PORT_BUILD_DIR}/scalar_emit_x64_vector.cpp" "${scalar_registers
 
 file(READ "${backend}/emit_x64_data_processing.cpp" scalar_registers)
 set(extend "void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {\n    auto args = ctx.reg_alloc.GetArgumentInfo(inst);")
-string(FIND "${scalar_registers}" "${extend}" offset)
-if(offset LESS 0)
-    message(FATAL_ERROR "Pinned scalar zero extension changed")
-endif()
-string(REPLACE "${extend}" "${extend}
+eden_patch(scalar_registers "${extend}"
+    "${extend}
     if (args[0].IsInXmm(ctx.reg_alloc) && code.HasHostFeature(HostFeature::SSE41)) {
         const auto result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
         code.pmovzxdq(result, result); // U64 consumes only the zero-extended low word.
         ctx.reg_alloc.DefineValue(code, inst, result);
         return;
-    }" scalar_registers "${scalar_registers}")
+    }"
+    "Pinned scalar zero extension changed")
 write_derived("${PORT_BUILD_DIR}/scalar_emit_x64_data_processing.cpp" "${scalar_registers}")
-get_target_property(jit_sources dynarmic SOURCES)
 foreach(unit vector data_processing)
-    list(FILTER jit_sources EXCLUDE REGEX "(^|/)emit_x64_${unit}\\.cpp$")
-    list(APPEND jit_sources "${PORT_BUILD_DIR}/scalar_emit_x64_${unit}.cpp")
+    eden_source_override(dynarmic "backend/x64/emit_x64_${unit}.cpp"
+        "${PORT_BUILD_DIR}/scalar_emit_x64_${unit}.cpp")
 endforeach()
-set_property(TARGET dynarmic PROPERTY SOURCES "${jit_sources}")

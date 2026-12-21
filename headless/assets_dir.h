@@ -2,12 +2,12 @@
 // The game files folder: keys/, firmware/ and roms/ in the folder chosen in Settings > Game
 // files (/data/prosperoeden by default).
 // Resolved once per process; a new choice applies when ProsperoEden is reopened. Where the rest
-// lives: storage_paths.h; what is saved: settings_store.h.
+// lives: storage_paths.h; what is saved: settings/library.h.
 #pragma once
 #include <string>
 #include <string_view>
 
-#include "settings_store.h"
+#include "settings/library.h"
 #include "storage_paths.h"
 
 namespace Eden {

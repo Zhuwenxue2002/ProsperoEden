@@ -11,13 +11,9 @@ endif()
 option(EDEN_PS5_FRAMEGEN "Build Eden's Lossless Scaling frame generation (LSFG)" ON)
 execute_process(COMMAND python3 -B "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PROJECT_SOURCE_DIR}" "${PORT_BUILD_DIR}" COMMAND_ERROR_IS_FATAL ANY)
-# The derived common.frontend module interface adds WindowSystemType::PS5 (prepare-vulkan-port.py).
-# Replacing the CXX_MODULES file set entry is what makes every importer see it now that
-# common.frontend is a named module; the old shadow include path below only serves the old
-# header includes that no longer exist.
-file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/frontend")
+# prepare-vulkan-port.py adds WindowSystemType::PS5 to common.frontend. Its importers
+# share this module provider. The generated video_core headers below have a separate path.
 eden_module_override(common common_modules "(^|/)emu_window\\.ixx$" "${PORT_BUILD_DIR}/modules/common/frontend/emu_window.ixx")
-target_include_directories(common BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PORT_ROOT}/tools/vulkan_port/__init__.py"
@@ -34,30 +30,26 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${EDEN_PORT_DIR}/vulkan_download_batch.inc"
     "${EDEN_PORT_DIR}/vulkan_gc_downloads.inc"
     "${EDEN_PORT_DIR}/texture_rows.inc" "${EDEN_PORT_DIR}/texture_partial_refresh.inc")
-list(REMOVE_ITEM video_sources vulkan_common/vulkan_device.cpp renderer_vulkan/vk_scheduler.cpp texture_cache/util.cpp)
-list(APPEND video_sources "${PORT_BUILD_DIR}/vulkan_device.cpp" "${PORT_BUILD_DIR}/vulkan_scheduler.cpp"
-    "${PORT_BUILD_DIR}/texture_util.cpp")
-# An image or a buffer the allocator's budget refuses is asked for outside it (prepare-vulkan-port.py).
-list(REMOVE_ITEM video_sources vulkan_common/vulkan_memory_allocator.cpp)
-list(APPEND video_sources "${PORT_BUILD_DIR}/vulkan_memory_allocator.cpp")
-# Split the dispatch timer into its three phases (prepare-vulkan-port.py).
-list(REMOVE_ITEM video_sources control/scheduler.cpp)
-list(APPEND video_sources "${PORT_BUILD_DIR}/control_scheduler.cpp")
-list(REMOVE_ITEM video_sources vulkan_common/vulkan_instance.cpp vulkan_common/vulkan_wrapper.cpp
-    vulkan_common/vulkan_library.cpp vulkan_common/vulkan_surface.cpp
-    renderer_vulkan/vk_rasterizer.cpp renderer_vulkan/vk_blit_screen.cpp
-    renderer_vulkan/present/window_adapt_pass.cpp renderer_vulkan/renderer_vulkan.cpp
-    renderer_vulkan/vk_present_manager.cpp renderer_vulkan/vk_swapchain.cpp
-    renderer_vulkan/vk_query_cache.cpp)
-list(APPEND video_sources "${PORT_BUILD_DIR}/vulkan_instance.cpp" "${PORT_BUILD_DIR}/vulkan_wrapper.cpp"
-    "${PORT_BUILD_DIR}/vulkan_rasterizer.cpp" "${PORT_BUILD_DIR}/vulkan_blit_screen.cpp"
-    "${PORT_BUILD_DIR}/vulkan_window_adapt_pass.cpp" "${PORT_BUILD_DIR}/vulkan_renderer.cpp"
-    "${PORT_BUILD_DIR}/vulkan_library.cpp" "${EDEN_PORT_DIR}/vulkan_surface.cpp" "${EDEN_PORT_DIR}/vulkan_allocator.cpp"
-    "${PORT_BUILD_DIR}/vulkan_present_manager.cpp" "${PORT_BUILD_DIR}/vulkan_swapchain.cpp"
-    "${PORT_BUILD_DIR}/vulkan_query_cache.cpp")
-foreach(name vk_fence_manager vk_buffer_cache vk_texture_cache vk_descriptor_buffer vk_multi_range_buffer vk_graphics_pipeline vk_compute_pipeline vk_pipeline_cache)
-    list(REMOVE_ITEM video_sources renderer_vulkan/${name}.cpp)
-    list(APPEND video_sources "${PORT_BUILD_DIR}/${name}_cost.cpp")
+
+eden_source_override(video_core vulkan_common/vulkan_device.cpp "${PORT_BUILD_DIR}/vulkan_device.cpp")
+eden_source_override(video_core renderer_vulkan/vk_scheduler.cpp "${PORT_BUILD_DIR}/vulkan_scheduler.cpp")
+eden_source_override(video_core vulkan_common/vulkan_memory_allocator.cpp "${PORT_BUILD_DIR}/vulkan_memory_allocator.cpp")
+eden_source_override(video_core control/scheduler.cpp "${PORT_BUILD_DIR}/control_scheduler.cpp")
+eden_source_override(video_core vulkan_common/vulkan_instance.cpp "${PORT_BUILD_DIR}/vulkan_instance.cpp")
+eden_source_override(video_core vulkan_common/vulkan_wrapper.cpp "${PORT_BUILD_DIR}/vulkan_wrapper.cpp")
+eden_source_override(video_core renderer_vulkan/vk_rasterizer.cpp "${PORT_BUILD_DIR}/vulkan_rasterizer.cpp")
+eden_source_override(video_core renderer_vulkan/vk_blit_screen.cpp "${PORT_BUILD_DIR}/vulkan_blit_screen.cpp")
+eden_source_override(video_core renderer_vulkan/present/window_adapt_pass.cpp "${PORT_BUILD_DIR}/vulkan_window_adapt_pass.cpp")
+eden_source_override(video_core renderer_vulkan/renderer_vulkan.cpp "${PORT_BUILD_DIR}/vulkan_renderer.cpp")
+eden_source_override(video_core vulkan_common/vulkan_library.cpp "${PORT_BUILD_DIR}/vulkan_library.cpp")
+eden_source_override(video_core vulkan_common/vulkan_surface.cpp "${EDEN_PORT_DIR}/vulkan_surface.cpp")
+target_sources(video_core PRIVATE "${EDEN_PORT_DIR}/vulkan_allocator.cpp")
+eden_source_override(video_core renderer_vulkan/vk_present_manager.cpp "${PORT_BUILD_DIR}/vulkan_present_manager.cpp")
+eden_source_override(video_core renderer_vulkan/vk_swapchain.cpp "${PORT_BUILD_DIR}/vulkan_swapchain.cpp")
+eden_source_override(video_core renderer_vulkan/vk_query_cache.cpp "${PORT_BUILD_DIR}/vulkan_query_cache.cpp")
+foreach(name IN ITEMS vk_fence_manager vk_buffer_cache vk_texture_cache vk_descriptor_buffer
+                      vk_multi_range_buffer vk_graphics_pipeline vk_compute_pipeline vk_pipeline_cache)
+    eden_source_override(video_core "renderer_vulkan/${name}.cpp" "${PORT_BUILD_DIR}/${name}_cost.cpp")
 endforeach()
 
 target_include_directories(video_core BEFORE PUBLIC "${PORT_BUILD_DIR}/include")
@@ -116,21 +108,22 @@ if(EDEN_VULKAN_DRIVER STREQUAL "RADV")
         "${PORT_ROOT}/build/stubs/libSceAgcDriver.so"
         "${sdk}/target/lib/libSceSysmodule.so")
 else()
-set(vk_isolated "${PORT_ROOT}/build/vulkan-isolated")
-foreach(archive libps5vk.a libpsbc.a)
-    if(NOT EXISTS "${vk_isolated}/${archive}")
-        message(FATAL_ERROR "Stage isolated Vulkan compiler archives before building")
-    endif()
-endforeach()
-target_link_libraries(video_core PRIVATE "${vk_isolated}/libps5vk.a" "${vk_isolated}/libpsbc.a"
-    "${PORT_ROOT}/build/stubs/libSceAgcDriver.so"
-    "${sdk}/target/lib/libSceSysmodule.so")
+    set(vk_isolated "${PORT_ROOT}/build/vulkan-isolated")
+    foreach(archive libps5vk.a libpsbc.a)
+        if(NOT EXISTS "${vk_isolated}/${archive}")
+            message(FATAL_ERROR "Stage isolated Vulkan compiler archives before building")
+        endif()
+    endforeach()
+    target_link_libraries(video_core PRIVATE "${vk_isolated}/libps5vk.a" "${vk_isolated}/libpsbc.a"
+        "${PORT_ROOT}/build/stubs/libSceAgcDriver.so"
+        "${sdk}/target/lib/libSceSysmodule.so")
 endif()
 
 # Lossless Scaling frame generation (EDEN_PS5_FRAMEGEN above). These are the
 # sources upstream adds under "if (ENABLE_LSFG)" in src/video_core/CMakeLists.txt;
-# paths are relative to src/video_core, like everything else in video_sources.
+# keep their paths relative to the upstream target's source directory.
 if(EDEN_PS5_FRAMEGEN)
+    get_target_property(video_sources video_core SOURCES)
     list(APPEND video_sources
         frame_gen/lossless_dll.cpp
         frame_gen/lsfg_translate.cpp
@@ -147,6 +140,7 @@ if(EDEN_PS5_FRAMEGEN)
         renderer_vulkan/present/lsfg_gamma.cpp
         renderer_vulkan/present/lsfg_generate.cpp
         renderer_vulkan/present/lsfg_mipmaps.cpp)
+    set_property(TARGET video_core PROPERTY SOURCES "${video_sources}")
     # Eden's own gate for those sources. PUBLIC, exactly as upstream declares it
     # (src/video_core/CMakeLists.txt): the flag changes members of RendererVulkan
     # and PresentManager, so every consumer of their headers must see the same

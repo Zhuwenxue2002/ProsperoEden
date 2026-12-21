@@ -22,7 +22,9 @@ scratch=$(cat .local/headless-cache)
 [[ "$(cat "$scratch/owner")" == "$root" ]] || { echo "Build cache $scratch belongs to another checkout" >&2; exit 1; }
 
 eden="$scratch/source"
-eden_archive=eden-fee2923f.tar.gz
+eden_commit=$(python3 tools/deps.py pin eden)
+eden_saved=$(python3 tools/deps.py pin eden save)
+eden_archive=${eden_saved##*/}
 # A tree unpacked from another archive is the source of another Eden revision: it is unpacked
 # again (Eden's package cache, downloads only, is kept). A tree left from before an update of
 # the pin was built as if it were the new one, and what Eden had changed went unseen.
@@ -31,11 +33,11 @@ if [[ ! -f $eden/CMakeLists.txt || $(cat "$eden/.unpacked-from" 2>/dev/null) != 
     if [[ -d $eden/.cache ]]; then rm -rf "$scratch/source-cache" && mv "$eden/.cache" "$scratch/source-cache"; fi
     rm -rf "$eden"
     mkdir -p "$eden"
-    tar -xzf ".deps/$eden_archive" --strip-components=1 -C "$eden"
+    tar -xzf "$eden_saved" --strip-components=1 -C "$eden"
     if [[ -d $scratch/source-cache ]]; then mv "$scratch/source-cache" "$eden/.cache"; fi
     printf '%s\n' "$eden_archive" > "$eden/.unpacked-from"
 fi
-printf '%s\n' 'fee2923fab92e79547a3e7a0eeca8516b44ba0a7' > "$eden/GIT-COMMIT"
+printf '%s\n' "$eden_commit" > "$eden/GIT-COMMIT"
 printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # Fixes to Eden's own source (tools/eden-patches, in name order), each applied once. The
 # build calls the same helper, so a clean cache cannot build an unpatched tree.
@@ -75,31 +77,27 @@ fi
 step "libSceAgcDriver link stub"
 bash tools/build-agc-driver-stub.sh
 bash tools/build-common-dialog-stub.sh
-# The driver's display code carries this repository's adaptation (tools/patch-radv-wsi.py): a
-# driver built with another version of it is built again (only the changed file compiles).
-# So is a driver built from another Mesa revision than tools/deps.json pins.
+# A restored cache can predate a change to one of the patch scripts. Check the
+# library and its receipts before reusing the isolated archive for the final link.
 radv_release=../mihawk-vulkan-review/.deps/native/radv-release
-mesa_pin=$(python3 -c 'import json; print(next(i["commit"] for i in json.load(open("tools/deps.json"))["items"] if i["name"] == "ps5-mesa"))')
-if [[ -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
+mesa_pin=$(python3 tools/deps.py pin ps5-mesa)
+radv_reason=
+if [[ ! -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
+    radv_reason="building Mesa for the PS5 - this takes a while"
+else
     built=$(sed -n 's/^revision: //p' "$radv_release/PROVENANCE.txt" 2>/dev/null || true)
     if [[ $built != "$mesa_pin" ]]; then
-        step "RADV: built from Mesa ${built:0:12}, pinned ${mesa_pin:0:12}"
-        bash tools/build-radv-dependencies.sh
-        rm -f build/radv-isolated/libvulkan_radeon.ps5.a
-    elif ! python3 -B tools/patch-radv-wsi.py --check "$radv_release/EDEN_WSI_SHA256" ||
-         ! python3 -B tools/patch-radv-gs-compute.py --check "$radv_release/EDEN_GS_SHA256" ||
-         ! python3 -B tools/patch-radv-disk-cache.py --check "$radv_release/EDEN_DISK_CACHE_SHA256" ||
-         ! python3 -B tools/patch-radv-transfer-split.py --check "$radv_release/EDEN_TRANSFER_SPLIT_SHA256"; then
-        step "RADV: this repository's adaptation of the driver changed"
-        bash tools/build-radv-dependencies.sh
-        rm -f build/radv-isolated/libvulkan_radeon.ps5.a
+        radv_reason="built from Mesa ${built:0:12}, pinned ${mesa_pin:0:12}"
+    elif ! python3 -B tools/radv_patches.py check; then
+        radv_reason="this repository's adaptation of the driver changed"
     fi
 fi
+if [[ -n $radv_reason ]]; then
+    step "RADV: $radv_reason"
+    bash tools/build-radv-dependencies.sh
+    rm -f build/radv-isolated/libvulkan_radeon.ps5.a
+fi
 if [[ ! -f build/radv-isolated/libvulkan_radeon.ps5.a ]]; then
-    if [[ ! -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
-        step "RADV (Mesa) for the PS5 - this takes a while"
-        bash tools/build-radv-dependencies.sh
-    fi
     step "Isolating RADV beside the OpenGL Mesa"
     python3 -B tools/isolate-radv.py
 fi

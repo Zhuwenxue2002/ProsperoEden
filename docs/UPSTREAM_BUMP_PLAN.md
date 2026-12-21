@@ -342,31 +342,27 @@ not include the removed `frontend_common` headers.
 Pending Release build and console checks for startup, library, details, game
 launch, save loading, motion input, multiplayer, HTTPS update check and exit.
 
+For PE module overrides and source transformations, see the [glue maintenance guide](GLUE_MODERNIZATION.md).
+
 ## The pin sweep, so nothing is missed
 
-A git input's pin lives in five places in this repository, and `make deps-status` only knows about
-one of them. For Eden, moving the pin means all five, or the build fetches one revision and
-describes another:
+Update both Eden manifests together. `tools/deps.py` checks their agreement before fetching
+Eden, reporting status or giving a build script the commit or either archive path.
 
 | File | What to change |
 |---|---|
 | `tools/deps.json` | `url` (the archive for that commit), `sha256`, `save`, `extract`, `creates` |
 | `UPSTREAM.json` | `eden_commit`, and the archive's name and digest under `archives` |
-| `tools/prepare-build.sh` | `eden_archive=eden-<short>.tar.gz`, and the commit written to `GIT-COMMIT` |
-| `tools/check-native-queue-probe.py` | the `-I …/.deps/mirror-<full sha>/src` include path |
-| `tools/ci/build-release.sh` | the `eden-<short>.tar.gz` glob in the dev-checkout reuse list |
 
-`tools/build-headless-host.sh` left with the host test suite, so it no longer holds a pin. Prose
-that names the current commit and should not go stale: `docs/BUILDING.md`; the commit named in
-`docs/MULTIPLAYER_IMPLEMENTATION.md` is a historical rebase note and stays as it is.
+The prepare step, dev-checkout reuse and native queue probe use the same pins. Keep the current
+version in `README.md` and `docs/BUILDING.md` in sync. Preserve historical rebase notes.
 
 **Take the digest from the URL the manifest pins, byte for byte.** The same commit served as
 `https://github.com/…/archive/<sha>.tar.gz` and as
 `https://codeload.github.com/…/tar.gz/<sha>` is two different files — for `d85bad892`, 12,171,085
 bytes and `7491f0d7…` against 12,163,439 bytes and `33187f12…`. Both unpack to the same tree, so
 the mistake only shows up as `deps: sha256 … does not match the pinned …` in the first build.
-`tools/deps.py fetch eden` with `PROSPEROEDEN_DEPS_CACHE` pointed at a writable directory checks
-the digest in a minute, without spending a build.
+The Release workflow checks the downloaded bytes during its dependency fetch.
 
 For the driver inputs (Mesa, PS5_Vulkan, PS5_PayloadSDK) the pin is the `commit` field in
 `tools/deps.json` plus the sibling checkout at `../mihawk-*-review`, which you move by hand; for

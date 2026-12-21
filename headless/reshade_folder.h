@@ -2,7 +2,7 @@
 // A game's own post-processing files: the reshade/ folder of its game folder in roms/ (issue 168),
 // with its presets (.fxp) and the ReShade FX effects they use (.fx, and the .fxh and textures
 // those include). Eden's catalogs read it before the app's own post_presets/ and post_shaders/
-// (headless/CMakeLists.txt, "A game's own post-processing"): a preset there is offered for that
+// (headless/cmake/reshade.cmake, "A game's own post-processing"): a preset there is offered for that
 // game only, and an effect there takes the place of one of the same name for that game. The
 // launcher sets it while it shows a game's settings, main.cpp for the game that starts.
 #pragma once

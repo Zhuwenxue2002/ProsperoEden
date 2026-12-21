@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Reading a game's shader cache file (in place of Eden's LoadPipelines; headless/CMakeLists.txt).
+// Reading a game's shader cache file (in place of Eden's LoadPipelines; headless/cmake/video.cmake).
 // The file grows by one entry per new pipeline while a game runs, so a crash or a console that
 // goes down can leave it with a tail that is cut off, zeroed or random. Eden removed a file that
 // ended early and trusted everything else: an entry announcing no shaders, or sizes far beyond

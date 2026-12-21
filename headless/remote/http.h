@@ -6,7 +6,7 @@
  *
  * libcurl as the update check uses it (headless/update_check/console_curl.c: the console's name
  * lookup, certificate list and non-blocking sockets). It is linked into the update check's object,
- * so it shares that object's libcurl and console_curl.c (headless/CMakeLists.txt). Servers on the
+ * so it shares that object's libcurl and console_curl.c (headless/cmake/launcher.cmake). Servers on the
  * home network often have no certificate, so plain http is allowed besides https.
  */
 #ifndef PROSPEROEDEN_REMOTE_HTTP_H

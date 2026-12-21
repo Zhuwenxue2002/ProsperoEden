@@ -78,9 +78,8 @@ python3 -B "$root/headless/check_slab_lifetime.py" \
     "$scratch/source/src/core/hle/kernel/slab_helpers.h"
 echo "Building Eden with $jobs parallel jobs"
 cmake --build "$native" --target eden-headless core -j "$jobs"
-# In every build: an object that saw Eden's own table header would write a table the rest keeps sparse.
-python3 -B "$root/tools/check-sparse-header.py" "$native"
-python3 -B "$root/tools/check-multiplayer-headers.py" "$native"
+# In every build, check the sparse table operations and multiplayer layouts together.
+python3 -B "$root/tools/check-derived-headers.py" "$native"
 # Source checks of the release configuration (development builds opt out: EDEN_SKIP_SOURCE_CHECKS=1).
 [[ ${EDEN_SKIP_SOURCE_CHECKS:-0} == 1 ]] && exit 0
 python3 -B "$root/headless/check_audio_shutdown.py" "$native/headless/core.cpp" "$scratch/source/src/core/core.cpp"

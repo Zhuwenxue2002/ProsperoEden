@@ -21,6 +21,7 @@
 #include "pe/platform/display_egl.hpp"
 #include "pe/ui/menu_languages.hpp"
 #include "pe/ui/runtime_launcher.hpp"
+#include "settings_store.h"
 #include "storage_paths.h"
 #include "radio_input.h"
 #include "ps5_system_language.hpp"

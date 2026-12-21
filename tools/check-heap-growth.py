@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host check of the heap that grows by pieces (headless/heap_arenas.inc).
 
-Builds the app's heap source as headless/CMakeLists.txt derives it and runs it on Linux over a
+Builds the app's heap source as headless/cmake/platform.cmake derives it and runs it on Linux over a
 stand-in for the console's mspace functions: a first-fit allocator with checked block headers.
 Eight threads allocate, resize and free blocks of every size, each filled with a pattern that
 is checked when the block changes hands, so an owner looked up wrongly, a block handed out
