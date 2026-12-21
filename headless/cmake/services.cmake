@@ -40,21 +40,23 @@ file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvdrv/core/container.cpp" 
 string(PREPEND nvcontainer "#include \"core/core.h\"\n#include <utility>\n")
 # Host1x::System() is the VideoCore::Host interface; the emulator's one implementation is
 # Core::System, which carries the kernel the process reference needs.
-string(REPLACE "    session.is_active = true;"
-    "    process->Open(static_cast<Core::System&>(impl->host1x.System()).Kernel()); // Paired with the final CloseSession after SMMU unregistration.\n    session.is_active = true;" nvcontainer "${nvcontainer}")
-string(REPLACE "void Container::CloseSession(SessionId session_id) {\n    std::scoped_lock lk(impl->session_guard);"
-    "void Container::CloseSession(SessionId session_id) {\n    std::unique_lock lk(impl->session_guard);" nvcontainer "${nvcontainer}")
-string(REPLACE "    impl->id_pool.emplace_front(session_id.id);"
+eden_replace_exact(nvcontainer container.cpp 1 "    session.is_active = true;"
+    "    process->Open(static_cast<Core::System&>(impl->host1x.System()).Kernel()); // Paired with the final CloseSession after SMMU unregistration.\n    session.is_active = true;")
+eden_replace_exact(nvcontainer container.cpp 1
+    "void Container::CloseSession(SessionId session_id) {\n    std::scoped_lock lk(impl->session_guard);"
+    "void Container::CloseSession(SessionId session_id) {\n    std::unique_lock lk(impl->session_guard);")
+eden_replace_exact(nvcontainer container.cpp 1 "    impl->id_pool.emplace_front(session_id.id);"
     [=[    impl->id_pool.emplace_front(session_id.id);
     auto* process = std::exchange(session.process, nullptr);
     lk.unlock(); // Process finalization may close other services.
-    process->Close(static_cast<Core::System&>(impl->host1x.System()).Kernel());]=] nvcontainer "${nvcontainer}")
+    process->Close(static_cast<Core::System&>(impl->host1x.System()).Kernel());]=])
 write_derived("${PORT_BUILD_DIR}/nvdrv_container.cpp" "${nvcontainer}")
 eden_source_override(core hle/service/nvdrv/core/container.cpp "${PORT_BUILD_DIR}/nvdrv_container.cpp")
 # Finalize alone leaves both event references and its owner process open.
 # Use the same paired close as the other HID event owners.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/hid/resource_manager.cpp" hid_source)
-string(REPLACE "input_event->Finalize(system.Kernel());" "service_context.CloseEvent(input_event);" hid_source "${hid_source}")
+eden_replace_exact(hid_source resource_manager.cpp 1
+    "input_event->Finalize(system.Kernel());" "service_context.CloseEvent(input_event);")
 write_derived("${PORT_BUILD_DIR}/resource_manager.cpp" "${hid_source}")
 eden_source_override(core hle/service/hid/resource_manager.cpp "${PORT_BUILD_DIR}/resource_manager.cpp")
 
@@ -63,9 +65,13 @@ eden_source_override(core hle/service/hid/resource_manager.cpp "${PORT_BUILD_DIR
 # constructor for every variable-argument wrapper.
 set(ioctl_header "core/hle/service/nvdrv/devices/ioctl_serialization.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${ioctl_header}" ioctl_source)
-string(REPLACE "(fixed, inl_out," "(fixed, std::span<InlOutVarArg>{inl_out.data(), inl_out.size()}," ioctl_source "${ioctl_source}")
-string(REPLACE "(var, std::forward" "(std::span<VarArg>{var.data(), var.size()}, std::forward" ioctl_source "${ioctl_source}")
-string(REPLACE "(fixed, var," "(fixed, std::span<VarArg>{var.data(), var.size()}," ioctl_source "${ioctl_source}")
-string(REPLACE "(fixed, inl_in," "(fixed, std::span<InlInVarArg>{inl_in.data(), inl_in.size()}," ioctl_source "${ioctl_source}")
+eden_replace_exact(ioctl_source ioctl_serialization.h 1
+    "(fixed, inl_out," "(fixed, std::span<InlOutVarArg>{inl_out.data(), inl_out.size()},")
+eden_replace_exact(ioctl_source ioctl_serialization.h 1
+    "(var, std::forward" "(std::span<VarArg>{var.data(), var.size()}, std::forward")
+eden_replace_exact(ioctl_source ioctl_serialization.h 1
+    "(fixed, var," "(fixed, std::span<VarArg>{var.data(), var.size()},")
+eden_replace_exact(ioctl_source ioctl_serialization.h 1
+    "(fixed, inl_in," "(fixed, std::span<InlInVarArg>{inl_in.data(), inl_in.size()},")
 write_derived("${PORT_BUILD_DIR}/include/${ioctl_header}" "${ioctl_source}")
 target_include_directories(core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")

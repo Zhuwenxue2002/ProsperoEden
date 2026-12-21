@@ -4,7 +4,6 @@
 # forever (headless/guest_fault.h).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/physical_core.cpp" physical_core_source)
 set(prefetch_old "            } else {\n                interface->LogBacktrace(process);\n            }\n            thread->RequestSuspend(kernel, SuspendType::Debug);")
-eden_require(physical_core_source "${prefetch_old}" "Pinned prefetch-abort handling changed")
 # Guest core idle: count each wait and how long it lasted, and spin on the
 # interrupt flag for a bounded time before sleeping on the condition variable, because waking a
 # sleeping host thread puts the host scheduler's latency on the guest's critical path.
@@ -23,15 +22,14 @@ eden_patch(physical_core_source "${idle_old}" [=[void PhysicalCore::Idle() {
     ::Eden::Performance::CountIdle(m_core_index, ::Eden::Performance::NowNs() - start, slept);
 }]=]
     "Pinned PhysicalCore::Idle changed")
-string(REPLACE "${prefetch_old}"
+eden_replace_exact(physical_core_source physical_core.cpp 1 "${prefetch_old}"
     [=[            } else {
                 interface->LogBacktrace(process);
                 if (prefetch_abort)
                     ::Eden::RecordGuestFault("guest thread " + Core::GetThreadName(thread).value_or("?") +
                                              " jumped to an unmapped address");
             }
-            thread->RequestSuspend(kernel, SuspendType::Debug);]=]
-    physical_core_source "${physical_core_source}")
+            thread->RequestSuspend(kernel, SuspendType::Debug);]=])
 write_derived("${PORT_BUILD_DIR}/physical_core.cpp"
     "#include \"${EDEN_PORT_DIR}/guest_fault.h\"\n#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/arm/debug.h\"\n${physical_core_source}")
 # The guest's tick counter gives when a frame is a little late (headless/guest_clock.h): its
@@ -125,15 +123,15 @@ if(EDEN_DEV_PROFILE)
     eden_source_override(core hle/service/filesystem/fsp/fs_i_file.cpp "${PORT_BUILD_DIR}/fs_i_file.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_storage.cpp" fs_storage_source)
     set(fs_storage_old "    backend->Read(out_bytes.data(), length, offset);")
-    eden_require(fs_storage_source "${fs_storage_old}" "Pinned IStorage::Read changed")
     # The pinned handler ignores the backend's byte count and reports success; report any
     # short storage read (the guest would get stale buffer bytes).
-    string(REPLACE "${fs_storage_old}" [=[    const auto fs_start = ::Eden::Performance::NowNs();
+    eden_replace_exact(fs_storage_source fs_i_storage.cpp 1
+        "${fs_storage_old}" [=[    const auto fs_start = ::Eden::Performance::NowNs();
     const auto fs_read = backend->Read(out_bytes.data(), length, offset);
     if (fs_read != static_cast<std::size_t>(length))
         LOG_ERROR(Service_FS, "EDEN_FS_SHORT_STORAGE offset={:#x} length={} read={} size={}", offset, length, fs_read, backend->GetSize());
     ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_storage, fs_start);
-    ::Eden::Performance::guest_fs_storage_bytes.fetch_add(static_cast<unsigned long long>(length), std::memory_order_relaxed);]=] fs_storage_source "${fs_storage_source}")
+    ::Eden::Performance::guest_fs_storage_bytes.fetch_add(static_cast<unsigned long long>(length), std::memory_order_relaxed);]=])
     # Open/entry results for the few named-path requests (save data, BCAT, SD).
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_filesystem.cpp" fs_system_source)
     # (Statements carry semicolons, so no CMake lists here; quoted arguments keep them.)
@@ -179,11 +177,11 @@ if(EDEN_DEV_PROFILE)
     eden_source_override(core hle/service/service.cpp "${PORT_BUILD_DIR}/hle_service.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/svc/svc_ipc.cpp" ipc_source)
     set(ipc_old "    R_RETURN(session->SendSyncRequest(kernel, message, buffer_size));")
-    eden_require(ipc_source "${ipc_old}" "Pinned SendSyncRequest changed")
     # Which guest thread is waiting, not only how long the waits summed to: a frame held up by one
     # thread and a frame with a dozen idle helpers reporting the same total look identical without
     # this, and only one of them can be costing the frame (performance.h).
-    string(REPLACE "${ipc_old}" [=[    const auto ipc_start = ::Eden::Performance::NowNs();
+    eden_replace_exact(ipc_source svc_ipc.cpp 1
+        "${ipc_old}" [=[    const auto ipc_start = ::Eden::Performance::NowNs();
     const Result ipc_result = session->SendSyncRequest(kernel, message, buffer_size);
     const long long ipc_ns = ::Eden::Performance::NowNs() - ipc_start;
     ::Eden::Performance::AddNs(::Eden::Performance::guest_ipc_wait, ipc_ns);
@@ -197,7 +195,7 @@ if(EDEN_DEV_PROFILE)
         }
         ::Eden::Performance::AddIpcThread(ipc_slot, ipc_ns);
     }
-    R_RETURN(ipc_result);]=] ipc_source "${ipc_source}")
+    R_RETURN(ipc_result);]=])
     write_derived("${PORT_BUILD_DIR}/svc_ipc.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n#include \"core/arm/debug.h\"\n${ipc_source}")
     eden_source_override(core hle/kernel/svc/svc_ipc.cpp "${PORT_BUILD_DIR}/svc_ipc.cpp")
 endif()

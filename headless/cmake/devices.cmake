@@ -66,26 +66,29 @@ target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp" "${EDEN_PORT_DIR}
 target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
 target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${device_contracts}")
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_details.cpp" sink_source)
-string(REPLACE "    return GetOutputSinkDetails(sink_id).factory(device_id);"
-    "    if (device_id == \"ps5\") return std::make_unique<Eden::AudioSink>();\n    return GetOutputSinkDetails(sink_id).factory(device_id);" sink_source "${sink_source}")
+eden_replace_exact(sink_source sink_details.cpp 1
+    "    return GetOutputSinkDetails(sink_id).factory(device_id);"
+    "    if (device_id == \"ps5\") return std::make_unique<Eden::AudioSink>();\n    return GetOutputSinkDetails(sink_id).factory(device_id);")
 write_derived("${PORT_BUILD_DIR}/sink_details.cpp" "#include \"audio_devices.h\"\n${sink_source}")
 # Mirror mono PCM into both hardware channels in the existing upmix path.
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_stream.cpp" stream_source)
-string(REPLACE "    if (type == StreamType::In)\n        return;"
+eden_replace_exact(stream_source sink_stream.cpp 1 "    if (type == StreamType::In)\n        return;"
     [=[    if (type == StreamType::In)
         return;
     static_assert(std::is_same_v<decltype(samples_buffer), Common::RingBuffer<s16, 0x10000>>);
     if (buffer.frames * device_channels > 0x10000 - samples_buffer.Size())
-        throw std::overflow_error("Audio PCM queue capacity exceeded");]=] stream_source "${stream_source}")
-string(REPLACE "        samples_buffer.Push(new_samples);"
+        throw std::overflow_error("Audio PCM queue capacity exceeded");]=])
+eden_replace_exact(stream_source sink_stream.cpp 1 "        samples_buffer.Push(new_samples);"
     [=[        if (system_channels == 1 && device_channels == 2) {
             for (std::size_t i = 0; i < new_samples.size(); i += 2) new_samples[i + 1] = new_samples[i];
         }
-        samples_buffer.Push(new_samples);]=] stream_source "${stream_source}")
+        samples_buffer.Push(new_samples);]=])
 # Refresh the held frame before a partial hardware block underruns.
-string(REPLACE "    std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);" "" stream_source "${stream_source}")
-string(REPLACE "        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);"
-    "        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);\n        if (frames_available) std::memcpy(last_frame.data(), &output_buffer[(frames_written + frames_available - 1) * frame_size], frame_size_bytes);" stream_source "${stream_source}")
+eden_replace_exact(stream_source sink_stream.cpp 1
+    "    std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);" "")
+eden_replace_exact(stream_source sink_stream.cpp 1
+    "        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);"
+    "        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);\n        if (frames_available) std::memcpy(last_frame.data(), &output_buffer[(frames_written + frames_available - 1) * frame_size], frame_size_bytes);")
 write_derived("${PORT_BUILD_DIR}/sink_stream.cpp" "#include <stdexcept>\n${stream_source}")
 # A bitfield expression yields 0/1, so explicitly restore the SRC flag's bit position.
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/renderer/voice/voice_info.cpp" voice_source)

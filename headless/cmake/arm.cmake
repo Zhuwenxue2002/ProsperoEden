@@ -5,7 +5,8 @@ option(EDEN_INLINE_EXCLUSIVES "Inline page-table exclusive accesses" ON)
 foreach(bits 32 64)
     set(relative "arm/dynarmic/arm_dynarmic_${bits}.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/${relative}" wrapper)
-    string(REPLACE "Common::PageTable::SIGN_BIT" "std::countl_zero(Common::PageTable::ATTRIBUTE_MASK)" wrapper "${wrapper}")
+    eden_replace_exact(wrapper "${relative}" 1
+        "Common::PageTable::SIGN_BIT" "std::countl_zero(Common::PageTable::ATTRIBUTE_MASK)")
     # The JIT's direct page table when the process has one (headless/jit-page-table.cmake).
     set(direct_anchor "            config.page_table_sign_extension = std::uint8_t(std::countl_zero(Common::PageTable::ATTRIBUTE_MASK));\n        }\n")
     eden_patch(wrapper "${direct_anchor}"
@@ -36,7 +37,7 @@ foreach(bits 32 64)
                 "Pinned Unsafe CPU mode fastmem handling changed (${pair}, arm_dynarmic_${bits})")
         endforeach()
     endif()
-    string(REPLACE "std::uint32_t(512_MiB)" "std::uint32_t(16_MiB)" wrapper "${wrapper}")
+    eden_replace_exact(wrapper "${relative}" 1 "std::uint32_t(512_MiB)" "std::uint32_t(16_MiB)")
     # Guest cores 0-2 share a 640 MiB code budget. A64: 256/192/192, since a large
     # open-world game's workers filled 64 MiB on cores 1/2 and evacuated whole caches
     # while streaming. A32 keeps the qualified 512/64/64.

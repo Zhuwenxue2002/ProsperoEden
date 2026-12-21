@@ -30,8 +30,10 @@ eden_source_override(shader_recompiler backend/spirv/emit_spirv_context_get_set.
 
 file(READ "${PROJECT_SOURCE_DIR}/src/video_core/video_core.cpp" video_factory)
 if(NOT EDEN_PS5_VULKAN)
-    string(REPLACE "#include \"video_core/renderer_vulkan/renderer_vulkan.h\"" "" video_factory "${video_factory}")
-    string(REPLACE "    case Settings::RendererBackend::Vulkan:\n        return std::make_unique<Vulkan::RendererVulkan>(emu_window, device_memory, gpu, std::move(context));\n" "" video_factory "${video_factory}")
+    eden_replace_exact(video_factory video_core.cpp 1
+        "#include \"video_core/renderer_vulkan/renderer_vulkan.h\"" "")
+    eden_replace_exact(video_factory video_core.cpp 1
+        "    case Settings::RendererBackend::Vulkan:\n        return std::make_unique<Vulkan::RendererVulkan>(emu_window, device_memory, gpu, std::move(context));\n" "")
 endif()
 write_derived("${PORT_BUILD_DIR}/video_core.cpp" "${video_factory}")
 if(EDEN_PS5_VULKAN)
@@ -55,9 +57,12 @@ file(READ "${PROJECT_SOURCE_DIR}/src/video_core/gpu.cpp" gpu_source)
 set(gpu_first_members ": system{system_}\n        , gpu_thread{system_}")
 eden_patch(gpu_source "${gpu_first_members}" ": system{system_}"
     "Pinned GPU member order changed")
-string(REPLACE ", is_async{is_async_}" ", is_async{is_async_}\n        , gpu_thread{system_}" gpu_source "${gpu_source}")
-string(REPLACE "    // Destruction of thread must be done before all (non trivial)\n    // previous members has been destroyed\n    VideoCommon::GPUThread::ThreadManager gpu_thread;\n" "" gpu_source "${gpu_source}")
-string(REPLACE "    u64 pending_composite_fence{};" "    u64 pending_composite_fence{};\n    VideoCommon::GPUThread::ThreadManager gpu_thread;" gpu_source "${gpu_source}")
+eden_replace_exact(gpu_source gpu.cpp 1
+    ", is_async{is_async_}" ", is_async{is_async_}\n        , gpu_thread{system_}")
+eden_replace_exact(gpu_source gpu.cpp 1
+    "    // Destruction of thread must be done before all (non trivial)\n    // previous members has been destroyed\n    VideoCommon::GPUThread::ThreadManager gpu_thread;\n" "")
+eden_replace_exact(gpu_source gpu.cpp 1
+    "    u64 pending_composite_fence{};" "    u64 pending_composite_fence{};\n    VideoCommon::GPUThread::ThreadManager gpu_thread;")
 if(EDEN_PS5_OPENGL)
     file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_buffer_cache.cpp" buffer_source)
     string(REPLACE "static_cast<GLsizeiptr>(size), GL_RED, GL_UNSIGNED_INT, &value);"

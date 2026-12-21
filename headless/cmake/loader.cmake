@@ -7,14 +7,13 @@
 # module page out of 16 KiB phase with its backing, and module chunks could not alias.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/loader/deconstructed_rom_directory.cpp" aslr_source)
 set(aslr_old "((::Settings::values.rng_seed_enabled.GetValue()\n        ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;")
-eden_require(aslr_source "${aslr_old}" "Pinned code ASLR offset changed")
 if(EDEN_A32_FASTMEM)
     set(aslr_steps "<< 14) & 0xffc000")
 else()
     set(aslr_steps "<< 12) & 0xfff000")
 endif()
-string(REPLACE "${aslr_old}" "((::Eden::code_seed.load() >= 0 ? static_cast<u64>(::Eden::code_seed.load())\n        : Common::Random::Random64(0)) ${aslr_steps};"
-    aslr_source "${aslr_source}")
+eden_replace_exact(aslr_source deconstructed_rom_directory.cpp 1
+    "${aslr_old}" "((::Eden::code_seed.load() >= 0 ? static_cast<u64>(::Eden::code_seed.load())\n        : Common::Random::Random64(0)) ${aslr_steps};")
 write_derived("${PORT_BUILD_DIR}/deconstructed_rom_directory.cpp"
     "#include \"${EDEN_PORT_DIR}/load_address.h\"\n${aslr_source}")
 eden_source_override(core loader/deconstructed_rom_directory.cpp "${PORT_BUILD_DIR}/deconstructed_rom_directory.cpp")
@@ -35,9 +34,11 @@ file(READ "${PROJECT_SOURCE_DIR}/src/core/core.cpp" system_source)
 foreach(header game_settings.h launch_timestamp_cache.h)
     string(REPLACE "#include \"${header}\"" "#include \"core/${header}\"" system_source "${system_source}")
 endforeach()
-string(REPLACE "    u64 program_id;\n\n" "" system_source "${system_source}")
-string(REPLACE "        if (app_loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {\n            LOG_ERROR(Core, \"Failed to find program id for ROM\");\n        }\n\n" "" system_source "${system_source}")
-string(REPLACE "GameSettings::LoadOverrides(program_id," "GameSettings::LoadOverrides(params.program_id," system_source "${system_source}")
+eden_replace_exact(system_source core.cpp 1 "    u64 program_id;\n\n" "")
+eden_replace_exact(system_source core.cpp 1
+    "        if (app_loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {\n            LOG_ERROR(Core, \"Failed to find program id for ROM\");\n        }\n\n" "")
+eden_replace_exact(system_source core.cpp 1
+    "GameSettings::LoadOverrides(program_id," "GameSettings::LoadOverrides(params.program_id,")
 # Join callbacks before their service-owned targets can be destroyed.
 set(old_audio_shutdown "        stop_event.request_stop();")
 eden_patch(system_source "${old_audio_shutdown}"
@@ -45,9 +46,9 @@ eden_patch(system_source "${old_audio_shutdown}"
     "Pinned service shutdown changed; review audio callback lifetime.")
 # Kernel intrusive lists refer into DeviceMemory even during failed Load unwind.
 # Declare the backing first so reverse member destruction releases it last.
-string(REPLACE "    std::optional<Core::DeviceMemory> device_memory;\n" "" system_source "${system_source}")
-string(REPLACE "    Kernel::KernelCore kernel;"
-    "    std::optional<Core::DeviceMemory> device_memory;\n    Kernel::KernelCore kernel;" system_source "${system_source}")
+eden_replace_exact(system_source core.cpp 1 "    std::optional<Core::DeviceMemory> device_memory;\n" "")
+eden_replace_exact(system_source core.cpp 1 "    Kernel::KernelCore kernel;"
+    "    std::optional<Core::DeviceMemory> device_memory;\n    Kernel::KernelCore kernel;")
 if(PS5_NATIVE)
     foreach(stage "gpu_core->NotifyShutdown();" "if (audio_core) audio_core->Shutdown();" "kernel.SuspendEmulation(true);" "kernel.CloseServices();" "kernel.ShutdownCores();" "services.reset();" "gpu_core.reset();" "cpu_manager.Shutdown();" "kernel.Shutdown();")
         string(REPLACE ";" "" stage_label "${stage}")
@@ -57,9 +58,8 @@ if(PS5_NATIVE)
 endif()
 # Failed Load still owns a Process wrapper whose destructor touches the kernel.
 # Destroy it before kernel.Shutdown tears down its mutexes (every failure path).
-string(REPLACE "            ShutdownMainProcess();\n            return"
-    "            process.reset();\n            ShutdownMainProcess();\n            return"
-    system_source "${system_source}")
+eden_replace_exact(system_source core.cpp 3 "            ShutdownMainProcess();\n            return"
+    "            process.reset();\n            ShutdownMainProcess();\n            return")
 write_derived("${PORT_BUILD_DIR}/core.cpp" "${system_source}")
 # The PS5 heap is bounded: avoid allocating/decompressing an executable merely
 # to calculate its layout, and avoid vector growth duplicating a large BSS image.
@@ -98,26 +98,28 @@ if(PS5_NATIVE)
     codeset.memory.resize(initialized_size);]=])
     eden_patch(nso_source "${old_nso_image}" "${new_nso_image}"
         "Pinned NSO loader changed")
-    string(REPLACE "    codeset.memory.resize(image_size);" "    if (full_image) codeset.memory.resize(image_size);" nso_source "${nso_source}")
-    string(REPLACE "    const auto name = nso_file.GetName();\n    if (pm && (pm->HasNSOPatch(nso_header.build_id, name) || Settings::values.dump_nso)) {"
-        "    if (patched || full_image) {" nso_source "${nso_source}")
-    string(REPLACE "    // Load codeset for current process"
+    eden_replace_exact(nso_source nso.cpp 1
+        "    codeset.memory.resize(image_size);" "    if (full_image) codeset.memory.resize(image_size);")
+    eden_replace_exact(nso_source nso.cpp 1
+        "    const auto name = nso_file.GetName();\n    if (pm && (pm->HasNSOPatch(nso_header.build_id, name) || Settings::values.dump_nso)) {"
+        "    if (patched || full_image) {")
+    eden_replace_exact(nso_source nso.cpp 1 "    // Load codeset for current process"
         [=[    // Initialize BSS and page padding directly, including reused guest pages.
     if (codeset.memory.size() < image_size &&
         !process.GetMemory().ZeroBlock(load_base + codeset.memory.size(), image_size - codeset.memory.size()))
         return std::nullopt;
 
-    // Load codeset for current process]=] nso_source "${nso_source}")
+    // Load codeset for current process]=])
     set(old_nso_decode [=[        std::vector<u8> decompressed_size(std::ranges::max_element(nso_header.segments, [](auto const& a, auto const& b) {
             return a.size < b.size;
         })->size);]=])
-    string(REPLACE "${old_nso_decode}" "" nso_source "${nso_source}")
-    string(REPLACE "            nso_file.Read(compressed_data.data(), nso_header.segments_compressed_size[i], nso_header.segments[i].offset);"
+    eden_replace_exact(nso_source nso.cpp 1 "${old_nso_decode}" "")
+    eden_replace_exact(nso_source nso.cpp 1
+        "            nso_file.Read(compressed_data.data(), nso_header.segments_compressed_size[i], nso_header.segments[i].offset);"
         [=[            auto* destination = codeset.memory.data() + module_start + nso_header.segments[i].location;
             if (!nso_header.IsSegmentCompressed(i)) {
                 if (nso_file.Read(destination, nso_header.segments[i].size, nso_header.segments[i].offset) != nso_header.segments[i].size) return std::nullopt;
-            } else if (nso_file.Read(compressed_data.data(), nso_header.segments_compressed_size[i], nso_header.segments[i].offset) != nso_header.segments_compressed_size[i]) return std::nullopt;]=]
-        nso_source "${nso_source}")
+            } else if (nso_file.Read(compressed_data.data(), nso_header.segments_compressed_size[i], nso_header.segments[i].offset) != nso_header.segments_compressed_size[i]) return std::nullopt;]=])
     # A segment is decoded where it belongs (read there directly when it is not compressed), and
     # a segment that does not decode ends the load instead of the app.
     set(old_nso_segment [=[            if (nso_header.IsSegmentCompressed(i)) {
@@ -201,12 +203,15 @@ eden_source_override(core core.cpp "${PORT_BUILD_DIR}/core.cpp")
 # The builder's vectors own every context through serialization. Parent links
 # only navigate that live tree; owning them creates parent/child cycles.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/fsmitm_romfsbuild.cpp" romfs_source)
-string(REPLACE "    std::shared_ptr<RomFSBuildDirectoryContext> parent;"
-    "    RomFSBuildDirectoryContext* parent = nullptr;" romfs_source "${romfs_source}")
-string(REPLACE "parent = std::move(parent_dir_ctx);" "parent = parent_dir_ctx.get();" romfs_source "${romfs_source}")
+# Both file and directory entries borrow their parent from the build context.
+eden_replace_exact(romfs_source fsmitm_romfsbuild.cpp 2
+    "    std::shared_ptr<RomFSBuildDirectoryContext> parent;"
+    "    RomFSBuildDirectoryContext* parent = nullptr;")
+eden_replace_exact(romfs_source fsmitm_romfsbuild.cpp 2
+    "parent = std::move(parent_dir_ctx);" "parent = parent_dir_ctx.get();")
 # Break sibling/child chains while the vectors still own every node. Otherwise
 # releasing a wide directory recursively destroys its siblings on the FS stack.
-string(REPLACE "RomFSBuildContext::~RomFSBuildContext() = default;"
+eden_replace_exact(romfs_source fsmitm_romfsbuild.cpp 1 "RomFSBuildContext::~RomFSBuildContext() = default;"
     "RomFSBuildContext::~RomFSBuildContext() {
     for (auto& file : files) file->sibling.reset();
     for (auto& dir : directories) {
@@ -214,7 +219,7 @@ string(REPLACE "RomFSBuildContext::~RomFSBuildContext() = default;"
         dir->sibling.reset();
         dir->file.reset();
     }
-}" romfs_source "${romfs_source}")
+}")
 write_derived("${PORT_BUILD_DIR}/fsmitm_romfsbuild.cpp" "${romfs_source}")
 eden_source_override(core file_sys/fsmitm_romfsbuild.cpp "${PORT_BUILD_DIR}/fsmitm_romfsbuild.cpp")
 

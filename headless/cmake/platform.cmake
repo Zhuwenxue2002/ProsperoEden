@@ -4,18 +4,19 @@ if(PS5_NATIVE)
     # The native title cannot chdir. Set the shared path manager's data root
     # directly so every core/log/cache path remains inside its writable mount.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/fs/path_util.cpp" paths_source)
-    string(REPLACE "#else\n        eden_path = GetCurrentDir() / PORTABLE_DIR;"
+    eden_replace_exact(paths_source path_util.cpp 1 "#else\n        eden_path = GetCurrentDir() / PORTABLE_DIR;"
         [=[#elif defined(PS5_NATIVE)
         eden_path = Eden::UserDir();
         eden_path_cache = eden_path / CACHE_DIR;
         eden_path_config = eden_path / CONFIG_DIR;
 #else
-        eden_path = GetCurrentDir() / PORTABLE_DIR;]=] paths_source "${paths_source}")
-    string(REPLACE "#else\n        // In Ryujinx's infinite wisdom"
-        "#elif defined(PS5_NATIVE)\n        GenerateLegacyPath(EmuPath::RyujinxDir, eden_path / RYUJINX_DIR);\n#else\n        // In Ryujinx's infinite wisdom" paths_source "${paths_source}")
+        eden_path = GetCurrentDir() / PORTABLE_DIR;]=])
+    eden_replace_exact(paths_source path_util.cpp 1 "#else\n        // In Ryujinx's infinite wisdom"
+        "#elif defined(PS5_NATIVE)\n        GenerateLegacyPath(EmuPath::RyujinxDir, eden_path / RYUJINX_DIR);\n#else\n        // In Ryujinx's infinite wisdom")
     # Eden's user folder follows the storage layout (storage_paths.h: /data/prosperoeden/user with
     # filesystem access, the sandbox's download0 without).
-    string(REPLACE "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/storage_paths.h\"\n" paths_source "${paths_source}")
+    eden_replace_exact(paths_source path_util.cpp 1
+        "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/storage_paths.h\"\n")
     write_derived("${PORT_BUILD_DIR}/path_util.cpp" "${paths_source}")
     file(READ "${PROJECT_SOURCE_DIR}/src/common/thread/thread.cpp" thread_source)
     string(REPLACE "void SetCurrentThreadName(const char* name) {"
@@ -29,13 +30,15 @@ if(PS5_NATIVE)
     set(old_tsc_fallback "        } else {\n            caps.tsc_frequency = X64::EstimateRDTSCFrequency();\n        }")
     eden_patch(features_source "${old_tsc_fallback}" "        }"
         "Pinned TSC frequency detection changed")
-    string(REPLACE "    if (max_std_fn >= 0x16) {"
-        "    if (caps.invariant_tsc && caps.tsc_frequency < 1'000'000'000ULL) {\n        caps.tsc_frequency = X64::EstimateRDTSCFrequency();\n    }\n\n    if (max_std_fn >= 0x16) {" features_source "${features_source}")
+    eden_replace_exact(features_source cpu_features.cpp 1 "    if (max_std_fn >= 0x16) {"
+        "    if (caps.invariant_tsc && caps.tsc_frequency < 1'000'000'000ULL) {\n        caps.tsc_frequency = X64::EstimateRDTSCFrequency();\n    }\n\n    if (max_std_fn >= 0x16) {")
     write_derived("${PORT_BUILD_DIR}/cpu_features.cpp" "${features_source}")
     eden_source_override(common cpu_features.cpp "${PORT_BUILD_DIR}/cpu_features.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/common/fs/fs.cpp" fs_source)
-    string(REPLACE "fs::directory_iterator(path, ec)" "Eden::ReadNativeDirectory(path, ec)" fs_source "${fs_source}")
-    string(REPLACE "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/native_directory.h\"\n" fs_source "${fs_source}")
+    # Both directory traversal loops use the native iterator.
+    eden_replace_exact(fs_source fs.cpp 2 "fs::directory_iterator(path, ec)" "Eden::ReadNativeDirectory(path, ec)")
+    eden_replace_exact(fs_source fs.cpp 1
+        "module;\n" "module;\n#include \"${EDEN_PORT_DIR}/native_directory.h\"\n")
     write_derived("${PORT_BUILD_DIR}/fs.cpp" "${fs_source}")
     eden_source_override(common fs/fs.cpp "${PORT_BUILD_DIR}/fs.cpp")
     eden_source_override(common fs/path_util.cpp "${PORT_BUILD_DIR}/path_util.cpp")
@@ -43,8 +46,9 @@ if(PS5_NATIVE)
     # std::format (the host libc++ can): log the numeric values instead.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/net/net.cpp" net_source)
     # common.net is a named module now; the old net.h include no longer exists.
-    string(REPLACE "res.error()" "static_cast<int>(res.error())" net_source "${net_source}")
-    string(REPLACE "res->status_code, url" "static_cast<int>(res->status_code), url" net_source "${net_source}")
+    # The two download paths log both the error and the HTTP status.
+    eden_replace_exact(net_source net.cpp 2 "res.error()" "static_cast<int>(res.error())")
+    eden_replace_exact(net_source net.cpp 2 "res->status_code, url" "static_cast<int>(res->status_code), url")
     write_derived("${PORT_BUILD_DIR}/net.cpp" "${net_source}")
     eden_source_override(common net/net.cpp "${PORT_BUILD_DIR}/net.cpp")
     # Prefer this build's matching decoder headers over the C dependency
@@ -62,12 +66,15 @@ if(PS5_NATIVE)
     # Service::Sockets::Protocol). socket() still decides runtime support.
     # Keep immutable firmware outside the small writable title-data quota.
     file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/bis_factory.h" bis_header)
-    string(REPLACE "VirtualDir dump_root);" "VirtualDir dump_root, VirtualDir firmware_root = {});" bis_header "${bis_header}")
+    eden_replace_exact(bis_header bis_factory.h 1
+        "VirtualDir dump_root);" "VirtualDir dump_root, VirtualDir firmware_root = {});")
     write_derived("${PORT_BUILD_DIR}/include/core/file_sys/bis_factory.h" "${bis_header}")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/bis_factory.cpp" bis_source)
-    string(REPLACE "VirtualDir dump_root_)" "VirtualDir dump_root_, VirtualDir firmware_root)" bis_source "${bis_source}")
-    string(REPLACE "GetOrCreateDirectoryRelative(nand_root, \"/system/Contents/registered\")"
-        "firmware_root ? std::move(firmware_root) : GetOrCreateDirectoryRelative(nand_root, \"/system/Contents/registered\")" bis_source "${bis_source}")
+    eden_replace_exact(bis_source bis_factory.cpp 1
+        "VirtualDir dump_root_)" "VirtualDir dump_root_, VirtualDir firmware_root)")
+    eden_replace_exact(bis_source bis_factory.cpp 1
+        "GetOrCreateDirectoryRelative(nand_root, \"/system/Contents/registered\")"
+        "firmware_root ? std::move(firmware_root) : GetOrCreateDirectoryRelative(nand_root, \"/system/Contents/registered\")")
     # A game's mods folder is the player's (headless/mods.h): found whatever the case of its name,
     # and never created here (Eden makes one for every game that starts).
     eden_patch(bis_source
@@ -84,12 +91,14 @@ if(PS5_NATIVE)
 VirtualDir BISFactory::GetModificationDumpRoot]=])
     # game_folder_vfs.h pulls settings_store.h (nlohmann/json, <ranges>): after the module imports,
     # so the imported common.container headers are parsed first (no zip_view duplicate).
-    string(REPLACE "import common.fs;" "import common.fs;\nimport common;\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"" bis_source "${bis_source}")
+    eden_replace_exact(bis_source bis_factory.cpp 1
+        "import common.fs;" "import common.fs;\nimport common;\n#include \"${EDEN_PORT_DIR}/game_folder_vfs.h\"")
     write_derived("${PORT_BUILD_DIR}/bis_factory.cpp" "${bis_source}")
     eden_source_override(core file_sys/bis_factory.cpp "${PORT_BUILD_DIR}/bis_factory.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/filesystem.cpp" fs_service)
-    string(REPLACE "nand_directory, std::move(load_directory), std::move(dump_directory));"
-        "nand_directory, std::move(load_directory), std::move(dump_directory), vfs.OpenDirectory(Eden::AssetsPath(\"firmware\"), FileSys::OpenMode::Read));" fs_service "${fs_service}")
+    eden_replace_exact(fs_service filesystem.cpp 1
+        "nand_directory, std::move(load_directory), std::move(dump_directory));"
+        "nand_directory, std::move(load_directory), std::move(dump_directory), vfs.OpenDirectory(Eden::AssetsPath(\"firmware\"), FileSys::OpenMode::Read));")
     # Firmware lives in the player's game files folder (Settings > Game files, assets_dir.h).
     set(fs_service "#include \"${EDEN_PORT_DIR}/assets_dir.h\"
 ${fs_service}")

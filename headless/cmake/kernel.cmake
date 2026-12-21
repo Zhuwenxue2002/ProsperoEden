@@ -3,8 +3,8 @@
 # host RAII members as well as the guest resources handled by Finalize().
 set(slab_header "core/hle/kernel/k_slab_heap.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${slab_header}" slab_source)
-string(REPLACE "    void Free(T* obj) {\n        BaseHeap::Free(obj);"
-    "    void Free(T* obj) {\n        std::destroy_at(obj);\n        BaseHeap::Free(obj);" slab_source "${slab_source}")
+eden_replace_exact(slab_source k_slab_heap.h 1 "    void Free(T* obj) {\n        BaseHeap::Free(obj);"
+    "    void Free(T* obj) {\n        std::destroy_at(obj);\n        BaseHeap::Free(obj);")
 # The slab heap's lock and a thread's context guard stay spin locks (headless/kernel_spin_lock.h).
 set(slab_lock "    std::mutex m_lock;\n")
 eden_patch(slab_source "${slab_lock}" "    ::Eden::KernelSpinLock m_lock;\n"
@@ -23,15 +23,18 @@ write_derived("${PORT_BUILD_DIR}/include/${thread_header}" "${thread_source}")
 # current dummy thread's mutex. Keep that thread alive through this cleanup.
 set(slab_helpers "core/hle/kernel/slab_helpers.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${slab_helpers}" helpers_source)
-string(REPLACE "        Free(kernel, static_cast<Derived*>(this));\n        if (is_initialized) {\n            Derived::PostDestroy(kernel, arg);\n        }"
-    "        if (is_initialized) {\n            Derived::PostDestroy(kernel, arg);\n        }\n        Free(kernel, static_cast<Derived*>(this));" helpers_source "${helpers_source}")
+# Both slab helper implementations must release the slot after PostDestroy.
+eden_replace_exact(helpers_source slab_helpers.h 2
+    "        Free(kernel, static_cast<Derived*>(this));\n        if (is_initialized) {\n            Derived::PostDestroy(kernel, arg);\n        }"
+    "        if (is_initialized) {\n            Derived::PostDestroy(kernel, arg);\n        }\n        Free(kernel, static_cast<Derived*>(this));")
 write_derived("${PORT_BUILD_DIR}/include/${slab_helpers}" "${helpers_source}")
 
 # Finish queued process/thread finalizers before shutting down their kernel
 # dependencies or reusing slab storage for the next session.
 set(worker_header "core/hle/kernel/k_worker_task_manager.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${worker_header}" worker_source)
-string(REPLACE "    KWorkerTaskManager();" "    KWorkerTaskManager();\n    void WaitForRequests() { m_waiting_thread.WaitForRequests(); }" worker_source "${worker_source}")
+eden_replace_exact(worker_source k_worker_task_manager.h 1
+    "    KWorkerTaskManager();" "    KWorkerTaskManager();\n    void WaitForRequests() { m_waiting_thread.WaitForRequests(); }")
 write_derived("${PORT_BUILD_DIR}/include/${worker_header}" "${worker_source}")
 
 # Keep service threads until their outer callbacks and C++ destructors finish.
@@ -428,14 +431,17 @@ string(REPLACE "        if (impl->is_shutting_down) {\n            return;\n    
 string(REPLACE "    manager->LoopProcess();" "    if (server_manager) manager->RequestStop();\n    manager->LoopProcess();" kernel_source "${kernel_source}")
 set(server_header "core/hle/service/server_manager.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${server_header}" server_header_source)
-string(REPLACE "    Result LoopProcess();" "    void RequestStop();\n    Result LoopProcess();" server_header_source "${server_header_source}")
+eden_replace_exact(server_header_source server_manager.h 1
+    "    Result LoopProcess();" "    void RequestStop();\n    Result LoopProcess();")
 if(EDEN_DEV_PROFILE)
-    string(REPLACE "    Mutex m_selection_mutex;" "    Mutex m_selection_mutex;\n    std::string m_eden_names;" server_header_source "${server_header_source}")
+    eden_replace_exact(server_header_source server_manager.h 1
+        "    Mutex m_selection_mutex;" "    Mutex m_selection_mutex;\n    std::string m_eden_names;")
 endif()
 write_derived("${PORT_BUILD_DIR}/include/${server_header}" "${server_header_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/server_manager.cpp" server_source)
-string(REPLACE "ServerManager::~ServerManager() {\n    // Signal stop.\n    m_stop_source.request_stop();\n    m_wakeup_event->Signal(m_system.Kernel());"
-    "void ServerManager::RequestStop() {\n    m_stop_source.request_stop();\n    m_wakeup_event->Signal(m_system.Kernel());\n}\n\nServerManager::~ServerManager() {\n    RequestStop();" server_source "${server_source}")
+eden_replace_exact(server_source server_manager.cpp 1
+    "ServerManager::~ServerManager() {\n    // Signal stop.\n    m_stop_source.request_stop();\n    m_wakeup_event->Signal(m_system.Kernel());"
+    "void ServerManager::RequestStop() {\n    m_stop_source.request_stop();\n    m_wakeup_event->Signal(m_system.Kernel());\n}\n\nServerManager::~ServerManager() {\n    RequestStop();")
 if(EDEN_DEV_PROFILE)
     # Development: split a slow manager destruction into its phases.
     string(PREPEND server_source "#include <chrono>\n#include <cstdio>\n")
