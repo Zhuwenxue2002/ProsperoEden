@@ -16,20 +16,13 @@
 #   those flags. The terminal checks the code emitted in between byte for byte and otherwise keeps
 #   upstream's compare. dev-settings jit_checkbit_flags=off.
 
-function(eden_fast_paths_require source anchor what)
-    string(FIND "${source}" "${anchor}" at)
-    if(at LESS 0)
-        message(FATAL_ERROR "Pinned JIT fast path changed (${what})")
-    endif()
-endfunction()
-
 # A32/A64 emitter: called from the emitter loop in CMakeLists.txt before its write_derived.
 macro(eden_fast_paths_emitter bits)
     set(eden_fp_dmb "void A${bits}EmitX64::EmitA${bits}DataMemoryBarrier(A${bits}EmitContext&, IR::Inst*) {
     code.mfence();
 }
 ")
-    eden_fast_paths_require("${emitter}" "${eden_fp_dmb}" "a${bits}_emit_x64.cpp DataMemoryBarrier")
+    eden_require(emitter "${eden_fp_dmb}" "Pinned a${bits}_emit_x64.cpp DataMemoryBarrier changed")
     string(REPLACE "${eden_fp_dmb}" "void A${bits}EmitX64::EmitA${bits}DataMemoryBarrier(A${bits}EmitContext&, IR::Inst*) {
     // ProsperoEden (fast_paths.cmake): a locked RMW of the block's own spill slot is a full fence.
     if (__atomic_load_n(&eden_light_dmb, __ATOMIC_RELAXED)) {
@@ -55,7 +48,7 @@ macro(eden_fast_paths_emitter bits)
     e.code.jz(fail);
 ]==])
         foreach(anchor IN ITEMS eden_fp_prologue eden_fp_set_check eden_fp_check_term)
-            eden_fast_paths_require("${emitter}" "${${anchor}}" "a64_emit_x64.cpp ${anchor}")
+            eden_require(emitter "${${anchor}}" "Pinned a64_emit_x64.cpp ${anchor} changed")
         endforeach()
         string(REPLACE "${eden_fp_prologue}" "    eden_checkbit_mark = nullptr;\n${eden_fp_prologue}" emitter "${emitter}")
         string(REPLACE "${eden_fp_set_check}" [==[void A64EmitX64::EmitA64SetCheckBit(A64EmitContext& ctx, IR::Inst* inst) {
@@ -99,7 +92,7 @@ macro(eden_fast_paths_sources)
     set(eden_fp_dir "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic")
     file(READ "${eden_fp_dir}/backend/x64/emit_x64_floating_point.cpp" eden_fp_source)
     set(eden_fp_rcl "    code.sete(cl);\n    code.rcl(cl, 5);  // cl = ZF:CF:0000\n")
-    eden_fast_paths_require("${eden_fp_source}" "${eden_fp_rcl}" "emit_x64_floating_point.cpp SetFpscrNzcvFromFlags")
+    eden_require(eden_fp_source "${eden_fp_rcl}" "Pinned emit_x64_floating_point.cpp SetFpscrNzcvFromFlags changed")
     string(REPLACE "${eden_fp_rcl}" [==[    code.sete(cl);
     if (__atomic_load_n(&eden_fcmp_adc, __ATOMIC_RELAXED)) {
         // ProsperoEden (fast_paths.cmake): sete leaves the compare's CF; same count, no microcode.
@@ -123,7 +116,7 @@ macro(eden_fast_paths_sources)
     return true;
 }
 ]==])
-    eden_fast_paths_require("${eden_fp_system}" "${eden_fp_dmb_translate}" "system.cpp DMB")
+    eden_require(eden_fp_system "${eden_fp_dmb_translate}" "Pinned system.cpp DMB changed")
     string(REPLACE "${eden_fp_dmb_translate}" [==[bool TranslatorVisitor::DMB(Imm<4> CRm) {
     // ProsperoEden (fast_paths.cmake): x86 already keeps the order DMB *LD and DMB *ST ask for.
     const u32 types = CRm.ZeroExtend() & 3;

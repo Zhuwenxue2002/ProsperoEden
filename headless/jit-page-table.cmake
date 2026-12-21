@@ -15,16 +15,8 @@
 # dev-settings jit_table=off keeps the packed table for A/B runs.
 
 file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/page_table.ixx" page_table_header)
-function(eden_page_table_replace old new)
-    string(FIND "${page_table_header}" "${old}" at)
-    if(at LESS 0)
-        message(FATAL_ERROR "Pinned page_table.h changed: '${old}'")
-    endif()
-    string(REPLACE "${old}" "${new}" changed "${page_table_header}")
-    set(page_table_header "${changed}" PARENT_SCOPE)
-endfunction()
 
-eden_page_table_replace("    /// Specifies sign bit for page table entries.\n" [=[
+eden_patch(page_table_header "    /// Specifies sign bit for page table entries.\n" [=[
     /// ProsperoEden: the JIT's direct table (headless/jit-page-table.cmake) starts this many bytes
     /// after the entries: 1 GiB, the entries of a 39-bit address space.
     static constexpr std::size_t DIRECT_TABLE_OFFSET = std::size_t{1} << 30;
@@ -38,7 +30,7 @@ eden_page_table_replace("    /// Specifies sign bit for page table entries.\n" [
     /// Specifies sign bit for page table entries.
 ]=])
 
-eden_page_table_replace([=[        /// Write page info atomically
+eden_patch(page_table_header [=[        /// Write page info atomically
         inline void Store(bool marked, PageType type, u16 block, uintptr_t pointer) noexcept {
             data_raw.store(std::bit_cast<u64>(Data{marked, type, block, pointer}));
         }
@@ -63,7 +55,7 @@ eden_page_table_replace([=[        /// Write page info atomically
         }
 ]=])
 
-eden_page_table_replace([=[    private:
+eden_patch(page_table_header [=[    private:
         std::atomic<u64> data_raw;
 ]=] [=[    private:
         std::atomic<u64>& Direct() noexcept {
@@ -72,7 +64,7 @@ eden_page_table_replace([=[    private:
         std::atomic<u64> data_raw;
 ]=])
 
-eden_page_table_replace([=[    std::size_t GetAddressSpaceBits() const {
+eden_patch(page_table_header [=[    std::size_t GetAddressSpaceBits() const {
         return current_address_space_width_in_bits;
     }
 ]=] [=[    std::size_t GetAddressSpaceBits() const {

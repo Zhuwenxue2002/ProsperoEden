@@ -1,29 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Keep Eden's wire format; validate lengths before trusting remote allocation requests.
 # Also usable from the focused host check without configuring the emulator.
-function(multiplayer_replace variable before after)
-    string(FIND "${${variable}}" "${before}" found)
-    if(found LESS 0)
-        message(FATAL_ERROR "Pinned multiplayer source changed: ${before}")
-    endif()
-    string(REPLACE "${before}" "${after}" result "${${variable}}")
-    set(${variable} "${result}" PARENT_SCOPE)
-endfunction()
-
-function(multiplayer_remove_between variable begin_marker end_marker)
-    string(FIND "${${variable}}" "${begin_marker}" first)
-    string(FIND "${${variable}}" "${end_marker}" last)
-    if(first LESS 0 OR last LESS first)
-        message(FATAL_ERROR "Pinned multiplayer function changed: ${begin_marker}")
-    endif()
-    string(SUBSTRING "${${variable}}" 0 ${first} prefix)
-    string(SUBSTRING "${${variable}}" ${last} -1 suffix)
-    set(${variable} "${prefix}${suffix}" PARENT_SCOPE)
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/derive.cmake")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.ixx" packet_header)
-multiplayer_replace(packet_header "#include <array>" "#include <array>\n#include <string>")
-multiplayer_replace(packet_header [=[    out_data.resize(size);
+eden_patch(packet_header "#include <array>" "#include <array>\n#include <string>")
+eden_patch(packet_header [=[    out_data.resize(size);
 
     // Then extract the data
     for (std::size_t i = 0; i < out_data.size(); ++i) {
@@ -44,41 +26,36 @@ multiplayer_replace(packet_header [=[    out_data.resize(size);
         }
         out_data.push_back(std::move(value));
     }]=])
-multiplayer_replace(packet_header "        T character;" "        T character{};")
-multiplayer_replace(packet_header "#include <vector>" "#include <vector>\n#include <utility>")
+eden_patch(packet_header "        T character;" "        T character{};")
+eden_patch(packet_header "#include <vector>" "#include <vector>\n#include <utility>")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/network/packet.cpp" packet_source)
-multiplayer_replace(packet_source "if (out_data && CheckSize(size_in_bytes)) {"
+eden_patch(packet_source "if (out_data && CheckSize(size_in_bytes)) {"
     "if (out_data && CheckSize(size_in_bytes) && size_in_bytes != 0) {")
-multiplayer_replace(packet_source "    read_pos += length;\n}"
+eden_patch(packet_source "    read_pos += length;\n}"
     "    if (CheckSize(length)) {\n        read_pos += length;\n    }\n}")
-multiplayer_replace(packet_source "read_pos + size <= data.size()"
+eden_patch(packet_source "read_pos + size <= data.size()"
     "read_pos <= data.size() && size <= data.size() - read_pos")
 
 file(MAKE_DIRECTORY "${MULTIPLAYER_OUTPUT}/network")
-file(WRITE "${MULTIPLAYER_OUTPUT}/network/packet.ixx.in" "${packet_header}")
-configure_file("${MULTIPLAYER_OUTPUT}/network/packet.ixx.in"
-    "${MULTIPLAYER_OUTPUT}/network/packet.ixx" COPYONLY)
-file(WRITE "${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${packet_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/packet.cpp.in" "${MULTIPLAYER_OUTPUT}/packet.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/network/packet.ixx" "${packet_header}")
+write_derived("${MULTIPLAYER_OUTPUT}/packet.cpp" "${packet_source}")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.ixx" member_header)
-multiplayer_replace(member_header "    State GetState() const;"
+eden_patch(member_header "    State GetState() const;"
     "    State GetState() const;\n    int GetPingMilliseconds() const;")
-multiplayer_replace(member_header "#include <functional>" "#include <functional>\n#include <stop_token>")
-multiplayer_replace(member_header "const std::string& password = \"\", const std::string& token = \"\");"
+eden_patch(member_header "#include <functional>" "#include <functional>\n#include <stop_token>")
+eden_patch(member_header "const std::string& password = \"\", const std::string& token = \"\");"
     "const std::string& password = \"\", const std::string& token = \"\",\n              std::stop_token stop = {});")
-file(WRITE "${MULTIPLAYER_OUTPUT}/network/room_member.ixx.in" "${member_header}")
-configure_file("${MULTIPLAYER_OUTPUT}/network/room_member.ixx.in"
-    "${MULTIPLAYER_OUTPUT}/network/room_member.ixx" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/network/room_member.ixx" "${member_header}")
 file(READ "${MULTIPLAYER_SOURCE}/src/network/room_member.cpp" member_source)
-multiplayer_replace(member_source "    ENetHost* client = nullptr;"
+eden_patch(member_source "    ENetHost* client = nullptr;"
     "    std::atomic<int> ping_ms{-1};\n    ENetHost* client = nullptr;")
-multiplayer_replace(member_source "        if (state != new_state) {"
+eden_patch(member_source "        if (state != new_state) {"
     "        if (new_state != State::Joined && new_state != State::Moderator) ping_ms = -1;\n        if (state != new_state) {")
-multiplayer_replace(member_source "    loop_thread.emplace([&](std::stop_token stoken) {"
+eden_patch(member_source "    loop_thread.emplace([&](std::stop_token stoken) {"
     "    loop_thread.emplace([&](std::stop_token stoken) {\n        auto next_diagnostic = std::chrono::steady_clock::time_point{};")
-multiplayer_replace(member_source "            enet_host_flush(client);"
+eden_patch(member_source "            enet_host_flush(client);"
     [=[            // Read ENet's measurement only on the thread that owns the peer.
             if (server && (state == State::Joined || state == State::Moderator)) {
                 ping_ms = static_cast<int>(std::min(server->roundTripTime, enet_uint32{9999}));
@@ -96,7 +73,7 @@ multiplayer_replace(member_source "            enet_host_flush(client);"
                 }
             }
             enet_host_flush(client);]=])
-multiplayer_replace(member_source "        Disconnect();"
+eden_patch(member_source "        Disconnect();"
     "        ping_ms = -1;\n        Disconnect();")
 string(APPEND member_source [=[
 namespace Network {
@@ -107,9 +84,9 @@ int RoomMember::GetPingMilliseconds() const {
 }
 }
 ]=])
-multiplayer_replace(member_source "#include <atomic>"
+eden_patch(member_source "#include <atomic>"
     "#include <atomic>\n#include <algorithm>\n#include <chrono>\n#include <cerrno>\n#include <cstdio>\n#include \"multiplayer_logging.h\"\n#include \"multiplayer_validation.h\"\n#include \"multiplayer_send.h\"\n#include \"multiplayer_nonblocking.h\"")
-multiplayer_replace(member_source [=[                case ENET_EVENT_TYPE_RECEIVE:
+eden_patch(member_source [=[                case ENET_EVENT_TYPE_RECEIVE:
                     switch (event.packet->data[0]) {]=] [=[                case ENET_EVENT_TYPE_RECEIVE:
                     if (!Eden::Multiplayer::ValidRoomPacket(
                             {event.packet->data, event.packet->dataLength})) {
@@ -120,7 +97,7 @@ multiplayer_replace(member_source [=[                case ENET_EVENT_TYPE_RECEIV
                         break;
                     }
                     switch (event.packet->data[0]) {]=])
-multiplayer_replace(member_source [=[        ASSERT_MSG(room_member_impl->client != nullptr, "Could not create client");]=]
+eden_patch(member_source [=[        ASSERT_MSG(room_member_impl->client != nullptr, "Could not create client");]=]
     [=[        if (!room_member_impl->client) {
             char detail[96];
             std::snprintf(detail, sizeof(detail), "ENet client creation failed: errno=%d", errno);
@@ -144,9 +121,9 @@ multiplayer_replace(member_source [=[        ASSERT_MSG(room_member_impl->client
             return;
         }
         Eden::Multiplayer::Debug("Room socket is non-blocking");]=])
-multiplayer_replace(member_source "const std::string& password, const std::string& token) {"
+eden_patch(member_source "const std::string& password, const std::string& token) {"
     "const std::string& password, const std::string& token, std::stop_token stop) {")
-multiplayer_replace(member_source "    enet_address_set_host(&address, server_addr);"
+eden_patch(member_source "    enet_address_set_host(&address, server_addr);"
     [=[    if (stop.stop_requested()) {
         room_member_impl->SetState(State::Idle);
         return;
@@ -159,7 +136,7 @@ multiplayer_replace(member_source "    enet_address_set_host(&address, server_ad
         room_member_impl->SetError(Error::CouldNotConnect);
         return;
     }]=])
-multiplayer_replace(member_source
+eden_patch(member_source
     "    int net = enet_host_service(room_member_impl->client, &event, ConnectionTimeoutMs);"
     [=[    const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds{ConnectionTimeoutMs};
@@ -184,25 +161,25 @@ multiplayer_replace(member_source
         room_member_impl->SetState(State::Idle);
         return;
     }]=])
-multiplayer_replace(member_source [=[        enet_peer_disconnect(room_member_impl->server, 0);
+eden_patch(member_source [=[        enet_peer_disconnect(room_member_impl->server, 0);
         room_member_impl->SetState(State::Idle);]=] [=[        if (net > 0 && event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
         enet_peer_reset(room_member_impl->server);
         room_member_impl->server = nullptr;
         room_member_impl->SetState(State::Idle);]=])
-multiplayer_replace(member_source [=[    while (enet_host_service(client, &event, ConnectionTimeoutMs) > 0) {]=]
+eden_patch(member_source [=[    while (enet_host_service(client, &event, ConnectionTimeoutMs) > 0) {]=]
     [=[    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{500};
     while (std::chrono::steady_clock::now() < deadline) {
         if (enet_host_service(client, &event, 20) <= 0) continue;]=])
-multiplayer_replace(member_source [=[                        ASSERT_MSG(member_information.size() > 0,
+eden_patch(member_source [=[                        ASSERT_MSG(member_information.size() > 0,
                                 "We have not yet received member information.");]=]
     [=[                        if (state != State::Joining || member_information.empty()) {
                             SetState(State::Idle);
                             SetError(Error::UnknownError);
                             break;
                         }]=])
-multiplayer_replace(member_source [=[                    if (state == State::Joined || state == State::Moderator) {]=]
+eden_patch(member_source [=[                    if (state == State::Joined || state == State::Moderator) {]=]
     [=[                    if (IsConnected()) {]=])
-multiplayer_replace(member_source [=[    room_member_impl->client = nullptr;
+eden_patch(member_source [=[    room_member_impl->client = nullptr;
 }]=] [=[    room_member_impl->client = nullptr;
     room_member_impl->server = nullptr;
     std::lock_guard lock(room_member_impl->send_list_mutex);
@@ -210,9 +187,9 @@ multiplayer_replace(member_source [=[    room_member_impl->client = nullptr;
     room_member_impl->send_list_budget.Reset();
     room_member_impl->send_failed = false;
 }]=])
-multiplayer_replace(member_source "    std::vector<Packet> send_list;"
+eden_patch(member_source "    std::vector<Packet> send_list;"
     "    Eden::Multiplayer::RoomSendBudget send_list_budget, enet_send_budget;\n    std::atomic<bool> send_failed{false};\n    std::vector<Packet> send_list;")
-multiplayer_replace(member_source "    send_list.push_back(std::move(packet));"
+eden_patch(member_source "    send_list.push_back(std::move(packet));"
     [=[    if (!IsConnected() || send_failed) return;
     if (!send_list_budget.Add(packet.GetDataSize())) {
         Eden::Multiplayer::Debug("Outgoing room queue limit exceeded");
@@ -220,16 +197,16 @@ multiplayer_replace(member_source "    send_list.push_back(std::move(packet));"
         return;
     }
     send_list.push_back(std::move(packet));]=])
-multiplayer_replace(member_source "            std::vector<Packet> packets;"
+eden_patch(member_source "            std::vector<Packet> packets;"
     [=[            if (send_failed.exchange(false)) {
                 SetState(State::Idle);
                 SetError(Error::LostConnection);
             }
             if (!IsConnected()) break;
             std::vector<Packet> packets;]=])
-multiplayer_replace(member_source "                packets.swap(send_list);"
+eden_patch(member_source "                packets.swap(send_list);"
     "                packets.swap(send_list);\n                send_list_budget.Reset();")
-multiplayer_replace(member_source [=[                ENetPacket* enetPacket = enet_packet_create(packet.GetData(), packet.GetDataSize(),
+eden_patch(member_source [=[                ENetPacket* enetPacket = enet_packet_create(packet.GetData(), packet.GetDataSize(),
                                                             ENET_PACKET_FLAG_RELIABLE);
                 enet_peer_send(server, 0, enetPacket);]=]
     [=[                const auto size = packet.GetDataSize();
@@ -258,24 +235,20 @@ multiplayer_replace(member_source [=[                ENetPacket* enetPacket = en
                     SetError(Error::LostConnection);
                     break;
                 }]=])
-file(WRITE "${MULTIPLAYER_OUTPUT}/room_member.cpp.in" "${member_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/room_member.cpp.in"
-    "${MULTIPLAYER_OUTPUT}/room_member.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/room_member.cpp" "${member_source}")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/hle/service/ldn/lan_discovery.cpp" ldn_source)
-multiplayer_replace(ldn_source "#include \"core/hle/service/ldn/lan_discovery.h\""
+eden_patch(ldn_source "#include \"core/hle/service/ldn/lan_discovery.h\""
     "#include \"core/hle/service/ldn/lan_discovery.h\"\n#include \"multiplayer_ldn.h\"")
-multiplayer_replace(ldn_source "void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {"
+eden_patch(ldn_source "void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {"
     "void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {\n    if (!Eden::Multiplayer::ValidLdnPacket(packet)) return;")
-multiplayer_replace(ldn_source "        connected_clients.push_back(packet.local_ip);"
+eden_patch(ldn_source "        connected_clients.push_back(packet.local_ip);"
     [=[        if (state != State::AccessPointCreated ||
             connected_clients.size() >= StationCountMax ||
             std::find(connected_clients.begin(), connected_clients.end(), packet.local_ip) !=
                 connected_clients.end()) return;
         connected_clients.push_back(packet.local_ip);]=])
-file(WRITE "${MULTIPLAYER_OUTPUT}/lan_discovery.cpp.in" "${ldn_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/lan_discovery.cpp.in"
-    "${MULTIPLAYER_OUTPUT}/lan_discovery.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/lan_discovery.cpp" "${ldn_source}")
 
 set(MULTIPLAYER_SOCKET_HEADERS "${MULTIPLAYER_OUTPUT}/socket-headers")
 # Remove the prior generated location: quoted includes search beside the derived .cpp first.
@@ -284,24 +257,21 @@ file(REMOVE "${MULTIPLAYER_OUTPUT}/core/internal_network/sockets.h"
     "${MULTIPLAYER_OUTPUT}/core/hle/service/sockets/bsd.h")
 file(MAKE_DIRECTORY "${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network")
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/sockets.h" sockets_header)
-multiplayer_replace(sockets_header "    virtual bool IsOpened() const = 0;"
+eden_patch(sockets_header "    virtual bool IsOpened() const = 0;"
     [=[    virtual bool IsOpened() const = 0;
     virtual std::optional<PollEvents> PollProxy(PollEvents events) { return std::nullopt; }]=])
-file(WRITE "${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/sockets.h.in" "${sockets_header}")
-configure_file("${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/sockets.h.in"
-    "${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/sockets.h" COPYONLY)
+write_derived("${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/sockets.h" "${sockets_header}")
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/network.cpp" socket_network)
-multiplayer_replace(socket_network "#include <algorithm>" "#include <algorithm>\n#include <chrono>")
-multiplayer_replace(socket_network "std::pair<s32, Errno> Poll(std::vector<PollFD>& pollfds, s32 timeout) {"
+eden_patch(socket_network "#include <algorithm>" "#include <algorithm>\n#include <chrono>")
+eden_patch(socket_network "std::pair<s32, Errno> Poll(std::vector<PollFD>& pollfds, s32 timeout) {"
     "static std::pair<s32, Errno> PollNative(std::vector<PollFD>& pollfds, s32 timeout) {")
-multiplayer_replace(socket_network "Socket::~Socket() {" "#include \"multiplayer_poll.inc\"\n\nSocket::~Socket() {")
-file(WRITE "${MULTIPLAYER_OUTPUT}/socket_network.cpp.in" "${socket_network}")
-configure_file("${MULTIPLAYER_OUTPUT}/socket_network.cpp.in" "${MULTIPLAYER_OUTPUT}/socket_network.cpp" COPYONLY)
+eden_patch(socket_network "Socket::~Socket() {" "#include \"multiplayer_poll.inc\"\n\nSocket::~Socket() {")
+write_derived("${MULTIPLAYER_OUTPUT}/socket_network.cpp" "${socket_network}")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/network_interface.cpp" interface_source)
-multiplayer_replace(interface_source "#include <algorithm>"
+eden_patch(interface_source "#include <algorithm>"
     "#include <algorithm>\n#include <cstring>")
-multiplayer_replace(interface_source "std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {"
+eden_patch(interface_source "std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {"
     [=[std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
     // Room addresses belong to the virtual /16, independent of host adapter discovery.
     if (auto member = GetRoomMember().lock(); member && member->IsConnected()) {
@@ -314,37 +284,33 @@ multiplayer_replace(interface_source "std::optional<Network::NetworkInterface> G
         std::memcpy(&iface.subnet_mask, mask.data(), mask.size());
         return iface;
     }]=])
-file(WRITE "${MULTIPLAYER_OUTPUT}/network_interface.cpp.in" "${interface_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/network_interface.cpp.in"
-    "${MULTIPLAYER_OUTPUT}/network_interface.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/network_interface.cpp" "${interface_source}")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/socket_proxy.h" proxy_header)
-multiplayer_replace(proxy_header "    bool IsOpened() const override;"
+eden_patch(proxy_header "    bool IsOpened() const override;"
     "    bool IsOpened() const override;\n    std::optional<PollEvents> PollProxy(PollEvents events) override;")
-multiplayer_replace(proxy_header "#include <mutex>" "#include <mutex>\n#include <atomic>")
+eden_patch(proxy_header "#include <mutex>" "#include <mutex>\n#include <atomic>")
 foreach(flag broadcast closed blocking)
-    multiplayer_replace(proxy_header "    bool ${flag} =" "    std::atomic<bool> ${flag} =")
+    eden_patch(proxy_header "    bool ${flag} =" "    std::atomic<bool> ${flag} =")
 endforeach()
-multiplayer_replace(proxy_header "    std::atomic<bool> closed = false;" "    std::atomic<bool> closed = true;")
-multiplayer_replace(proxy_header "    u32 receive_timeout = 0;" "    std::atomic<u32> receive_timeout{0};")
-multiplayer_replace(proxy_header "    Protocol protocol;"
+eden_patch(proxy_header "    std::atomic<bool> closed = false;" "    std::atomic<bool> closed = true;")
+eden_patch(proxy_header "    u32 receive_timeout = 0;" "    std::atomic<u32> receive_timeout{0};")
+eden_patch(proxy_header "    Protocol protocol;"
     "    Protocol protocol{};\n    std::weak_ptr<RoomMember> receiving_member;\n    RoomMember::CallbackHandle<ProxyPacket> packet_callback;")
-multiplayer_replace(proxy_header "    std::queue<ProxyPacket> received_packets;"
+eden_patch(proxy_header "    std::queue<ProxyPacket> received_packets;"
     "    std::queue<ProxyPacket> received_packets;\n    std::size_t received_bytes = 0;")
-file(WRITE "${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/socket_proxy.h.in" "${proxy_header}")
-configure_file("${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/socket_proxy.h.in"
-    "${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/socket_proxy.h" COPYONLY)
+write_derived("${MULTIPLAYER_SOCKET_HEADERS}/core/internal_network/socket_proxy.h" "${proxy_header}")
 file(READ "${MULTIPLAYER_SOURCE}/src/core/internal_network/socket_proxy.cpp" proxy_source)
-multiplayer_replace(proxy_source "#include <chrono>"
+eden_patch(proxy_source "#include <chrono>"
     "#include <chrono>\n#include \"multiplayer_proxy.h\"")
-multiplayer_replace(proxy_source "ProxySocket::~ProxySocket() {"
+eden_patch(proxy_source "ProxySocket::~ProxySocket() {"
     [=[ProxySocket::~ProxySocket() {
     // Unbind waits for any current callback before socket storage is destroyed.
     if (auto member = receiving_member.lock()) member->Unbind(packet_callback);]=])
-multiplayer_replace(proxy_source "void ProxySocket::HandleProxyPacket(const ProxyPacket& packet) {"
+eden_patch(proxy_source "void ProxySocket::HandleProxyPacket(const ProxyPacket& packet) {"
     [=[void ProxySocket::HandleProxyPacket(const ProxyPacket& packet) {
     std::lock_guard guard(packets_mutex);]=])
-multiplayer_replace(proxy_source "    protocol = socket_protocol;"
+eden_patch(proxy_source "    protocol = socket_protocol;"
     [=[    {
         std::lock_guard guard(packets_mutex);
         protocol = socket_protocol;
@@ -355,13 +321,13 @@ multiplayer_replace(proxy_source "    protocol = socket_protocol;"
         packet_callback = member->BindOnProxyPacketReceived(
             [this](const ProxyPacket& packet) { ProxySocket::HandleProxyPacket(packet); });
     }]=])
-multiplayer_replace(proxy_source "Errno ProxySocket::Bind(SockAddrIn addr) {"
+eden_patch(proxy_source "Errno ProxySocket::Bind(SockAddrIn addr) {"
     "Errno ProxySocket::Bind(SockAddrIn addr) {\n    std::lock_guard guard(packets_mutex);")
-multiplayer_replace(proxy_source "    const auto timeout = receive_timeout == 0 ? 5000 : receive_timeout;"
+eden_patch(proxy_source "    const auto timeout = receive_timeout == 0 ? 5000 : receive_timeout;"
     "    const auto configured_timeout = receive_timeout.load();\n    const auto timeout = configured_timeout == 0 ? 5000 : configured_timeout;")
-multiplayer_replace(proxy_source "            if (received_packets.size() > 0) {"
+eden_patch(proxy_source "            if (received_packets.size() > 0) {"
     "            if (closed) return {-1, Errno::BADF};\n            if (received_packets.size() > 0) {")
-multiplayer_replace(proxy_source [=[                                          const SockAddrIn* addr) {
+eden_patch(proxy_source [=[                                          const SockAddrIn* addr) {
     ASSERT(flags == 0);]=]
     [=[                                          const SockAddrIn* addr) {
     ASSERT(flags == 0);
@@ -369,7 +335,7 @@ multiplayer_replace(proxy_source [=[                                          co
     std::lock_guard guard(packets_mutex);
     if (closed) return {-1, Errno::BADF};
     if (!addr) return {-1, Errno::INVAL};]=])
-multiplayer_replace(proxy_source [=[    decompressed.data = Common::Compression::DecompressDataZSTD(packet.data);
+eden_patch(proxy_source [=[    decompressed.data = Common::Compression::DecompressDataZSTD(packet.data);
 
     std::lock_guard guard(packets_mutex);
     received_packets.push(decompressed);]=] [=[    if (!Eden::Multiplayer::DecodeProxyPayload(packet.data, decompressed.data)) return;
@@ -379,23 +345,23 @@ multiplayer_replace(proxy_source [=[    decompressed.data = Common::Compression:
         decompressed.data.size() > Eden::Multiplayer::MaxProxyQueueBytes - received_bytes) return;
     received_bytes += decompressed.data.size();
     received_packets.push(std::move(decompressed));]=])
-multiplayer_replace(proxy_source "received_packets.pop();"
+eden_patch(proxy_source "received_packets.pop();"
     "received_bytes -= packet.data.size();\n                received_packets.pop();")
-multiplayer_replace(proxy_source [=[            std::vector<u8> numArray(packet.data.size() - max_length);
+eden_patch(proxy_source [=[            std::vector<u8> numArray(packet.data.size() - max_length);
             std::copy(packet.data.begin() + max_length, packet.data.end(),
                       std::back_inserter(numArray));
             packet.data = numArray;]=] [=[            if (!peek) {
                 packet.data.erase(packet.data.begin(), packet.data.begin() + max_length);
                 received_bytes -= max_length;
             }]=])
-multiplayer_replace(proxy_source "Errno ProxySocket::Close() {"
+eden_patch(proxy_source "Errno ProxySocket::Close() {"
     [=[Errno ProxySocket::Close() {
     std::lock_guard guard(packets_mutex);
     received_packets = {};
     received_bytes = 0;]=])
-multiplayer_replace(proxy_source "    fd = INVALID_SOCKET;\n    closed = true;" "    closed = true;")
-multiplayer_replace(proxy_source "    return fd != INVALID_SOCKET;" "    return !closed;")
-multiplayer_replace(proxy_source "bool ProxySocket::IsOpened() const {"
+eden_patch(proxy_source "    fd = INVALID_SOCKET;\n    closed = true;" "    closed = true;")
+eden_patch(proxy_source "    return fd != INVALID_SOCKET;" "    return !closed;")
+eden_patch(proxy_source "bool ProxySocket::IsOpened() const {"
     [=[std::optional<PollEvents> ProxySocket::PollProxy(PollEvents events) {
     std::lock_guard guard(packets_mutex);
     if (closed) return PollEvents::Nval;
@@ -405,33 +371,29 @@ multiplayer_replace(proxy_source "bool ProxySocket::IsOpened() const {"
 }
 
 bool ProxySocket::IsOpened() const {]=])
-file(WRITE "${MULTIPLAYER_OUTPUT}/socket_proxy.cpp.in" "${proxy_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/socket_proxy.cpp.in"
-    "${MULTIPLAYER_OUTPUT}/socket_proxy.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/socket_proxy.cpp" "${proxy_source}")
 
 file(READ "${MULTIPLAYER_SOURCE}/src/core/hle/service/sockets/bsd.h" bsd_header)
-multiplayer_replace(bsd_header "#include <memory>" "#include <memory>\n#include <atomic>\n#include \"multiplayer_descriptors.h\"")
-multiplayer_replace(bsd_header "    static constexpr size_t MAX_FD = 128;"
+eden_patch(bsd_header "#include <memory>" "#include <memory>\n#include <atomic>\n#include \"multiplayer_descriptors.h\"")
+eden_patch(bsd_header "    static constexpr size_t MAX_FD = 128;"
     "    static constexpr size_t MAX_FD = Eden::Multiplayer::SocketDescriptors::Capacity;")
-multiplayer_replace(bsd_header [=[    struct FileDescriptor {
+eden_patch(bsd_header [=[    struct FileDescriptor {
         std::shared_ptr<Network::SocketBase> socket;
         s32 flags = 0;
         bool is_connection_based = false;
     };]=] "    using FileDescriptor = Eden::Multiplayer::SocketDescriptor;")
-multiplayer_replace(bsd_header "    s32 FindFreeFileDescriptorHandle() noexcept;" "")
-multiplayer_replace(bsd_header "    bool IsFileDescriptorValid(s32 fd) const noexcept;" "")
-multiplayer_replace(bsd_header "    static inline std::array<std::optional<FileDescriptor>, MAX_FD> file_descriptors{};"
+eden_patch(bsd_header "    s32 FindFreeFileDescriptorHandle() noexcept;" "")
+eden_patch(bsd_header "    bool IsFileDescriptorValid(s32 fd) const noexcept;" "")
+eden_patch(bsd_header "    static inline std::array<std::optional<FileDescriptor>, MAX_FD> file_descriptors{};"
     "    static inline std::atomic<unsigned> live_instances{};\n    static inline Eden::Multiplayer::SocketDescriptors file_descriptors;")
-multiplayer_replace(bsd_header [=[    /// Callback to parse and handle a received wifi packet.
+eden_patch(bsd_header [=[    /// Callback to parse and handle a received wifi packet.
     void OnProxyPacketReceived(const Network::ProxyPacket& packet);]=] "")
-multiplayer_replace(bsd_header [=[    // Callback identifier for the OnProxyPacketReceived event.
+eden_patch(bsd_header [=[    // Callback identifier for the OnProxyPacketReceived event.
     Network::RoomMember::CallbackHandle<Network::ProxyPacket> proxy_packet_received;]=] "")
 file(MAKE_DIRECTORY "${MULTIPLAYER_SOCKET_HEADERS}/core/hle/service/sockets")
-file(WRITE "${MULTIPLAYER_SOCKET_HEADERS}/core/hle/service/sockets/bsd.h.in" "${bsd_header}")
-configure_file("${MULTIPLAYER_SOCKET_HEADERS}/core/hle/service/sockets/bsd.h.in"
-    "${MULTIPLAYER_SOCKET_HEADERS}/core/hle/service/sockets/bsd.h" COPYONLY)
+write_derived("${MULTIPLAYER_SOCKET_HEADERS}/core/hle/service/sockets/bsd.h" "${bsd_header}")
 file(READ "${MULTIPLAYER_SOURCE}/src/core/hle/service/sockets/bsd.cpp" bsd_source)
-multiplayer_replace(bsd_source [=[void BSD_USA::OnProxyPacketReceived(const Network::ProxyPacket& packet) {
+eden_patch(bsd_source [=[void BSD_USA::OnProxyPacketReceived(const Network::ProxyPacket& packet) {
     for (auto& optional_descriptor : file_descriptors) {
         if (!optional_descriptor.has_value()) {
             continue;
@@ -440,7 +402,7 @@ multiplayer_replace(bsd_source [=[void BSD_USA::OnProxyPacketReceived(const Netw
         descriptor.socket.get()->HandleProxyPacket(packet);
     }
 }]=] "")
-multiplayer_replace(bsd_source [=[BSD_USA::~BSD_USA() {
+eden_patch(bsd_source [=[BSD_USA::~BSD_USA() {
     if (auto room_member = Network::GetRoomMember().lock()) {
         room_member->Unbind(proxy_packet_received);
     }
@@ -451,26 +413,25 @@ multiplayer_replace(bsd_source [=[BSD_USA::~BSD_USA() {
     // All BSD services are gone; no descriptor may survive into the next game.
     file_descriptors.Clear();
 }]=])
-multiplayer_replace(bsd_source [=[    if (auto room_member = Network::GetRoomMember().lock()) {
+eden_patch(bsd_source [=[    if (auto room_member = Network::GetRoomMember().lock()) {
         proxy_packet_received = room_member->BindOnProxyPacketReceived(
             [this](const Network::ProxyPacket& packet) { OnProxyPacketReceived(packet); });
     } else {
         LOG_ERROR(Service, "Network isn't initialized");
     }]=] "    ++live_instances; // Proxy sockets own their receive subscriptions.")
-multiplayer_replace(bsd_source "import network;"
+eden_patch(bsd_source "import network;"
     "import network;\n#include \"multiplayer_session.h\"")
-multiplayer_remove_between(bsd_source "std::pair<s32, Errno> BSD_USA::SocketImpl("
-    "Errno BSD_USA::BindImpl(")
-multiplayer_remove_between(bsd_source "Errno BSD_USA::CloseImpl("
-    "std::optional<std::shared_ptr<Network::SocketBase>> BSD_USA::GetSocket(")
-multiplayer_remove_between(bsd_source "s32 BSD_USA::FindFreeFileDescriptorHandle()"
-    "void BSD_USA::BuildErrnoResponse(")
-multiplayer_replace(bsd_source "    if (!IsFileDescriptorValid(fd)) {"
+eden_replace_block(bsd_source "std::pair<s32, Errno> BSD_USA::SocketImpl("
+    "Errno BSD_USA::BindImpl(" "")
+eden_replace_block(bsd_source "Errno BSD_USA::CloseImpl("
+    "std::optional<std::shared_ptr<Network::SocketBase>> BSD_USA::GetSocket(" "")
+eden_replace_block(bsd_source "s32 BSD_USA::FindFreeFileDescriptorHandle()"
+    "void BSD_USA::BuildErrnoResponse(" "")
+eden_patch(bsd_source "    if (!IsFileDescriptorValid(fd)) {"
     "    const auto descriptor_entry = file_descriptors.Get(fd);\n    if (!descriptor_entry) {")
-multiplayer_replace(bsd_source "file_descriptors[fd]" "descriptor_entry")
+eden_patch(bsd_source "file_descriptors[fd]" "descriptor_entry")
 string(APPEND bsd_source "\nnamespace Service::Sockets {\n#include \"multiplayer_bsd.inc\"\n}\n")
-file(WRITE "${MULTIPLAYER_OUTPUT}/bsd.cpp.in" "${bsd_source}")
-configure_file("${MULTIPLAYER_OUTPUT}/bsd.cpp.in" "${MULTIPLAYER_OUTPUT}/bsd.cpp" COPYONLY)
+write_derived("${MULTIPLAYER_OUTPUT}/bsd.cpp" "${bsd_source}")
 
 if(TARGET network)
     get_target_property(packet_sources network SOURCES)

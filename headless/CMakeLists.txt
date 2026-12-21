@@ -11,46 +11,8 @@ if(PS5_NATIVE AND TARGET hydrocarbon)
     target_compile_definitions(hydrocarbon PRIVATE IPPROTO_TCP=6)
 endif()
 set(PORT_BUILD_DIR "${CMAKE_BINARY_DIR}/headless")
-# Eden's C++20 Named Modules put interface units in a CXX_MODULES file set, not in an include
-# path. Replace one interface unit there by a derived copy (same base name) instead of shadowing
-# a header.
-function(eden_module_override target file_set pattern replacement)
-    get_target_property(module_sources "${target}" "CXX_MODULE_SET_${file_set}")
-    if(NOT module_sources)
-        message(FATAL_ERROR
-            "${target}/${file_set}: missing or empty CXX_MODULES file set. "
-            "Expected 1 match for '${pattern}', found 0 (no candidates).")
-    endif()
+include("${EDEN_PORT_DIR}/cmake/derive.cmake")
 
-    # A renamed unit would leave two providers. An ambiguous match would silently drop one.
-    set(matches "${module_sources}")
-    list(FILTER matches INCLUDE REGEX "${pattern}")
-    list(LENGTH matches match_count)
-    if(NOT match_count EQUAL 1)
-        if(match_count EQUAL 0)
-            list(JOIN module_sources "\n  " candidates)
-        else()
-            list(JOIN matches "\n  " candidates)
-        endif()
-        message(FATAL_ERROR
-            "${target}/${file_set}: expected 1 match for '${pattern}', found ${match_count}. "
-            "Cannot install ${replacement}. Candidates:\n  ${candidates}")
-    endif()
-
-    list(REMOVE_ITEM module_sources "${matches}")
-    list(APPEND module_sources "${replacement}")
-    set_property(TARGET "${target}" PROPERTY "CXX_MODULE_SET_${file_set}" "${module_sources}")
-    get_target_property(module_dirs "${target}" "CXX_MODULE_DIRS_${file_set}")
-    if(NOT module_dirs)
-        set(module_dirs "")
-    endif()
-    foreach(dir IN ITEMS "${PORT_BUILD_DIR}/modules" "${PORT_BUILD_DIR}/multiplayer")
-        if(NOT dir IN_LIST module_dirs)
-            list(APPEND module_dirs "${dir}")
-        endif()
-    endforeach()
-    set_property(TARGET "${target}" PROPERTY "CXX_MODULE_DIRS_${file_set}" "${module_dirs}")
-endfunction()
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).
 include("${CMAKE_CURRENT_LIST_DIR}/dynarmic/shared-jit.cmake")
 # Register-allocator bookkeeping visits only the host locations in use (compile time).
@@ -68,38 +30,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/slot_vector_recovery.cmake")
 eden_module_override(common common_modules "(^|/)slot_vector\\.ixx$" "${SLOT_VECTOR_OUTPUT}")
 file(GLOB overlay_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.inc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${overlay_inputs})
-function(write_derived path content)
-    # Preserve timestamps when an overlay is unchanged; otherwise every
-    # configure needlessly recompiles hundreds of dependent source files.
-    file(WRITE "${path}.in" "${content}")
-    configure_file("${path}.in" "${path}" COPYONLY)
-endfunction()
-# Replace one named function in a source already read into a variable. Anchors are the
-# function signature lines, so the replacement does not depend on the body's formatting.
-function(eden_replace_function variable begin_anchor end_anchor replacement)
-    string(FIND "${${variable}}" "${begin_anchor}" begin)
-    string(FIND "${${variable}}" "${end_anchor}" end)
-    if(begin LESS 0 OR end LESS begin)
-        message(FATAL_ERROR "Pinned function block changed: ${begin_anchor}")
-    endif()
-    string(SUBSTRING "${${variable}}" 0 ${begin} prefix)
-    string(SUBSTRING "${${variable}}" ${end} -1 suffix)
-    set(${variable} "${prefix}${replacement}${suffix}" PARENT_SCOPE)
-endfunction()
-# Count literal, non-overlapping matches just as string(REPLACE) does. C++ code can
-# contain semicolons and regex metacharacters, so never split it into a CMake list.
-function(eden_replace_exact variable input expected old new)
-    string(REPLACE "${old}" "" without "${${variable}}")
-    string(LENGTH "${${variable}}" before)
-    string(LENGTH "${without}" after)
-    string(LENGTH "${old}" each)
-    math(EXPR found "(${before} - ${after}) / ${each}")
-    if(NOT found EQUAL expected)
-        message(FATAL_ERROR "Pinned ${input}: expected ${expected} matches, found ${found} for '${old}'")
-    endif()
-    string(REPLACE "${old}" "${new}" changed "${${variable}}")
-    set(${variable} "${changed}" PARENT_SCOPE)
-endfunction()
 
 # Each Vulkan pipeline locks its own std::mutex and signals its own std::condition_variable once,
 # when its build ends, and keeps both while it is cached. On the PS5 those are thread library
@@ -385,14 +315,8 @@ endif()
   string(REPLACE "    prelude_complete = true;"
       "    align(sysconf(_SC_PAGESIZE));\n    prelude_complete = true;" code_source "${code_source}")
   file(READ "${EDEN_PORT_DIR}/jit-permissions.inc" permission_methods)
-  string(FIND "${code_source}" "void BlockOfCode::EnableWriting()" permission_start)
-  string(FIND "${code_source}" "size_t BlockOfCode::SpaceRemaining()" permission_end)
-  if(permission_start LESS 0 OR permission_end LESS permission_start)
-      message(FATAL_ERROR "Pinned JIT permission methods changed")
-  endif()
-  string(SUBSTRING "${code_source}" 0 ${permission_start} code_prefix)
-  string(SUBSTRING "${code_source}" ${permission_end} -1 code_suffix)
-  set(code_source "${code_prefix}${permission_methods}\n${code_suffix}")
+  eden_replace_block(code_source "void BlockOfCode::EnableWriting()"
+      "size_t BlockOfCode::SpaceRemaining()" "${permission_methods}\n")
   string(REPLACE "    setSize(required_size);" [=[    ASSERT(writing);
     ASSERT(!prelude_complete || required_size >= size_t(reinterpret_cast<const u8*>(code_begin) - getCode()));
     protection_end = std::max(protection_end, getSize());
@@ -521,7 +445,7 @@ write_derived("${PORT_BUILD_DIR}/scalar_impl.cpp" "${scalar_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${translator_relative}/a64_translate.cpp" translator)
 string(REPLACE "${translator_relative}/impl/impl.cpp" "${PORT_BUILD_DIR}/scalar_impl.cpp" translator "${translator}")
 if(EDEN_FAST_PATHS_SYSTEM)
-    eden_fast_paths_require("${translator}" "${translator_relative}/impl/system.cpp" "a64_translate.cpp system.cpp include")
+    eden_require(translator "${translator_relative}/impl/system.cpp" "Pinned a64_translate.cpp system.cpp include changed")
     string(REPLACE "${translator_relative}/impl/system.cpp" "${EDEN_FAST_PATHS_SYSTEM}" translator "${translator}")
 endif()
 write_derived("${PORT_BUILD_DIR}/a64_translate.cpp" "${translator}")
@@ -943,7 +867,7 @@ foreach(bits 32 64)
 }
 
 ]=])
-            eden_replace_function(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
+            eden_replace_block(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
         else()
             set(core_run_site "    return TranslateHaltReason(m_jit->Run());")
             string(FIND "${wrapper}" "${core_run_site}" core_run_at)
@@ -988,7 +912,7 @@ foreach(bits 32 64)
 }
 
 ]=])
-            eden_replace_function(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
+            eden_replace_block(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
         else()
             set(sample_pc "m_jit->Regs()[15]")
             set(sample_fp "m_jit->Fpscr()")
@@ -1610,29 +1534,12 @@ list(REMOVE_ITEM core_sources file_sys/fsmitm_romfsbuild.cpp)
 list(APPEND core_sources "${PORT_BUILD_DIR}/fsmitm_romfsbuild.cpp")
 set_property(TARGET core PROPERTY SOURCES "${core_sources}")
 
-# One change to a pinned Eden source; the build stops when the text it replaces is gone.
-function(eden_patch source old new)
-    string(FIND "${${source}}" "${old}" patch_at)
-    if(patch_at LESS 0)
-        message(FATAL_ERROR "Pinned Eden source changed; not found: ${old}")
-    endif()
-    string(REPLACE "${old}" "${new}" patched "${${source}}")
-    set(${source} "${patched}" PARENT_SCOPE)
-endfunction()
-
 # Mods (headless/mods.h). Eden's .pchtxt reader takes every line as a record or a flag: the
 # credits at the end of a real patch file then wrote over the start of the game's code. Only
 # records and known flags are read here.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/ips_layer.cpp" ips_source)
 set(ips_escape_begin "static IPSwitchRecord EscapeStringSequences(std::string_view sv) {")
 set(ips_escape_end "void IPSwitchCompiler::Parse(")
-string(FIND "${ips_source}" "${ips_escape_begin}" ips_escape_at)
-string(FIND "${ips_source}" "${ips_escape_end}" ips_parse_at)
-if(ips_escape_at LESS 0 OR ips_parse_at LESS ips_escape_at)
-    message(FATAL_ERROR "Pinned IPSwitch text parsing changed")
-endif()
-string(SUBSTRING "${ips_source}" 0 ${ips_escape_at} ips_before)
-string(SUBSTRING "${ips_source}" ${ips_parse_at} -1 ips_after)
 set(ips_escape [=[// A patch record is its offset in hex digits, blanks, then the value: an even number of hex digits or
 // quoted text. Patch files also carry credits and links after their records; the reference tool
 // skips those, and reading them as records wrote stray bytes over the start of the game's code.
@@ -1687,7 +1594,7 @@ static IPSwitchRecord EscapeStringSequences(std::string_view sv) {
 }
 
 ]=])
-set(ips_source "${ips_before}${ips_escape}${ips_after}")
+eden_replace_block(ips_source "${ips_escape_begin}" "${ips_escape_end}" "${ips_escape}")
 eden_patch(ips_source "        if (line.size() > 2 && line[0] == '@') {\n            switch (line[1]) {"
     "        if (line.size() > 2 && line[0] == '@') {\n            if (!IsPatchFlag(line)) return true;\n            switch (line[1]) {")
 eden_patch(ips_source "        } else if (patches.empty()) {\n            LOG_WARNING(Loader, \"Invalid line not in a patch {}\", line);"
@@ -2095,15 +2002,7 @@ if(EDEN_DEV_PROFILE)
                      eden_wait_worst, eden_ms(eden_start));]=] kernel_source "${kernel_source}")
     # Development: time the kernel teardown steps after the services close (>= 20 ms each), and
     # the cost of an unbuffered stderr line on the console.
-    function(eden_patch_kernel match replacement)
-        string(FIND "${kernel_source}" "${match}" found_at)
-        if(found_at LESS 0)
-            message(FATAL_ERROR "Pinned kernel shutdown changed")
-        endif()
-        string(REPLACE "${match}" "${replacement}" patched "${kernel_source}")
-        set(kernel_source "${patched}" PARENT_SCOPE)
-    endfunction()
-    eden_patch_kernel([=[    void Shutdown(KernelCore& kernel) {
+    eden_patch(kernel_source [=[    void Shutdown(KernelCore& kernel) {
         worker_task_manager.WaitForRequests();]=] [=[    void Shutdown(KernelCore& kernel) {
         auto eden_last = std::chrono::steady_clock::now();
         const auto eden_mark = [&eden_last](const char* step) {
@@ -2121,7 +2020,7 @@ if(EDEN_DEV_PROFILE)
         }
         worker_task_manager.WaitForRequests();
         eden_mark("worker_tasks");]=])
-    eden_patch_kernel([=[        CloseServices();
+    eden_patch(kernel_source [=[        CloseServices();
 
         if (application_process) {
             application_process->Close(system.Kernel());
@@ -2136,17 +2035,17 @@ if(EDEN_DEV_PROFILE)
         }
         eden_mark("application_process");
 ]=])
-    eden_patch_kernel([=[        CleanupObject(system_resource_limit);
+    eden_patch(kernel_source [=[        CleanupObject(system_resource_limit);
 ]=] [=[        CleanupObject(system_resource_limit);
         eden_mark("persistent_objects");
 ]=])
-    eden_patch_kernel([=[            schedulers[core_id].reset();
+    eden_patch(kernel_source [=[            schedulers[core_id].reset();
         }
 ]=] [=[            schedulers[core_id].reset();
         }
         eden_mark("schedulers");
 ]=])
-    eden_patch_kernel([=[                registered_in_use_objects.clear();
+    eden_patch(kernel_source [=[                registered_in_use_objects.clear();
             }
         }
 ]=] [=[                registered_in_use_objects.clear();
@@ -2154,11 +2053,11 @@ if(EDEN_DEV_PROFILE)
         }
         eden_mark("in_use_objects");
 ]=])
-    eden_patch_kernel([=[        global_object_list_container.reset();
+    eden_patch(kernel_source [=[        global_object_list_container.reset();
 ]=] [=[        global_object_list_container.reset();
         eden_mark("object_container");
 ]=])
-    eden_patch_kernel([=[        hardware_timer.reset();
+    eden_patch(kernel_source [=[        hardware_timer.reset();
 ]=] [=[        hardware_timer.reset();
         eden_mark("hardware_timer");
 ]=])
@@ -2170,9 +2069,12 @@ if(EDEN_DEV_PROFILE)
     # First occurrence after KProcess::Finalize only: the comments recur in other functions.
     function(eden_patch_process match replacement)
         string(FIND "${process_source}" "void KProcess::Finalize(KernelCore& kernel) {" finalize_at)
+        if(finalize_at LESS 0)
+            message(FATAL_ERROR "Pinned KProcess::Finalize signature changed")
+        endif()
         string(SUBSTRING "${process_source}" ${finalize_at} -1 tail)
         string(FIND "${tail}" "${match}" found_at)
-        if(finalize_at LESS 0 OR found_at LESS 0)
+        if(found_at LESS 0)
             message(FATAL_ERROR "Pinned process finalization changed")
         endif()
         math(EXPR found_at "${finalize_at} + ${found_at}")
@@ -2248,35 +2150,27 @@ string(REPLACE "ServerManager::~ServerManager() {\n    // Signal stop.\n    m_st
 if(EDEN_DEV_PROFILE)
     # Development: split a slow manager destruction into its phases.
     string(PREPEND server_source "#include <chrono>\n#include <cstdio>\n")
-    function(eden_patch_server match replacement)
-        string(FIND "${server_source}" "${match}" found_at)
-        if(found_at LESS 0)
-            message(FATAL_ERROR "Pinned ServerManager destructor changed")
-        endif()
-        string(REPLACE "${match}" "${replacement}" patched "${server_source}")
-        set(server_source "${patched}" PARENT_SCOPE)
-    endfunction()
-    eden_patch_server([=[    // Add the new server to sm: and get the moved server port.
+    eden_patch(server_source [=[    // Add the new server to sm: and get the moved server port.
     Kernel::KServerPort* server_port{};]=] [=[    // Add the new server to sm: and get the moved server port.
     Kernel::KServerPort* server_port{};
     m_eden_names += service_name + " ";]=])
-    eden_patch_server([=[    // Create a new port.
+    eden_patch(server_source [=[    // Create a new port.
     auto* port = Kernel::KPort::Create(m_system.Kernel());]=] [=[    // Create a new port.
     auto* port = Kernel::KPort::Create(m_system.Kernel());
     m_eden_names += service_name + " ";]=])
-    eden_patch_server([=[ServerManager::~ServerManager() {
+    eden_patch(server_source [=[ServerManager::~ServerManager() {
     RequestStop();]=] [=[ServerManager::~ServerManager() {
     RequestStop();
     const auto eden_t0 = std::chrono::steady_clock::now();]=])
-    eden_patch_server([=[    m_stopped.Wait();
+    eden_patch(server_source [=[    m_stopped.Wait();
     m_threads.clear();]=] [=[    m_stopped.Wait();
     const auto eden_t1 = std::chrono::steady_clock::now();
     m_threads.clear();
     const auto eden_t2 = std::chrono::steady_clock::now();]=])
-    eden_patch_server([=[    // Clean up sessions.]=] [=[    const auto eden_t3 = std::chrono::steady_clock::now();
+    eden_patch(server_source [=[    // Clean up sessions.]=] [=[    const auto eden_t3 = std::chrono::steady_clock::now();
     size_t eden_sessions = 0;
     // Clean up sessions.]=])
-    eden_patch_server([=[        delete session;
+    eden_patch(server_source [=[        delete session;
     }
 
     // Close wakeup event.]=] [=[        delete session;
@@ -2285,7 +2179,7 @@ if(EDEN_DEV_PROFILE)
     const auto eden_t4 = std::chrono::steady_clock::now();
 
     // Close wakeup event.]=])
-    eden_patch_server([=[        // Write event is owned by ServiceManager
+    eden_patch(server_source [=[        // Write event is owned by ServiceManager
     }
 }]=] [=[        // Write event is owned by ServiceManager
     }
@@ -3083,14 +2977,8 @@ void Initialize() {
 }
 
 ]=])
-    string(FIND "${network_source}" "void Initialize() {\n    if (pipe(" init_start)
-    string(FIND "${network_source}" "void Finalize() {\n    if (interrupt_pipe_fd" init_end)
-    if(init_start LESS 0 OR init_end LESS init_start)
-        message(FATAL_ERROR "Pinned network initialization changed")
-    endif()
-    string(SUBSTRING "${network_source}" 0 ${init_start} network_prefix)
-    string(SUBSTRING "${network_source}" ${init_end} -1 network_suffix)
-    set(network_source "${network_prefix}${native_network_init}${network_suffix}")
+    eden_replace_block(network_source "void Initialize() {\n    if (pipe("
+        "void Finalize() {\n    if (interrupt_pipe_fd" "${native_network_init}")
     set(native_interrupt [=[
     errno = 0;
     const auto written = send(interrupt_pipe_fd[1], &value, sizeof(value), MSG_DONTWAIT);
@@ -3148,17 +3036,9 @@ void Initialize() {
     # (headless/heap_arenas.inc). The shared source above stays pinned/unchanged.
     option(EDEN_HEAP_ARENAS "Per-thread arenas inside the owned heap" ON)
     if(EDEN_HEAP_ARENAS)
-        set(heap_wrappers_begin "static int ps5_heap_ready(void) {")
-        set(heap_wrappers_end "void ps5_opengl_heap_stats_print(unsigned iteration) {")
-        string(FIND "${heap}" "${heap_wrappers_begin}" heap_begin_at)
-        string(FIND "${heap}" "${heap_wrappers_end}" heap_end_at)
-        if(heap_begin_at LESS 0 OR heap_end_at LESS heap_begin_at)
-            message(FATAL_ERROR "Pinned heap wrapper layout changed")
-        endif()
-        string(SUBSTRING "${heap}" 0 ${heap_begin_at} heap_prefix)
-        string(SUBSTRING "${heap}" ${heap_end_at} -1 heap_suffix)
         file(READ "${EDEN_PORT_DIR}/heap_arenas.inc" heap_arenas)
-        set(heap "${heap_prefix}${heap_arenas}${heap_suffix}")
+        eden_replace_block(heap "static int ps5_heap_ready(void) {"
+            "void ps5_opengl_heap_stats_print(unsigned iteration) {" "${heap_arenas}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EDEN_PORT_DIR}/heap_arenas.inc")
     endif()
     option(EDEN_HEAP_GUARD "Development trailing heap corruption guards" OFF)

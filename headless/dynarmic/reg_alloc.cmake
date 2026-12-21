@@ -8,13 +8,6 @@
 # allocation decision and the emitted code stay the same. Host builds check both claims at every
 # step (EDEN_REGALLOC_VERIFY).
 
-function(eden_reg_alloc_require source anchor what)
-    string(FIND "${source}" "${anchor}" at)
-    if(at LESS 0)
-        message(FATAL_ERROR "Pinned register allocator changed (${what})")
-    endif()
-endfunction()
-
 macro(eden_reg_alloc_sources)
     set(eden_ra_dir "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64")
     file(READ "${eden_ra_dir}/reg_alloc.h" eden_ra_header)
@@ -34,7 +27,7 @@ macro(eden_reg_alloc_sources)
 };
 ]==])
     foreach(anchor eden_ra_includes eden_ra_scope eden_ra_locinfo eden_ra_members)
-        eden_reg_alloc_require("${eden_ra_header}" "${${anchor}}" "reg_alloc.h ${anchor}")
+        eden_require(eden_ra_header "${${anchor}}" "Pinned reg_alloc.h ${anchor} changed")
     endforeach()
     string(REPLACE "${eden_ra_includes}" [==[#include <array>
 #include <bit>
@@ -96,7 +89,7 @@ macro(eden_reg_alloc_sources)
     return std::nullopt;
 }
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_lookup}" "reg_alloc.cpp ValueLocation")
+    eden_require(eden_ra_source "${eden_ra_lookup}" "Pinned reg_alloc.cpp ValueLocation changed")
     string(REPLACE "${eden_ra_lookup}" [==[std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const noexcept {
     // ProsperoEden: only locations that held values at the last scope end or changed since (no
     // other one can hold a value), in upstream's ascending order (reg_alloc.cmake).
@@ -135,7 +128,7 @@ macro(eden_reg_alloc_sources)
     }
 }
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_move}" "reg_alloc.cpp MoveOutOfTheWay")
+    eden_require(eden_ra_source "${eden_ra_move}" "Pinned reg_alloc.cpp MoveOutOfTheWay changed")
     string(REPLACE "${eden_ra_move}" [==[extern "C" {
 bool eden_free_moves = true;
 bool eden_alloc_r13 = true;
@@ -178,7 +171,7 @@ void RegAlloc::MoveOutOfTheWay(BlockOfCode& code, HostLoc reg) noexcept {
     # handed out whenever the requested set contains it. dev-settings jit_r13=off skips it again.
     set(eden_ra_select [==[            } else if (i == HostLoc::RBP || (i >= HostLoc::R13 && i <= HostLoc::R15)) {
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_select}" "reg_alloc.cpp SelectARegister")
+    eden_require(eden_ra_source "${eden_ra_select}" "Pinned reg_alloc.cpp SelectARegister changed")
     string(REPLACE "${eden_ra_select}" [==[            } else if (i == HostLoc::RBP || (i >= HostLoc::R14 && i <= HostLoc::R15) ||
                        (i == HostLoc::R13 && !__atomic_load_n(&eden_alloc_r13, __ATOMIC_RELAXED))) {
 ]==] eden_ra_source "${eden_ra_source}")
