@@ -302,11 +302,12 @@ Eden::Mods::Places EdenServices::ModPlaces(std::uint64_t title_id) {
 }
 
 // Mods (headless/mods.h): what a game has, which of them are switched off and which cheats are
-// chosen (settings_store.h).
+// chosen (settings/library.h).
 std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
     std::vector<pe::ui::Mod> result;
-    const auto off = Eden::LoadDisabledMods(title_id);
-    const auto chosen = Eden::LoadChosenCheats(title_id);
+    const Eden::ModSettings selections(title_id);
+    const auto off = selections.DisabledMods();
+    const auto chosen = selections.ChosenCheats();
     for (const Eden::Mods::Mod& mod : Eden::Mods::List(ModPlaces(title_id), title_id)) {
         std::string kind;
         const auto add = [&kind](const char* text) {
@@ -316,11 +317,10 @@ std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
         if (mod.kinds & Eden::Mods::kCode) add(TR("Patch"));
         if (mod.kinds & Eden::Mods::kFiles) add(TR("Files"));
         if (mod.kinds & Eden::Mods::kCheats) add(TR("Cheats"));
-        result.push_back({mod.name, kind, std::find(off.begin(), off.end(), mod.name) == off.end(), {},
+        result.push_back({mod.name, kind, !Eden::Mods::Has(off, mod.name), {},
                           Eden::Mods::CheatsOnly(mod)});
         for (const auto& cheat : mod.cheats)
-            result.back().cheats.push_back(
-                {cheat.name, std::find(chosen.begin(), chosen.end(), cheat.id) != chosen.end()});
+            result.back().cheats.push_back({cheat.name, Eden::Mods::Has(chosen, cheat.id)});
     }
     return result;
 }
@@ -328,9 +328,10 @@ std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
 // Every cheat of a game (headless/mods.h), whichever of its mods holds it.
 std::vector<pe::ui::GameCheat> EdenServices::cheats(std::uint64_t title_id) {
     std::vector<pe::ui::GameCheat> result;
-    for (const auto& item : Eden::Mods::CheatItems(Eden::Mods::List(ModPlaces(title_id), title_id),
-                                                   Eden::LoadDisabledMods(title_id), Eden::LoadChosenCheats(title_id),
-                                                   Eden::LoadCheatsOff(title_id)))
+    const Eden::ModSettings selections(title_id);
+    const auto mods = Eden::Mods::List(ModPlaces(title_id), title_id);
+    for (const auto& item : Eden::Mods::CheatItems(mods, selections.DisabledMods(), selections.ChosenCheats(),
+                                                   selections.DisabledCheats()))
         result.push_back({item.mod, item.name, item.on});
     return result;
 }
@@ -349,10 +350,12 @@ bool EdenServices::set_cheat_enabled(std::uint64_t title_id, const std::string& 
         } else if (item.by == Switch::own) {
             saved = Eden::SaveCheatOff(title_id, Eden::Cheats::Key(name, cheat), !enabled);
         } else {
-            for (const Eden::Mods::Mod& mod : mods)
-                if (mod.name == name)
-                    saved = Eden::SaveChosenCheats(
-                        title_id, Eden::Mods::ChooseCheat(mod, cheat, enabled, Eden::LoadChosenCheats(title_id)));
+            for (const Eden::Mods::Mod& mod : mods) {
+                if (mod.name != name) continue;
+                saved = Eden::EditChosenCheats(title_id, [&](auto& chosen) {
+                    chosen = Eden::Mods::ChooseCheat(mod, cheat, enabled, chosen);
+                });
+            }
         }
         break;
     }
@@ -360,7 +363,7 @@ bool EdenServices::set_cheat_enabled(std::uint64_t title_id, const std::string& 
     return saved;
 }
 
-bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::LoadCheatsEnabled(title_id); }
+bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::ModSettings(title_id).CheatsEnabled(); }
 
 bool EdenServices::set_cheats_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveCheatsEnabled(title_id, enabled);
@@ -381,7 +384,7 @@ bool EdenServices::set_mod_enabled(std::uint64_t title_id, const std::string& na
     return saved;
 }
 
-bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::LoadModsEnabled(title_id); }
+bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::ModSettings(title_id).ModsEnabled(); }
 
 bool EdenServices::set_mods_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveModsEnabled(title_id, enabled);

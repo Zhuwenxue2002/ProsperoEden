@@ -619,11 +619,11 @@ static void ConfigureModsAndCrashReport(const char* guest, uint64_t title, const
     const auto all_mods = Eden::Mods::List(
         {Eden::AssetsPath("mods"), Eden::AssetsPath("cheats"), Eden::Mods::SessionGameFolder()}, title);
     // Of a mod that lists several cheats, only the ones chosen there run (cheats.h).
-    const bool cheats_enabled = Eden::LoadCheatsEnabled(title);
-    const auto cheats_on = cheats_enabled ? Eden::LoadChosenCheats(title) : std::vector<std::string>{};
-    auto switched = Eden::Mods::Switches(all_mods, Eden::LoadDisabledMods(title), cheats_on,
-                                         Eden::LoadCheatsOff(title), Eden::LoadModsEnabled(title),
-                                         cheats_enabled);
+    const Eden::ModSettings selections(title);
+    const bool cheats_enabled = selections.CheatsEnabled();
+    const auto cheats_on = cheats_enabled ? selections.ChosenCheats() : std::vector<std::string>{};
+    auto switched = Eden::Mods::Switches(all_mods, selections.DisabledMods(), cheats_on, selections.DisabledCheats(),
+                                         selections.ModsEnabled(), cheats_enabled);
     Eden::Cheats::Off() = std::move(switched.cheats_off);
     const auto& mods_off = switched.mods_off;
     const std::string mods = Eden::Mods::Summary(all_mods, mods_off, cheats_on);
