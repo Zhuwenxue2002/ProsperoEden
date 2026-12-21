@@ -86,6 +86,21 @@ function(eden_replace_function variable begin_anchor end_anchor replacement)
     string(SUBSTRING "${${variable}}" ${end} -1 suffix)
     set(${variable} "${prefix}${replacement}${suffix}" PARENT_SCOPE)
 endfunction()
+# Count literal, non-overlapping matches just as string(REPLACE) does. C++ code can
+# contain semicolons and regex metacharacters, so never split it into a CMake list.
+function(eden_replace_exact variable input expected old new)
+    string(REPLACE "${old}" "" without "${${variable}}")
+    string(LENGTH "${${variable}}" before)
+    string(LENGTH "${without}" after)
+    string(LENGTH "${old}" each)
+    math(EXPR found "(${before} - ${after}) / ${each}")
+    if(NOT found EQUAL expected)
+        message(FATAL_ERROR "Pinned ${input}: expected ${expected} matches, found ${found} for '${old}'")
+    endif()
+    string(REPLACE "${old}" "${new}" changed "${${variable}}")
+    set(${variable} "${changed}" PARENT_SCOPE)
+endfunction()
+
 # Each Vulkan pipeline locks its own std::mutex and signals its own std::condition_variable once,
 # when its build ends, and keeps both while it is cached. On the PS5 those are thread library
 # objects, of which a process has only so many: a game with thousands of pipelines used them up
@@ -93,14 +108,9 @@ endfunction()
 # share a fixed set of them instead (headless/striped_wait.h).
 foreach(pipeline_header IN ITEMS vk_graphics_pipeline.h vk_compute_pipeline.h)
     file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_vulkan/${pipeline_header}" pipeline_source)
-    set(pipeline_wait_old "    std::condition_variable build_condvar;\n    std::mutex build_mutex;\n")
-    string(FIND "${pipeline_source}" "${pipeline_wait_old}" pipeline_wait_at)
-    if(pipeline_wait_at LESS 0)
-        message(FATAL_ERROR "Pinned ${pipeline_header} build wait changed")
-    endif()
-    string(REPLACE "${pipeline_wait_old}"
-        "    ::Eden::StripedCondition build_condvar;\n    ::Eden::StripedMutex build_mutex;\n"
-        pipeline_source "${pipeline_source}")
+    eden_replace_exact(pipeline_source "${pipeline_header}" 1
+        "    std::condition_variable build_condvar;\n    std::mutex build_mutex;\n"
+        "    ::Eden::StripedCondition build_condvar;\n    ::Eden::StripedMutex build_mutex;\n")
     string(PREPEND pipeline_source "#include \"${EDEN_PORT_DIR}/striped_wait.h\"\n")
     write_derived("${PORT_BUILD_DIR}/pipeline-wait/video_core/renderer_vulkan/${pipeline_header}"
         "${pipeline_source}")
@@ -171,39 +181,35 @@ target_sources(common PRIVATE "${PORT_ROOT}/src/host_memory.cpp" "${PORT_ROOT}/s
 # CommitSparsePage (src/memory_pages.cpp) where upstream maps anonymous memory and calls
 # mprotect. A dense 39-bit page table alone was 1 GiB of the 12 GiB the CPU shares with the GPU.
 file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/sparse_large_vector.ixx" sparse_header)
-function(eden_sparse_replace old new count)
-    string(REPLACE "${old}" "" without "${sparse_header}")
-    string(LENGTH "${sparse_header}" before)
-    string(LENGTH "${without}" after)
-    string(LENGTH "${old}" each)
-    math(EXPR found "(${before} - ${after}) / ${each}")
-    if(NOT found EQUAL count)
-        message(FATAL_ERROR "Pinned sparse_large_vector.h changed: ${found} of '${old}', expected ${count}")
-    endif()
-    string(REPLACE "${old}" "${new}" changed "${sparse_header}")
-    set(sparse_header "${changed}" PARENT_SCOPE)
-endfunction()
-eden_sparse_replace("AllocateMemoryPages(alloc_size)" "AllocateSparsePages(alloc_size)" 2)
-eden_sparse_replace("FreeMemoryPages(base_ptr, alloc_size)" "FreeSparsePages(base_ptr, alloc_size)" 2)
+# Both the initial allocation/destruction and a resize allocate and release pages.
+eden_replace_exact(sparse_header sparse_large_vector.ixx 2
+    "AllocateMemoryPages(alloc_size)" "AllocateSparsePages(alloc_size)")
+eden_replace_exact(sparse_header sparse_large_vector.ixx 2
+    "FreeMemoryPages(base_ptr, alloc_size)" "FreeSparsePages(base_ptr, alloc_size)")
 # Eden defines the host page size, its bit count and its mask as three inline variables, the last
 # two computed from the first. Each inline variable has an initializer of its own, and on the
 # PS5 they do not run in the order of the header: the bit count and the mask were computed from
 # a page size that was still zero, and every committed page then set a bit far outside the
 # vector's bitmap, in whatever the heap kept next to it. Each one asks the system itself.
-eden_sparse_replace("inline const u64 HostPageBits = std::countr_zero(HostPageSize);"
-    "inline const u64 HostPageBits = std::countr_zero(static_cast<u64>(sysconf(_SC_PAGESIZE)));" 1)
-eden_sparse_replace("inline const u64 HostPageMask = ~(HostPageSize - 1);"
-    "inline const u64 HostPageMask = ~(static_cast<u64>(sysconf(_SC_PAGESIZE)) - 1);" 1)
+eden_replace_exact(sparse_header sparse_large_vector.ixx 1
+    "inline const u64 HostPageBits = std::countr_zero(HostPageSize);"
+    "inline const u64 HostPageBits = std::countr_zero(static_cast<u64>(sysconf(_SC_PAGESIZE)));")
+eden_replace_exact(sparse_header sparse_large_vector.ixx 1
+    "inline const u64 HostPageMask = ~(HostPageSize - 1);"
+    "inline const u64 HostPageMask = ~(static_cast<u64>(sysconf(_SC_PAGESIZE)) - 1);")
 # Eden tests the result; CommitSparsePage has none (it ends the app when memory runs out).
-eden_sparse_replace("mprotect(reinterpret_cast<void*>(page), HostPageSize, PROT_READ | PROT_WRITE)"
-    "(CommitSparsePage(page), 0)" 1)
+eden_replace_exact(sparse_header sparse_large_vector.ixx 1
+    "mprotect(reinterpret_cast<void*>(page), HostPageSize, PROT_READ | PROT_WRITE)"
+    "(CommitSparsePage(page), 0)")
 # A vector can carry a mirror mirror_index entries further on (the JIT's direct page table,
 # headless/jit-page-table.cmake): committing a page of the first part commits its mirror first,
 # so a write of an entry may always write its mirror.
-eden_sparse_replace("    constexpr bool CommitPage(std::size_t index) noexcept {\n"
-    "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n" 1)
-eden_sparse_replace("    std::size_t alloc_size{};\n"
-    "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n" 1)
+eden_replace_exact(sparse_header sparse_large_vector.ixx 1
+    "    constexpr bool CommitPage(std::size_t index) noexcept {\n"
+    "    constexpr bool CommitPage(std::size_t index) noexcept {\n        if (mirror_index != 0 && index < mirror_index && !IsCommittedPage(index + mirror_index))\n            CommitPage(index + mirror_index);\n")
+eden_replace_exact(sparse_header sparse_large_vector.ixx 1
+    "    std::size_t alloc_size{};\n"
+    "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 string(REPLACE "import common.types;\n" "import common.types;\nimport :eden_memory;\n" sparse_header "${sparse_header}")
 string(FIND "${sparse_header}" "import :eden_memory;" sparse_eden_memory_at)
