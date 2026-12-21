@@ -111,7 +111,4 @@ bool PageTable::DirectTables() noexcept {
 ]=] page_table_unit "${page_table_unit}")
 string(REPLACE "module;\n" "module;\n\n#include <cstdio>\n#include <mutex>\n#include \"common/assert.h\"\n" page_table_unit "${page_table_unit}")
 write_derived("${PORT_BUILD_DIR}/page_table.cpp" "${page_table_unit}")
-get_target_property(common_sources common SOURCES)
-list(REMOVE_ITEM common_sources memory/page_table.cpp)
-list(APPEND common_sources "${PORT_BUILD_DIR}/page_table.cpp")
-set_property(TARGET common PROPERTY SOURCES "${common_sources}")
+eden_source_override(common memory/page_table.cpp "${PORT_BUILD_DIR}/page_table.cpp")

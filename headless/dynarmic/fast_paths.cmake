@@ -105,10 +105,7 @@ macro(eden_fast_paths_sources)
         "Pinned emit_x64_floating_point.cpp SetFpscrNzcvFromFlags changed")
     string(PREPEND eden_fp_source "extern \"C\" bool eden_fcmp_adc;  // ProsperoEden (fast_paths.cmake)\n")
     write_derived("${PORT_BUILD_DIR}/emit_x64_floating_point.cpp" "${eden_fp_source}")
-    get_target_property(eden_fp_sources dynarmic SOURCES)
-    list(FILTER eden_fp_sources EXCLUDE REGEX "(^|/)backend/x64/emit_x64_floating_point\\.cpp$")
-    set_property(TARGET dynarmic PROPERTY SOURCES "${eden_fp_sources}")
-    target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/emit_x64_floating_point.cpp")
+    eden_source_override(dynarmic backend/x64/emit_x64_floating_point.cpp "${PORT_BUILD_DIR}/emit_x64_floating_point.cpp")
 
     # a64_translate.cpp includes this file; CMakeLists.txt points that include at the derived copy.
     file(READ "${eden_fp_dir}/frontend/A64/translate/impl/system.cpp" eden_fp_system)

@@ -27,10 +27,7 @@ function(eden_page_reuse_opcodes)
     eden_patch(opcodes_table "#include \"./opcodes.inc\"" "#include \"dynarmic/ir/opcodes.inc\""
         "Pinned opcode table changed")
     write_derived("${PORT_BUILD_DIR}/opcodes.cpp" "${opcodes_table}")
-    get_target_property(jit_sources dynarmic SOURCES)
-    list(FILTER jit_sources EXCLUDE REGEX "(^|/)ir/opcodes\\.cpp$")
-    set_property(TARGET dynarmic PROPERTY SOURCES "${jit_sources}")
-    target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/opcodes.cpp")
+    eden_source_override(dynarmic ir/opcodes.cpp "${PORT_BUILD_DIR}/opcodes.cpp")
 endfunction()
 
 # Operates on optimizer (opt_passes.cpp).

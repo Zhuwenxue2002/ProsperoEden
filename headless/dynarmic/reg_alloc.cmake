@@ -177,10 +177,7 @@ void RegAlloc::MoveOutOfTheWay(BlockOfCode& code, HostLoc reg) noexcept {
         "Pinned reg_alloc.cpp SelectARegister changed")
     string(PREPEND eden_ra_source "extern \"C\" bool eden_alloc_r13;  // ProsperoEden (reg_alloc.cmake)\n")
     write_derived("${PORT_BUILD_DIR}/reg_alloc.cpp" "${eden_ra_source}")
-    get_target_property(eden_ra_sources dynarmic SOURCES)
-    list(FILTER eden_ra_sources EXCLUDE REGEX "(^|/)backend/x64/reg_alloc\\.cpp$")
-    set_property(TARGET dynarmic PROPERTY SOURCES "${eden_ra_sources}")
-    target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/reg_alloc.cpp")
+    eden_source_override(dynarmic backend/x64/reg_alloc.cpp "${PORT_BUILD_DIR}/reg_alloc.cpp")
     # The override header shadows upstream's only by include order: a definition on the target
     # recompiles every dynarmic object that saw the upstream layout.
     target_compile_definitions(dynarmic PRIVATE EDEN_REGALLOC_TRACKED=1)

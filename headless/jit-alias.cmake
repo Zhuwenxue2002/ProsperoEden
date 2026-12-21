@@ -28,7 +28,4 @@ eden_patch(pool_source "${pool_write}"
     "    *reinterpret_cast<u128*>(code.writableAddress(&pool[it->second])) = u128{lo, hi};"
     "Pinned constant pool write changed")
 write_derived("${PORT_BUILD_DIR}/constant_pool.cpp" "${pool_source}")
-get_target_property(alias_sources dynarmic SOURCES)
-list(FILTER alias_sources EXCLUDE REGEX "(^|/)constant_pool\\.cpp$")
-set_property(TARGET dynarmic PROPERTY SOURCES "${alias_sources}")
-target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/constant_pool.cpp")
+eden_source_override(dynarmic backend/x64/constant_pool.cpp "${PORT_BUILD_DIR}/constant_pool.cpp")

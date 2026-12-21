@@ -49,9 +49,7 @@ eden_patch(scalar_registers "${extend}"
     }"
     "Pinned scalar zero extension changed")
 write_derived("${PORT_BUILD_DIR}/scalar_emit_x64_data_processing.cpp" "${scalar_registers}")
-get_target_property(jit_sources dynarmic SOURCES)
 foreach(unit vector data_processing)
-    list(FILTER jit_sources EXCLUDE REGEX "(^|/)emit_x64_${unit}\\.cpp$")
-    list(APPEND jit_sources "${PORT_BUILD_DIR}/scalar_emit_x64_${unit}.cpp")
+    eden_source_override(dynarmic "backend/x64/emit_x64_${unit}.cpp"
+        "${PORT_BUILD_DIR}/scalar_emit_x64_${unit}.cpp")
 endforeach()
-set_property(TARGET dynarmic PROPERTY SOURCES "${jit_sources}")
