@@ -100,7 +100,10 @@ for case in ('speed.memory_layout == 1 ? Settings::MemoryLayout::Memory_6Gb',
 assert 'Memory layout: ' in release  # the session says which one it uses
 assert 'inline constexpr const char* kMemoryLayoutKeys[] = {"4Gb", "6Gb", "8Gb"};' in store
 assert 'int memory_layout = 0;' in store
-assert 'kMemoryLayoutKeys[value.memory_layout]' in store
+assert '{"memory_layout", &PerformanceSettings::memory_layout, kMemoryLayoutKeys}' in store
+assert 'ReadChoices(document, path, result, kPerformanceChoices);' in store
+assert 'Settings::ValidChoices(speed, Settings::kPerformanceChoices)' in launcher_save
+assert 'WriteChoices(performance, value, kPerformanceChoices);' in store
 # Above the Switch's own 4 GiB the block is the one backed where the kernel uses it, and a refusal
 # says which step refused it instead of leaving the session to die somewhere else.
 pages = (root / 'src/memory_pages.cpp').read_text()
@@ -118,8 +121,7 @@ assert 'constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};' i
 assert 'result.memory_layout = speed.memory_layout;' in load
 assert 'speed.memory_layout = std::clamp(preferences.memory_layout,' in save
 # The clamped value is the last word on it: a plain copy of what the launcher sent would leave a
-# number outside the three layouts in place, and SaveLauncherPreferences refuses one, which would take the
-# rest of the page's settings with it.
+# number outside the three layouts in place. SaveLauncherPreferences would then reject the page.
 assert 'speed.memory_layout = preferences.memory_layout;' not in save
 assert 'prefs_.memory_layout =' in ui and 'TR("Memory")' in ui
 # A change is worth a line on where it arrives, and the words for that are already translated.
