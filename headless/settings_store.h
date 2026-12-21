@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <iterator>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 
@@ -17,6 +16,7 @@
 #include "file_names.h"
 #include "hud.h"
 #include "multiplayer.h"
+#include "settings/choices.h"
 #include "settings/document.h"
 #include "settings/library.h"
 
@@ -153,18 +153,6 @@ inline bool ValidMenuLanguageTag(std::string_view tag) {
 }
 
 namespace Settings {
-using Keys = std::span<const char* const>;
-
-inline int KeyIndex(std::string_view value, Keys keys, int fallback = -1) {
-    for (std::size_t i = 0; i < keys.size(); ++i)
-        if (value == keys[i]) return static_cast<int>(i);
-    return fallback;
-}
-
-inline bool ValidIndex(int index, Keys keys) {
-    return index >= 0 && static_cast<std::size_t>(index) < keys.size();
-}
-
 // Both mappings store only differences from their defaults. Reject the whole mapping on
 // an unknown name, a duplicate button or a button outside the allowed set (button_mapping.h).
 template <class Binding>
@@ -203,10 +191,18 @@ inline Json MenuMappingJson(const MenuBinding& binding) {
     return BindingJson(binding, kMenuActionKeys, kDefaultMenuBinding);
 }
 
-// Leave the current value (the default or a value inherited from Settings) on an unknown key.
-inline void ReadChoice(const Json& document, const std::string& path, Keys keys, int& index) {
-    index = KeyIndex(String(document, Json::json_pointer(path)), keys, index);
-}
+inline constexpr Choice<Preferences> kVideoChoices[] = {
+    {"fps_overlay_size", &Preferences::hud_size, kHudSizeKeys},
+    {"fps_overlay_corner", &Preferences::hud_corner, kHudCornerKeys},
+    {"resolution", &Preferences::resolution, kResolutionKeys},
+    {"upscaling_filter", &Preferences::upscaling_filter, kUpscalingFilterKeys},
+    {"astc_textures", &Preferences::astc_textures, kAstcTextureKeys},
+    {"refresh_rate", &Preferences::refresh, kRefreshKeys},
+    {"output_resolution", &Preferences::output, kOutputKeys},
+    {"frame_gen_method", &Preferences::frame_gen_method, kFrameGenMethodKeys},
+    {"frame_gen_target", &Preferences::frame_gen_target, kFrameGenTargetKeys},
+    {"frame_gen_multiplier", &Preferences::frame_gen_multiplier, kFrameGenMultiplierKeys},
+};
 
 inline bool ValidThemeId(std::string_view id) {
     return id.size() <= 32 && std::all_of(id.begin(), id.end(), [](char c) {
@@ -229,8 +225,7 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     const Json document = Settings::Load(file);
     Preferences result;
     result.hud = Settings::Bool(document, Json::json_pointer("/video/fps_overlay"), result.hud);
-    Settings::ReadChoice(document, "/video/fps_overlay_size", kHudSizeKeys, result.hud_size);
-    Settings::ReadChoice(document, "/video/fps_overlay_corner", kHudCornerKeys, result.hud_corner);
+    Settings::ReadChoices(document, "/video/", result, Settings::kVideoChoices);
     result.hud_colors = Settings::Bool(document, Json::json_pointer("/video/fps_overlay_colors"),
                                        result.hud_colors);
     const int hud_fields =
@@ -254,15 +249,7 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
                                              result.detailed_logging);
     result.immediate_logs = Settings::Bool(document, Json::json_pointer("/diagnostics/immediate_logs"),
                                            result.immediate_logs);
-    Settings::ReadChoice(document, "/video/resolution", kResolutionKeys, result.resolution);
-    Settings::ReadChoice(document, "/video/upscaling_filter", kUpscalingFilterKeys, result.upscaling_filter);
-    Settings::ReadChoice(document, "/video/astc_textures", kAstcTextureKeys, result.astc_textures);
-    Settings::ReadChoice(document, "/video/refresh_rate", kRefreshKeys, result.refresh);
-    Settings::ReadChoice(document, "/video/output_resolution", kOutputKeys, result.output);
     result.frame_gen = Settings::Bool(document, Json::json_pointer("/video/frame_gen"), result.frame_gen);
-    Settings::ReadChoice(document, "/video/frame_gen_method", kFrameGenMethodKeys, result.frame_gen_method);
-    Settings::ReadChoice(document, "/video/frame_gen_target", kFrameGenTargetKeys, result.frame_gen_target);
-    Settings::ReadChoice(document, "/video/frame_gen_multiplier", kFrameGenMultiplierKeys, result.frame_gen_multiplier);
     if (const auto preset = Settings::String(document, Json::json_pointer("/video/post_processing"));
         ValidPostProcessing(preset))
         result.post_processing = preset;
@@ -288,14 +275,8 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
 inline bool SavePreferences(const Preferences& value, const std::string& file = SettingsFile()) {
     if (value.volume < 0 || value.volume > 100 || value.menu_volume < 0 || value.menu_volume > 100 ||
         (value.backend != GraphicsBackend::OpenGL && value.backend != GraphicsBackend::Vulkan) ||
-        !Settings::ValidIndex(value.resolution, kResolutionKeys) ||
-        !Settings::ValidIndex(value.upscaling_filter, kUpscalingFilterKeys) ||
-        !Settings::ValidIndex(value.astc_textures, kAstcTextureKeys) ||
-        !Settings::ValidIndex(value.refresh, kRefreshKeys) ||
-        !Settings::ValidIndex(value.output, kOutputKeys) ||
+        !Settings::ValidChoices(value, Settings::kVideoChoices) ||
         !Settings::ValidIndex(value.language, kLanguageKeys) ||
-        !Settings::ValidIndex(value.hud_size, kHudSizeKeys) ||
-        !Settings::ValidIndex(value.hud_corner, kHudCornerKeys) ||
         !ValidHudFields(value.hud_fields) || !ValidMapping(value.mapping) ||
         !ValidMenuBinding(value.menu_bind) || !ValidWallpaperName(value.wallpaper) ||
         !ValidMenuLanguageTag(value.menu_language) ||
@@ -303,19 +284,10 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
     Settings::Json document = Settings::LoadForWrite(file);
     document["video"]["renderer"] = value.backend == GraphicsBackend::Vulkan ? "vulkan" : "opengl";
     document["video"]["fps_overlay"] = value.hud;
-    document["video"]["fps_overlay_size"] = kHudSizeKeys[value.hud_size];
-    document["video"]["fps_overlay_corner"] = kHudCornerKeys[value.hud_corner];
+    Settings::WriteChoices(document["video"], value, Settings::kVideoChoices);
     document["video"]["fps_overlay_colors"] = value.hud_colors;
     document["video"]["fps_overlay_fields"] = value.hud_fields;
-    document["video"]["resolution"] = kResolutionKeys[value.resolution];
-    document["video"]["upscaling_filter"] = kUpscalingFilterKeys[value.upscaling_filter];
-    document["video"]["astc_textures"] = kAstcTextureKeys[value.astc_textures];
-    document["video"]["refresh_rate"] = kRefreshKeys[value.refresh];
-    document["video"]["output_resolution"] = kOutputKeys[value.output];
     document["video"]["frame_gen"] = value.frame_gen;
-    document["video"]["frame_gen_method"] = kFrameGenMethodKeys[value.frame_gen_method];
-    document["video"]["frame_gen_target"] = kFrameGenTargetKeys[value.frame_gen_target];
-    document["video"]["frame_gen_multiplier"] = kFrameGenMultiplierKeys[value.frame_gen_multiplier];
     if (value.post_processing.empty()) document["video"].erase("post_processing");
     else document["video"]["post_processing"] = value.post_processing;
     document["audio"]["volume"] = value.volume;
@@ -365,11 +337,6 @@ inline bool SaveGameDocked(uint64_t title_id, bool docked, const std::string& fi
     return Settings::Write(document, file);
 }
 
-// The Performance switches by name, in the order of PerformanceSettings and of the launcher.
-inline constexpr const char* kPerformanceKeys[] = {"block_list", "async_shaders", "fast_gpu", "unsafe_cpu",
-                                                   "unsafe_dma", "reactive_flushing", "skip_invalidation",
-                                                   "compact_memory"};
-inline constexpr int kPerformanceSwitches = int(std::size(kPerformanceKeys));
 // Settings > Performance > Memory: how much memory the guest's console is told it has. Eden calls
 // this the memory layout, and it is what a mod that keeps a heap of its own (an HD camera pack)
 // asks for: the standard layout is the Switch's 4 GiB, and a mod written against a larger one
@@ -402,6 +369,51 @@ inline constexpr int kTurboSpeedPercent[] = {125, 150, 200, 300, 400};
 static_assert(std::size(kTurboSpeedKeys) == std::size(kTurboSpeedPercent));
 inline constexpr int kSlowSpeedDefault = 2;   // 50%
 inline constexpr int kTurboSpeedDefault = 2;  // 200%
+
+// Speed against accuracy, for every game ("performance") and for one ("games/<title>/performance",
+// whose values go before the general ones, one value at a time). Settings > Performance has
+// a switch for each general value, and Library > Game settings > Performance one for each of a
+// game's own.
+struct PerformanceSettings {
+    bool block_list = false;     // compile the blocks of earlier sessions ahead (jit_list.h)
+    bool async_shaders = false;  // draw before a new shader is ready: no pause, things missing meanwhile
+    bool fast_gpu = false;       // Eden's lowest GPU accuracy
+    bool unsafe_cpu = false;     // dynarmic's inexact floating-point shortcuts
+    bool unsafe_dma = false;     // Eden's unsafe DMA accuracy
+    bool reactive_flushing = true;   // Eden's reactive flushing: off is faster, some effects break
+    bool skip_invalidation = false;  // Eden's skip_cpu_inner_invalidation: fewer cache invalidations
+    bool compact_memory = false;     // the guest's memory in 16 KiB pages where it is mostly zeroes
+    int memory_layout = 0;           // index into kMemoryLayoutKeys (0 is the Switch's own 4 GiB)
+    int speed_limit = 0;             // index into kSpeedLimitKeys (0 is 100%, the console's own pace)
+    int slow_speed = kSlowSpeedDefault;   // index into kSlowSpeedKeys: what Slow mode runs at
+    int turbo_speed = kTurboSpeedDefault; // index into kTurboSpeedKeys: what Turbo mode runs at
+};
+
+namespace Settings {
+// The order is also the launcher's array of per-game overrides.
+struct PerformanceFlag {
+    const char* name;
+    bool PerformanceSettings::*field;
+};
+inline constexpr PerformanceFlag kPerformanceFlags[] = {
+    {"block_list", &PerformanceSettings::block_list},
+    {"async_shaders", &PerformanceSettings::async_shaders},
+    {"fast_gpu", &PerformanceSettings::fast_gpu},
+    {"unsafe_cpu", &PerformanceSettings::unsafe_cpu},
+    {"unsafe_dma", &PerformanceSettings::unsafe_dma},
+    {"reactive_flushing", &PerformanceSettings::reactive_flushing},
+    {"skip_invalidation", &PerformanceSettings::skip_invalidation},
+    {"compact_memory", &PerformanceSettings::compact_memory},
+};
+inline constexpr Choice<PerformanceSettings> kPerformanceChoices[] = {
+    {"memory_layout", &PerformanceSettings::memory_layout, kMemoryLayoutKeys},
+    {"speed_limit", &PerformanceSettings::speed_limit, kSpeedLimitKeys},
+    {"slow_speed", &PerformanceSettings::slow_speed, kSlowSpeedKeys},
+    {"turbo_speed", &PerformanceSettings::turbo_speed, kTurboSpeedKeys},
+};
+} // namespace Settings
+inline constexpr int kPerformanceSwitches = int(std::size(Settings::kPerformanceFlags));
+
 // Library > Game settings > System > Custom RTC: how far the clock a game sees can be moved from
 // the console's own. The limit is ten years either way, in minutes; a time event that needs more
 // than that is not a thing a game asks for.
@@ -430,7 +442,7 @@ struct GameSettings {
     int controller = -1;        // index into kControllerKeys
     bool own_mapping = false;   // the game has a button mapping of its own: mapping
     ButtonMapping mapping = kDefaultMapping;
-    std::array<int, kPerformanceSwitches> performance{-1, -1, -1, -1, -1, -1, -1, -1};  // kPerformanceKeys
+    std::array<int, kPerformanceSwitches> performance{-1, -1, -1, -1, -1, -1, -1, -1};  // Settings::kPerformanceFlags
     int64_t rng_seed = -1;      // 0 to 4294967295, or -1: no seed (load_address.h)
     int speed_limit = -1;       // index into kSpeedLimitKeys ("performance" / "speed_limit")
     int slow_speed = -1;        // index into kSlowSpeedKeys ("performance" / "slow_speed")
@@ -457,14 +469,7 @@ inline constexpr const char* kRendererKeys[] = {"opengl", "vulkan"};
 inline constexpr const char* kControllerKeys[] = {"pro", "handheld", "dual_joycons", "left_joycon", "right_joycon"};
 
 namespace Settings {
-// Each choice has one name and one list of valid keys for reading, validation and writing.
-// A negative index inherits the global setting and is absent from the file.
-struct GameChoice {
-    const char* name;
-    int GameSettings::*field;
-    Keys keys;
-};
-inline constexpr GameChoice kGameChoices[] = {
+inline constexpr Choice<GameSettings> kGameChoices[] = {
     {"renderer", &GameSettings::renderer, kRendererKeys},
     {"resolution", &GameSettings::resolution, kResolutionKeys},
     {"upscaling_filter", &GameSettings::upscaling_filter, kUpscalingFilterKeys},
@@ -478,25 +483,11 @@ inline constexpr GameChoice kGameChoices[] = {
     {"language", &GameSettings::language, kLanguageKeys},
     {"controller", &GameSettings::controller, kControllerKeys},
 };
-inline constexpr GameChoice kGameSpeedChoices[] = {
+inline constexpr Choice<GameSettings> kGameSpeedChoices[] = {
     {"speed_limit", &GameSettings::speed_limit, kSpeedLimitKeys},
     {"slow_speed", &GameSettings::slow_speed, kSlowSpeedKeys},
     {"turbo_speed", &GameSettings::turbo_speed, kTurboSpeedKeys},
 };
-
-inline bool ValidChoices(const GameSettings& value, std::span<const GameChoice> choices) {
-    for (const auto& choice : choices)
-        if (value.*choice.field >= static_cast<int>(choice.keys.size())) return false;
-    return true;
-}
-
-inline void WriteChoices(Json& owner, const GameSettings& value, std::span<const GameChoice> choices) {
-    for (const auto& choice : choices) {
-        const int index = value.*choice.field;
-        if (index < 0) owner.erase(choice.name);
-        else owner[choice.name] = choice.keys[index];
-    }
-}
 } // namespace Settings
 
 inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file = SettingsFile()) {
@@ -505,10 +496,8 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
     using Settings::Json;
     const Json document = Settings::Load(file);
     const std::string base = "/games/" + Settings::TitleKey(title_id);
-    for (const auto& choice : Settings::kGameChoices)
-        Settings::ReadChoice(document, base + "/" + choice.name, choice.keys, result.*choice.field);
-    for (const auto& choice : Settings::kGameSpeedChoices)
-        Settings::ReadChoice(document, base + "/performance/" + choice.name, choice.keys, result.*choice.field);
+    Settings::ReadChoices(document, base + "/", result, Settings::kGameChoices);
+    Settings::ReadChoices(document, base + "/performance/", result, Settings::kGameSpeedChoices);
     if (const Json::json_pointer at(base + "/post_processing");
         document.contains(at) && document.at(at).is_string() && ValidPostProcessing(document.at(at).get<std::string>()))
         result.post_processing = document.at(at).get<std::string>();
@@ -521,7 +510,7 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
     result.mute = flag("/mute");
     result.vibration = flag("/vibration");
     for (int i = 0; i < kPerformanceSwitches; ++i)
-        result.performance[i] = flag(std::string("/performance/") + kPerformanceKeys[i]);
+        result.performance[i] = flag(std::string("/performance/") + Settings::kPerformanceFlags[i].name);
     result.rtc_enabled = flag("/custom_rtc") == 1;
     result.rtc_offset_minutes = std::clamp(
         Settings::Int(document, Json::json_pointer(base + "/rtc_offset_minutes"), 0),
@@ -544,8 +533,8 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
 
 inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const std::string& file = SettingsFile()) {
     const auto flag_ok = [](int flag) { return flag >= -1 && flag <= 1; };
-    if (!title_id || !Settings::ValidChoices(value, Settings::kGameChoices) ||
-        !Settings::ValidChoices(value, Settings::kGameSpeedChoices) ||
+    if (!title_id || !Settings::ValidChoices(value, Settings::kGameChoices, /*allow_inherited=*/true) ||
+        !Settings::ValidChoices(value, Settings::kGameSpeedChoices, /*allow_inherited=*/true) ||
         value.volume > 100 || value.rng_seed < -1 || value.rng_seed > 0xffffffffLL ||
         value.rtc_offset_minutes < -kRtcOffsetLimitMinutes ||
         value.rtc_offset_minutes > kRtcOffsetLimitMinutes ||
@@ -576,7 +565,8 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
     else game.erase("mapping");
     auto& performance = game["performance"];
     if (!performance.is_object()) performance = Settings::Json::object();
-    for (int i = 0; i < kPerformanceSwitches; ++i) flag(performance, kPerformanceKeys[i], value.performance[i]);
+    for (int i = 0; i < kPerformanceSwitches; ++i)
+        flag(performance, Settings::kPerformanceFlags[i].name, value.performance[i]);
     Settings::WriteChoices(performance, value, Settings::kGameSpeedChoices);
     if (performance.empty()) game.erase("performance");
     // The offset is kept while the switch is off, so the value the menu showed stays after the
@@ -620,46 +610,17 @@ inline Preferences PreferencesFor(uint64_t title_id, const std::string& file = S
 // read their game's settings for.
 inline std::atomic<uint64_t> session_title{0};
 
-// Speed against accuracy, for every game ("performance") and for one ("games/<title>/performance",
-// whose values go before the general ones, one value at a time). Settings > Performance has
-// a switch for each general value, and Library > Game settings > Performance one for each of a
-// game's own.
-struct PerformanceSettings {
-    bool block_list = false;     // compile the blocks of earlier sessions ahead (jit_list.h)
-    bool async_shaders = false;  // draw before a new shader is ready: no pause, things missing meanwhile
-    bool fast_gpu = false;       // Eden's lowest GPU accuracy
-    bool unsafe_cpu = false;     // dynarmic's inexact floating-point shortcuts
-    bool unsafe_dma = false;     // Eden's unsafe DMA accuracy
-    bool reactive_flushing = true;   // Eden's reactive flushing: off is faster, some effects break
-    bool skip_invalidation = false;  // Eden's skip_cpu_inner_invalidation: fewer cache invalidations
-    bool compact_memory = false;     // the guest's memory in 16 KiB pages where it is mostly zeroes
-    int memory_layout = 0;           // index into kMemoryLayoutKeys (0 is the Switch's own 4 GiB)
-    int speed_limit = 0;             // index into kSpeedLimitKeys (0 is 100%, the console's own pace)
-    int slow_speed = kSlowSpeedDefault;   // index into kSlowSpeedKeys: what Slow mode runs at
-    int turbo_speed = kTurboSpeedDefault; // index into kTurboSpeedKeys: what Turbo mode runs at
-};
-
 inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string& file = SettingsFile()) {
     using Settings::Json;
     const Json document = Settings::Load(file);
     PerformanceSettings result;
     const auto read = [&](const std::string& base) {
         const std::string path = base + "/performance/";
-        const auto value = [&](const char* name, bool& out) {
-            out = Settings::Bool(document, Json::json_pointer(path + name), out);
-        };
-        value("block_list", result.block_list);
-        value("async_shaders", result.async_shaders);
-        value("fast_gpu", result.fast_gpu);
-        value("unsafe_cpu", result.unsafe_cpu);
-        value("unsafe_dma", result.unsafe_dma);
-        value("reactive_flushing", result.reactive_flushing);
-        value("skip_invalidation", result.skip_invalidation);
-        value("compact_memory", result.compact_memory);
-        Settings::ReadChoice(document, path + "memory_layout", kMemoryLayoutKeys, result.memory_layout);
-        Settings::ReadChoice(document, path + "speed_limit", kSpeedLimitKeys, result.speed_limit);
-        Settings::ReadChoice(document, path + "slow_speed", kSlowSpeedKeys, result.slow_speed);
-        Settings::ReadChoice(document, path + "turbo_speed", kTurboSpeedKeys, result.turbo_speed);
+        for (const auto& flag : Settings::kPerformanceFlags) {
+            bool& field = result.*flag.field;
+            field = Settings::Bool(document, Json::json_pointer(path + flag.name), field);
+        }
+        Settings::ReadChoices(document, path, result, Settings::kPerformanceChoices);
     };
     read("");
     if (title_id) read("/games/" + Settings::TitleKey(title_id));
@@ -669,21 +630,14 @@ inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string&
 // Title 0 saves the general values.
 inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
                             const std::string& file = SettingsFile()) {
-    if (!Settings::ValidIndex(value.memory_layout, kMemoryLayoutKeys) ||
-        !Settings::ValidIndex(value.speed_limit, kSpeedLimitKeys) ||
-        !Settings::ValidIndex(value.slow_speed, kSlowSpeedKeys) ||
-        !Settings::ValidIndex(value.turbo_speed, kTurboSpeedKeys)) return false;
+    if (!Settings::ValidChoices(value, Settings::kPerformanceChoices)) return false;
     Settings::Json document = Settings::LoadForWrite(file);
     auto& owner = title_id ? Settings::GameObject(document, title_id) : document;
-    owner["performance"] = {{"block_list", value.block_list}, {"async_shaders", value.async_shaders},
-                            {"fast_gpu", value.fast_gpu}, {"unsafe_cpu", value.unsafe_cpu},
-                            {"unsafe_dma", value.unsafe_dma}, {"reactive_flushing", value.reactive_flushing},
-                            {"skip_invalidation", value.skip_invalidation},
-                            {"compact_memory", value.compact_memory},
-                            {"memory_layout", kMemoryLayoutKeys[value.memory_layout]},
-                            {"speed_limit", kSpeedLimitKeys[value.speed_limit]},
-                            {"slow_speed", kSlowSpeedKeys[value.slow_speed]},
-                            {"turbo_speed", kTurboSpeedKeys[value.turbo_speed]}};
+    auto& performance = owner["performance"];
+    performance = Settings::Json::object();
+    for (const auto& flag : Settings::kPerformanceFlags)
+        performance[flag.name] = value.*flag.field;
+    Settings::WriteChoices(performance, value, Settings::kPerformanceChoices);
     return Settings::Write(document, file);
 }
 
