@@ -142,10 +142,7 @@ eden_replace_exact(sparse_header sparse_large_vector.ixx 1
     "public:\n    std::size_t mirror_index{};\n\nprivate:\n    std::size_t alloc_size{};\n")
 file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/memory")
 string(REPLACE "import common.types;\n" "import common.types;\nimport :eden_memory;\n" sparse_header "${sparse_header}")
-string(FIND "${sparse_header}" "import :eden_memory;" sparse_eden_memory_at)
-if(sparse_eden_memory_at LESS 0)
-    message(FATAL_ERROR "Pinned sparse_large_vector.ixx imports changed")
-endif()
+eden_require(sparse_header "import :eden_memory;" "Pinned sparse_large_vector.ixx imports changed")
 write_derived("${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx" "${sparse_header}")
 eden_module_override(common common_modules "(^|/)sparse_large_vector\\.ixx$" "${PORT_BUILD_DIR}/modules/common/memory/sparse_large_vector.ixx")
 # common.memory's PE partition: the memory backend's exported API (headless/eden_memory.ixx).
@@ -166,13 +163,9 @@ include("${EDEN_PORT_DIR}/jit-page-table.cmake")
 # covered the screen (issue 245). Zero keeps a bad pixel to itself. Only float outputs change.
 file(READ "${PROJECT_SOURCE_DIR}/src/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp" frag_color_source)
 set(frag_color_site "        const Id pointer{ctx.OpAccessChain(ctx.output_f32, ctx.frag_color.at(index), component_id)};\n        ctx.OpStore(pointer, value);\n")
-string(FIND "${frag_color_source}" "${frag_color_site}" frag_color_at)
-if(frag_color_at LESS 0)
-    message(FATAL_ERROR "Pinned fragment colour output changed; review the NaN colour output.")
-endif()
-string(REPLACE "${frag_color_site}"
+eden_patch(frag_color_source "${frag_color_site}"
     "        const Id pointer{ctx.OpAccessChain(ctx.output_f32, ctx.frag_color.at(index), component_id)};\n        ctx.OpStore(pointer, ctx.OpSelect(ctx.F32[1], ctx.OpIsNan(ctx.U1, value), ctx.Const(0.0f), value));\n"
-    frag_color_source "${frag_color_source}")
+    "Pinned fragment colour output changed; review the NaN colour output.")
 write_derived("${PORT_BUILD_DIR}/emit_spirv_context_get_set.cpp" "${frag_color_source}")
 get_target_property(recompiler_sources shader_recompiler SOURCES)
 list(FILTER recompiler_sources EXCLUDE REGEX "(^|/)emit_spirv_context_get_set\\.cpp$")
@@ -192,10 +185,8 @@ foreach(mlpt_site
         "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
         "    ASSERT(munmap(base_ptr, alloc_size) == 0);\n"
         "#else\n    void* base = ptr;\n#endif\n")
-    string(FIND "${mlpt_source}" "${mlpt_site}" mlpt_at)
-    if(mlpt_at LESS 0)
-        message(FATAL_ERROR "Pinned multi_level_page_table.inc changed; review how the GPU page table is reserved.")
-    endif()
+    eden_require(mlpt_source "${mlpt_site}"
+        "Pinned multi_level_page_table.inc changed; review how the GPU page table is reserved.")
 endforeach()
 string(REPLACE
     "    void* base{mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)};\n    if (base == MAP_FAILED)\n        base = nullptr;\n"
@@ -210,10 +201,8 @@ string(REPLACE "export namespace Common {\n"
     mlpt_source "${mlpt_source}")
 string(REPLACE "module;\n" "module;\n\n#include <cstdint>\n" mlpt_source "${mlpt_source}")
 set(mlpt_unit "${mlpt_source}")
-string(FIND "${mlpt_unit}" "AllocateSparsePages(alloc_size)" mlpt_done)
-if(mlpt_done LESS 0)
-    message(FATAL_ERROR "Pinned multi_level_page_table.cpp changed; it no longer includes the .inc as expected.")
-endif()
+eden_require(mlpt_unit "AllocateSparsePages(alloc_size)"
+    "Pinned multi_level_page_table.cpp changed; it no longer includes the .inc as expected.")
 write_derived("${PORT_BUILD_DIR}/multi_level_page_table.cpp" "${mlpt_unit}")
 get_target_property(common_sources common SOURCES)
 list(REMOVE_ITEM common_sources memory/multi_level_page_table.cpp)
@@ -240,10 +229,8 @@ file(READ "${PROJECT_SOURCE_DIR}/src/common/logging.cpp" logging_source)
 set(old_error_flush "            if (write_limit_exceeded)\n                enabled = false;\n            file->Flush();")
 set(old_log_file "    std::optional<FS::IOFile> file;")
 foreach(pinned IN ITEMS old_error_flush old_log_file)
-    string(FIND "${logging_source}" "${${pinned}}" pinned_at)
-    if(pinned_at LESS 0)
-        message(FATAL_ERROR "Pinned log file backend changed (${pinned}); review the flush of error lines.")
-    endif()
+    eden_require(logging_source "${${pinned}}"
+        "Pinned log file backend changed (${pinned}); review the flush of error lines.")
 endforeach()
 string(REPLACE "${old_error_flush}" [=[            if (write_limit_exceeded)
                 enabled = false;
@@ -301,12 +288,9 @@ endif()
   # A cache takes its memory as it fills (src/memory_pages.cpp): the JIT asks before every
   # block, and before it takes room for constants, how far it is about to write.
   set(commit_site "void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {\n")
-  string(FIND "${code_source}" "${commit_site}" commit_at)
-  if(commit_at LESS 0)
-      message(FATAL_ERROR "Pinned JIT memory commit changed")
-  endif()
-  string(REPLACE "${commit_site}"
-      "${commit_site}    commitMemory(std::min<size_t>(maxSize_, size_ + codesize));\n" code_source "${code_source}")
+  eden_patch(code_source "${commit_site}"
+      "${commit_site}    commitMemory(std::min<size_t>(maxSize_, size_ + codesize));\n"
+      "Pinned JIT memory commit changed")
   # ConstantPool has completed construction before this body. Isolate its last
   # page from executable prelude, without accessing fields during construction.
   string(REPLACE "    EnableWriting();\n    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);"
@@ -370,12 +354,9 @@ foreach(bits 32 64)
         string(REPLACE "    code.DisableWriting();\n    shared_labels.clear();" "    if (publish) code.DisableWriting();\n    shared_labels.clear();" emitter "${emitter}")
     endif()
     set(lookup_transitions "        code.DisableWriting();\n        (*fast_dispatch_table_lookup)(location.Value()) = {};\n        code.EnableWriting();")
-    string(FIND "${emitter}" "${lookup_transitions}" lookup_offset)
-    if(lookup_offset LESS 0)
-        message(FATAL_ERROR "Pinned JIT fast-dispatch invalidation changed")
-    endif()
-    string(REPLACE "${lookup_transitions}"
-        "        // Prelude occupies separate RX pages throughout guest-code patching.\n        (*fast_dispatch_table_lookup)(location.Value()) = {};" emitter "${emitter}")
+    eden_patch(emitter "${lookup_transitions}"
+        "        // Prelude occupies separate RX pages throughout guest-code patching.\n        (*fast_dispatch_table_lookup)(location.Value()) = {};"
+        "Pinned JIT fast-dispatch invalidation changed")
     if(bits EQUAL 64)
         eden_shared_jit_emitter()
     endif()
@@ -429,10 +410,7 @@ file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${translator_relative}/impl/im
 set(scalar_read "    return ir.VectorGetElement(bitsize, ir.GetQ(vec), 0);")
 set(scalar_write "    ir.SetQ(vec, ir.ZeroExtendToQuad(value));")
 foreach(anchor IN ITEMS scalar_read scalar_write)
-    string(FIND "${scalar_source}" "${${anchor}}" offset)
-    if(offset LESS 0)
-        message(FATAL_ERROR "Pinned scalar register helper changed")
-    endif()
+    eden_require(scalar_source "${${anchor}}" "Pinned scalar register helper changed")
 endforeach()
 string(REPLACE "${scalar_read}"
     "    return ir.VectorGetElement(bitsize, bitsize == 32 || bitsize == 64 ? V(bitsize, vec) : ir.GetQ(vec), 0);" scalar_source "${scalar_source}")
@@ -445,8 +423,8 @@ write_derived("${PORT_BUILD_DIR}/scalar_impl.cpp" "${scalar_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${translator_relative}/a64_translate.cpp" translator)
 string(REPLACE "${translator_relative}/impl/impl.cpp" "${PORT_BUILD_DIR}/scalar_impl.cpp" translator "${translator}")
 if(EDEN_FAST_PATHS_SYSTEM)
-    eden_require(translator "${translator_relative}/impl/system.cpp" "Pinned a64_translate.cpp system.cpp include changed")
-    string(REPLACE "${translator_relative}/impl/system.cpp" "${EDEN_FAST_PATHS_SYSTEM}" translator "${translator}")
+    eden_patch(translator "${translator_relative}/impl/system.cpp" "${EDEN_FAST_PATHS_SYSTEM}"
+        "Pinned a64_translate.cpp system.cpp include changed")
 endif()
 write_derived("${PORT_BUILD_DIR}/a64_translate.cpp" "${translator}")
 get_target_property(jit_sources dynarmic SOURCES)
@@ -466,10 +444,8 @@ foreach(decoder IN ITEMS "A64/decoder/a64" "A32/decoder/arm")
     set(decoder_match "        if ((i & make_fast_index(mask)) == make_fast_index(expect)) { \\\n            t[i].emplace_back(")
     set(decoder_end "#include \"./${decoder_name}.inc\"\n#undef INST\n        }\n        return t;")
     foreach(anchor IN ITEMS decoder_loop decoder_match decoder_end)
-        string(FIND "${decoder_header}" "${${anchor}}" offset)
-        if(offset LESS 0)
-            message(FATAL_ERROR "Pinned ${decoder_name} decoder table changed (${anchor})")
-        endif()
+        eden_require(decoder_header "${${anchor}}"
+            "Pinned ${decoder_name} decoder table changed (${anchor})")
     endforeach()
     string(REPLACE "${decoder_loop}" "        std::vector<Handler> all;\n        {\n#define INST" decoder_header "${decoder_header}")
     string(REPLACE "${decoder_match}" "        { \\\n            all.emplace_back(" decoder_header "${decoder_header}")
@@ -486,10 +462,7 @@ target_compile_definitions(dynarmic PRIVATE EDEN_DECODER_ONE_PARSE=1)
 # Preserve other lanes, arbitrary vectors and all floating-point operations.
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/ir/opt_passes.cpp" optimizer)
 set(fold_anchor "        case Op::LeastSignificantWord:\n            FoldLeastSignificantWord(inst);\n            break;")
-string(FIND "${optimizer}" "${fold_anchor}" fold_offset)
-if(fold_offset LESS 0)
-    message(FATAL_ERROR "Pinned scalar folding boundary changed")
-endif()
+eden_require(optimizer "${fold_anchor}" "Pinned scalar folding boundary changed")
 file(READ "${EDEN_PORT_DIR}/scalar-fold.inc" scalar_fold)
 string(REPLACE "${fold_anchor}" "${fold_anchor}\n${scalar_fold}" optimizer "${optimizer}")
 # One page lookup for nearby A64 accesses (dynarmic/page-reuse.cmake).
@@ -542,27 +515,20 @@ endforeach()
 # unmasked absolute-offset path, it can reuse the index register for the page.
 # Relative offsets and other pointer formats still need two scratch registers.
 set(reuse_index "ctx.conf.absolute_offset_page_table && ctx.conf.page_table_pointer_mask == 0 ? page")
-string(FIND "${memory_emitter}" "${reuse_index}" reuse_offset)
-if(reuse_offset LESS 0)
-    message(FATAL_ERROR "Pinned page-table scratch allocation changed")
-endif()
-string(REPLACE "${reuse_index}"
+eden_patch(memory_emitter "${reuse_index}"
     "ctx.conf.absolute_offset_page_table && (ctx.conf.page_table_pointer_mask == 0 || (ctx.conf.page_table_pointer_mask == 0x00fffffffffff000ULL && ctx.conf.page_table_sign_extension == 8)) ? page"
-    memory_emitter "${memory_emitter}")
+    "Pinned page-table scratch allocation changed")
 # Eden's mark is bit zero: use a normal test/branch instead of extracting carry.
 # Keep the upstream bit-test path for every other configured mark position.
 set(mark_test "        code.bt(page, *ctx.conf.page_table_marked_bit);\n        code.jc(abort, code.T_NEAR);")
-string(FIND "${memory_emitter}" "${mark_test}" mark_offset)
-if(mark_offset LESS 0)
-    message(FATAL_ERROR "Pinned page-table mark check changed")
-endif()
-string(REPLACE "${mark_test}" [=[        if (*ctx.conf.page_table_marked_bit == 0) {
+eden_patch(memory_emitter "${mark_test}" [=[        if (*ctx.conf.page_table_marked_bit == 0) {
             code.test(page.cvt32(), 1);
             code.jnz(abort, code.T_NEAR);
         } else {
             code.bt(page, *ctx.conf.page_table_marked_bit);
             code.jc(abort, code.T_NEAR);
-        }]=] memory_emitter "${memory_emitter}")
+        }]=]
+    "Pinned page-table mark check changed")
 # Retain the ordinary page-table lookup on window misses. Reserve scratch
     # registers before branching: allocator spills must run on both paths.
     set(lookup_args "Xbyak::Label& abort, Xbyak::Reg64 vaddr)")
@@ -599,13 +565,9 @@ string(REPLACE "${mark_test}" [=[        if (*ctx.conf.page_table_marked_bit == 
         memory_exclusive "${memory_exclusive}")
     foreach(arguments IN ITEMS "" ", tmp")
         set(old "= EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling${arguments});")
-        string(FIND "${memory_exclusive}" "${old}" site)
-        if(site LESS 0)
-            message(FATAL_ERROR "Pinned exclusive lookup changed")
-        endif()
-        string(REPLACE "${old}"
+        eden_patch(memory_exclusive "${old}"
             "= fastmem_marker ? EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling${arguments}) : EmitExclusiveVAddrLookup(code, ctx, bitsize, *abort, vaddr, tmp2, tmp);"
-            memory_exclusive "${memory_exclusive}")
+            "Pinned exclusive lookup changed")
     endforeach()
     string(REPLACE "fastmem_patch_info.emplace(" "if (fastmem_marker) fastmem_patch_info.emplace("
         memory_exclusive "${memory_exclusive}")
@@ -649,13 +611,10 @@ endif()
 set(ordered_read_old [=[const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
     if (ordered) {
 ]=])
-string(FIND "${memory_emitter}" "${ordered_read_old}" ordered_read_at)
-if(ordered_read_at LESS 0)
-    message(FATAL_ERROR "Pinned EmitReadMemoryMov changed")
-endif()
-string(REPLACE "${ordered_read_old}" [=[const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
+eden_patch(memory_emitter "${ordered_read_old}" [=[const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
     if (ordered && (bitsize == 128 || !__atomic_load_n(&eden_plain_ordered_reads, __ATOMIC_RELAXED))) {
-]=] memory_emitter "${memory_emitter}")
+]=]
+    "Pinned EmitReadMemoryMov changed")
 string(REPLACE "#pragma once\n" "#pragma once\nextern \"C\" bool eden_plain_ordered_reads;  // ProsperoEden (CMakeLists.txt, ordered reads)\n"
     memory_emitter "${memory_emitter}")
 write_derived("${PORT_BUILD_DIR}/include/${memory_relative}" "${memory_emitter}")
@@ -715,10 +674,7 @@ endif()
         set(jit_source "${prefix}${compile_batch}${suffix}")
     endif()
     set(pressure_site "            // Immediately evacuate cache")
-    string(FIND "${jit_source}" "${pressure_site}" pressure_offset)
-    if(pressure_offset LESS 0)
-        message(FATAL_ERROR "Pinned JIT cache evacuation changed.")
-    endif()
+    eden_require(jit_source "${pressure_site}" "Pinned JIT cache evacuation changed.")
     set(pressure_log "            std::fprintf(stderr, \"EDEN_JIT_PRESSURE core=%u capacity=%u remaining=%zu\\n\", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining());")
     if(PS5_NATIVE)
         # Every whole-cache evacuation (first 200 per core, with the monotonic time the
@@ -731,18 +687,14 @@ endif()
     if(PS5_NATIVE AND EDEN_DEV_PROFILE)
         # Development: time every block compilation (cache misses) per guest core.
         set(compile_site "        if (auto block = emitter.GetBasicBlock(descriptor))\n            return block->entrypoint;\n")
-        string(FIND "${jit_source}" "${compile_site}" compile_site_at)
-        if(compile_site_at LESS 0)
-            message(FATAL_ERROR "Pinned JIT block lookup changed.")
-        endif()
-        string(REPLACE "${compile_site}" "${compile_site}        struct EdenCompileTimer {\n            unsigned core;\n            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();\n            ~EdenCompileTimer() {\n                if (eden_jit_compile)\n                    eden_jit_compile(core, static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));\n            }\n        } eden_compile_timer{unsigned(conf.processor_id)};\n" jit_source "${jit_source}")
+        eden_patch(jit_source "${compile_site}"
+            "${compile_site}        struct EdenCompileTimer {\n            unsigned core;\n            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();\n            ~EdenCompileTimer() {\n                if (eden_jit_compile)\n                    eden_jit_compile(core, static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));\n            }\n        } eden_compile_timer{unsigned(conf.processor_id)};\n"
+            "Pinned JIT block lookup changed.")
         # Development: the compile phases of every block (eden_jit_phases).
         set(phase_old "            A64::Translate(ir_block, arch_descriptor, conf);\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;")
-        string(FIND "${jit_source}" "${phase_old}" phase_at)
-        if(phase_at LESS 0)
-            message(FATAL_ERROR "Pinned JIT compile batch changed.")
-        endif()
-        string(REPLACE "${phase_old}" "            const auto eden_t0 = std::chrono::steady_clock::now();\n            A64::Translate(ir_block, arch_descriptor, conf);\n            const auto eden_t1 = std::chrono::steady_clock::now();\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto eden_t2 = std::chrono::steady_clock::now();\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;\n            if (eden_jit_phases) {\n                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };\n                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());\n            }" jit_source "${jit_source}")
+        eden_patch(jit_source "${phase_old}"
+            "            const auto eden_t0 = std::chrono::steady_clock::now();\n            A64::Translate(ir_block, arch_descriptor, conf);\n            const auto eden_t1 = std::chrono::steady_clock::now();\n            Optimization::Optimize(ir_block, conf, polyfill_options);\n            const auto eden_t2 = std::chrono::steady_clock::now();\n            const auto entrypoint = emitter.Emit(ir_block, false).entrypoint;\n            if (eden_jit_phases) {\n                const auto eden_ns = [](auto a, auto b) { return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count()); };\n                eden_jit_phases(unsigned(conf.processor_id), eden_ns(eden_t0, eden_t1), eden_ns(eden_t1, eden_t2), eden_ns(eden_t2, std::chrono::steady_clock::now()), descriptor.Value());\n            }"
+            "Pinned JIT compile batch changed.")
         string(PREPEND jit_source "extern \"C\" void eden_jit_phases(unsigned core, unsigned long long translate, unsigned long long optimize, unsigned long long emit, unsigned long long location) __attribute__((weak));\n")
     endif()
     if(EDEN_SHARED_JIT)
@@ -760,13 +712,9 @@ if(PS5_NATIVE)
         "            static thread_local unsigned pressure_count;\n            if (++pressure_count <= 3) std::printf(\"EDEN_JIT_PRESSURE bits=32 core=%u capacity=%u remaining=%zu\\n\", unsigned(conf.processor_id), unsigned(conf.code_cache_size), block_of_code.SpaceRemaining());\n            invalidate_entire_cache = true;"
         a32_interface "${a32_interface}")
     set(a32_emit "        return emitter.Emit(ir_block);\n    }")
-    string(FIND "${a32_interface}" "${a32_emit}" a32_emit_at)
-    if(a32_emit_at LESS 0)
-        message(FATAL_ERROR "Pinned A32 block emission changed")
-    endif()
-    string(REPLACE "${a32_emit}"
+    eden_patch(a32_interface "${a32_emit}"
         "        const auto emitted = emitter.Emit(ir_block);\n        if (eden_jit_block)\n            eden_jit_block(unsigned(conf.processor_id), descriptor.Value(), reinterpret_cast<const void*>(emitted.entrypoint), emitted.size);\n        return emitted;\n    }"
-        a32_interface "${a32_interface}")
+        "Pinned A32 block emission changed")
     write_derived("${PORT_BUILD_DIR}/a32_interface.cpp" "#include <cstdio>\nextern \"C\" void eden_jit_block(unsigned core, unsigned long long location, const void* entry, unsigned long long size) __attribute__((weak));\n${a32_interface}")
     get_target_property(jit_sources dynarmic SOURCES)
     list(FILTER jit_sources EXCLUDE REGEX "(^|/)a32_interface\\.cpp$")
@@ -783,12 +731,9 @@ foreach(bits 32 64)
     string(REPLACE "Common::PageTable::SIGN_BIT" "std::countl_zero(Common::PageTable::ATTRIBUTE_MASK)" wrapper "${wrapper}")
     # The JIT's direct page table when the process has one (headless/jit-page-table.cmake).
     set(direct_anchor "            config.page_table_sign_extension = std::uint8_t(std::countl_zero(Common::PageTable::ATTRIBUTE_MASK));\n        }\n")
-    string(FIND "${wrapper}" "${direct_anchor}" direct_at)
-    if(direct_at LESS 0)
-        message(FATAL_ERROR "Pinned page-table JIT configuration changed (${bits})")
-    endif()
-    string(REPLACE "${direct_anchor}" "${direct_anchor}        if (void* const direct = page_table->DirectTable()) {\n            config.page_table = reinterpret_cast<decltype(config.page_table)>(direct);\n            config.page_table_pointer_mask = 0;\n            config.page_table_marked_bit = std::nullopt;\n            config.page_table_sign_extension = std::nullopt;\n        }\n"
-        wrapper "${wrapper}")
+    eden_patch(wrapper "${direct_anchor}"
+        "${direct_anchor}        if (void* const direct = page_table->DirectTable()) {\n            config.page_table = reinterpret_cast<decltype(config.page_table)>(direct);\n            config.page_table_pointer_mask = 0;\n            config.page_table_marked_bit = std::nullopt;\n            config.page_table_sign_extension = std::nullopt;\n        }\n"
+        "Pinned page-table JIT configuration changed (${bits})")
     # Without fastmem every LDREX/STREX left JIT code through a callback under the
     # global monitor lock (~7,000 pairs/frame in a measured racing game). The exclusive
     # emitter patch below supports page-table addresses for A64 and A32 (atomic loops,
@@ -799,10 +744,8 @@ foreach(bits 32 64)
             string(REPLACE "config.fastmem_exclusive_access = config.fastmem_pointer${spacing}!= std::nullopt;"
                 "config.fastmem_exclusive_access = true;" wrapper "${wrapper}")
         endforeach()
-        string(FIND "${wrapper}" "config.fastmem_exclusive_access = true;" inline_exclusive_at)
-        if(inline_exclusive_at LESS 0)
-            message(FATAL_ERROR "Pinned exclusive-access configuration changed")
-        endif()
+        eden_require(wrapper "config.fastmem_exclusive_access = true;"
+            "Pinned exclusive-access configuration changed")
         # Eden's Unsafe CPU mode (Settings > Performance > Faster CPU emulation) clears this again, twice:
         # cpuopt_unsafe_host_mmu is false on every platform but Apple, Linux, Android and Windows, so the
         # Unsafe case and the closing IsFastmemEnabled() check both drop fastmem_exclusive_access, and every
@@ -813,11 +756,8 @@ foreach(bits 32 64)
         set(final_old "    if (!Settings::IsFastmemEnabled()) {\n        config.fastmem_pointer = std::nullopt;\n        config.fastmem_exclusive_access = false;\n    }")
         set(final_new "    if (!Settings::IsFastmemEnabled()) {\n        config.fastmem_pointer = std::nullopt;\n    }")
         foreach(pair IN ITEMS unsafe final)
-            string(FIND "${wrapper}" "${${pair}_old}" unsafe_at)
-            if(unsafe_at LESS 0)
-                message(FATAL_ERROR "Pinned Unsafe CPU mode fastmem handling changed (${pair}, arm_dynarmic_${bits})")
-            endif()
-            string(REPLACE "${${pair}_old}" "${${pair}_new}" wrapper "${wrapper}")
+            eden_patch(wrapper "${${pair}_old}" "${${pair}_new}"
+                "Pinned Unsafe CPU mode fastmem handling changed (${pair}, arm_dynarmic_${bits})")
         endforeach()
     endif()
       string(REPLACE "std::uint32_t(512_MiB)" "std::uint32_t(16_MiB)" wrapper "${wrapper}")
@@ -870,15 +810,11 @@ foreach(bits 32 64)
             eden_replace_block(wrapper "${core_run_begin}" "${core_run_end}" "${core_run_body}")
         else()
             set(core_run_site "    return TranslateHaltReason(m_jit->Run());")
-            string(FIND "${wrapper}" "${core_run_site}" core_run_at)
-            if(core_run_at LESS 0)
-                message(FATAL_ERROR "Pinned RunThread dispatch changed; the overlay's core loads read there")
-            endif()
-            string(REPLACE "${core_run_site}"
+            eden_patch(wrapper "${core_run_site}"
                 "    const auto halt = m_jit->Run();
     ::Eden::Performance::SampleCoreCpu(m_core_index);
     return TranslateHaltReason(halt);"
-                wrapper "${wrapper}")
+                "Pinned RunThread dispatch changed; the overlay's core loads read there")
         endif()
     endif()
     if(EDEN_DEV_PROFILE)
@@ -923,23 +859,16 @@ foreach(bits 32 64)
                 "    const auto guest_tid = thread ? thread->GetThreadId() : 0;\n    ::Eden::Performance::NoteRunning(guest_tid, ::Eden::Performance::NowNs());\n    const auto halt = m_jit->Run();\n    ::Eden::Performance::SampleCpu(m_core_index, guest_tid, ${sample_pc}, GetSvcNumber(), ${sample_fp});\n    return TranslateHaltReason(halt);"
                 wrapper "${wrapper}")
         endif()
-        string(FIND "${wrapper}" "NoteRunning(guest_tid" note_running_at)
-        if(note_running_at LESS 0)
-            message(FATAL_ERROR "Pinned RunThread dispatch sampling changed")
-        endif()
+        eden_require(wrapper "NoteRunning(guest_tid" "Pinned RunThread dispatch sampling changed")
         if(bits EQUAL 32)
             foreach(counted IN ITEMS "u64 DynarmicCallbacks32::MemoryRead(u32 vaddr, size_t size) {|reads"
                     "void DynarmicCallbacks32::MemoryWrite(Dynarmic::A32::VAddr vaddr, u64 value, size_t size) {|writes")
                 string(REPLACE "|" ";" counted_parts "${counted}")
                 list(GET counted_parts 0 counted_head)
                 list(GET counted_parts 1 counted_name)
-                string(FIND "${wrapper}" "${counted_head}" counted_at)
-                if(counted_at LESS 0)
-                    message(FATAL_ERROR "Pinned A32 callback changed: ${counted_head}")
-                endif()
-                string(REPLACE "${counted_head}"
+                eden_patch(wrapper "${counted_head}"
                     "${counted_head}\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].${counted_name});"
-                    wrapper "${wrapper}")
+                    "Pinned A32 callback changed: ${counted_head}")
             endforeach()
             string(REPLACE "bool DynarmicCallbacks32::MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) {"
                 "bool DynarmicCallbacks32::MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].exclusive_writes);"
@@ -961,12 +890,9 @@ foreach(bits 32 64)
             # Guest calls through null pointers (seen in a boot race):
             # dump the guest code around the return chain for offline disassembly.
             set(no_execute "        LOG_CRITICAL(Core_ARM, \"Cannot execute instruction at unmapped address {:#016x}\", pc);\n")
-            string(FIND "${wrapper}" "${no_execute}" no_execute_at)
-            if(no_execute_at LESS 0)
-                message(FATAL_ERROR "Pinned no-execute fault handler changed")
-            endif()
-            string(REPLACE "${no_execute}" "${no_execute}        ::Eden::CrashSite::Dump(m_memory, *m_parent.m_jit);\n        ::Eden::CrashSite::DumpThreads(\"fault\", *m_process);\n"
-                wrapper "${wrapper}")
+            eden_patch(wrapper "${no_execute}"
+                "${no_execute}        ::Eden::CrashSite::Dump(m_memory, *m_parent.m_jit);\n        ::Eden::CrashSite::DumpThreads(\"fault\", *m_process);\n"
+                "Pinned no-execute fault handler changed")
             string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/crash_site.h\"\n")
             # dev-settings watch=: writes into the watched range reach these callbacks (its
             # pages are marked debug) and are reported with the guest thread (watch.h).
@@ -983,13 +909,9 @@ foreach(bits 32 64)
                 list(GET write_parts 1 write_size)
                 list(GET write_parts 2 write_value)
                 set(write_head "DynarmicCallbacks64::${write_signature} {\n")
-                string(FIND "${wrapper}" "${write_head}" write_at)
-                if(write_at LESS 0)
-                    message(FATAL_ERROR "Pinned A64 write callback changed: ${write_signature}")
-                endif()
-                string(REPLACE "${write_head}"
+                eden_patch(wrapper "${write_head}"
                     "${write_head}    if (::Eden::Watch::Hit(vaddr, ${write_size})) ::Eden::Watch::Report(vaddr, ${write_size}, u64(${write_value}), ${watch_context});\n"
-                    wrapper "${wrapper}")
+                    "Pinned A64 write callback changed: ${write_signature}")
             endforeach()
             string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/watch.h\"\n#include \"core/hle/kernel/k_thread.h\"\n#include \"core/hle/kernel/kernel.h\"\n")
         endif()
@@ -1003,19 +925,12 @@ endforeach()
 # forever (headless/guest_fault.h).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/physical_core.cpp" physical_core_source)
 set(prefetch_old "            } else {\n                interface->LogBacktrace(process);\n            }\n            thread->RequestSuspend(kernel, SuspendType::Debug);")
-string(FIND "${physical_core_source}" "${prefetch_old}" prefetch_at)
-if(prefetch_at LESS 0)
-    message(FATAL_ERROR "Pinned prefetch-abort handling changed")
-endif()
+eden_require(physical_core_source "${prefetch_old}" "Pinned prefetch-abort handling changed")
 # Guest core idle: count each wait and how long it lasted, and spin on the
 # interrupt flag for a bounded time before sleeping on the condition variable, because waking a
 # sleeping host thread puts the host scheduler's latency on the guest's critical path.
 set(idle_old "void PhysicalCore::Idle() {\n    std::unique_lock lk{m_guard};\n    m_on_interrupt.wait(lk, [this] { return m_is_interrupted; });\n}")
-string(FIND "${physical_core_source}" "${idle_old}" idle_at)
-if(idle_at LESS 0)
-    message(FATAL_ERROR "Pinned PhysicalCore::Idle changed")
-endif()
-string(REPLACE "${idle_old}" [=[void PhysicalCore::Idle() {
+eden_patch(physical_core_source "${idle_old}" [=[void PhysicalCore::Idle() {
     const long long start = ::Eden::Performance::NowNs();
     const unsigned spins = ::Eden::Performance::idle_spin_iterations.load(std::memory_order_relaxed);
     for (unsigned i = 0; i < spins && !__atomic_load_n(&m_is_interrupted, __ATOMIC_ACQUIRE); ++i)
@@ -1027,7 +942,8 @@ string(REPLACE "${idle_old}" [=[void PhysicalCore::Idle() {
         m_on_interrupt.wait(lk, [this] { return m_is_interrupted; });
     }
     ::Eden::Performance::CountIdle(m_core_index, ::Eden::Performance::NowNs() - start, slept);
-}]=] physical_core_source "${physical_core_source}")
+}]=]
+    "Pinned PhysicalCore::Idle changed")
 string(REPLACE "${prefetch_old}"
     "            } else {\n                interface->LogBacktrace(process);\n                if (prefetch_abort)\n                    ::Eden::RecordGuestFault(\"guest thread \" + Core::GetThreadName(thread).value_or(\"?\") +\n                                             \" jumped to an unmapped address\");\n            }\n            thread->RequestSuspend(kernel, SuspendType::Debug);"
     physical_core_source "${physical_core_source}")
@@ -1038,21 +954,15 @@ write_derived("${PORT_BUILD_DIR}/physical_core.cpp"
 # game hands in (BufferQueueProducer::QueueBuffer, below).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/core_timing.cpp" core_timing_source)
 set(guest_clock_old "    if (::Settings::values.sync_core_speed.GetValue()) {")
-string(FIND "${core_timing_source}" "${guest_clock_old}" guest_clock_at)
-if(guest_clock_at LESS 0)
-    message(FATAL_ERROR "Pinned CoreTiming::GetClockTicks changed")
-endif()
-string(REPLACE "${guest_clock_old}"
+eden_patch(core_timing_source "${guest_clock_old}"
     "    fres = ::Eden::GuestClock::Scale(fres);\n${guest_clock_old}"
-    core_timing_source "${core_timing_source}")
+    "Pinned CoreTiming::GetClockTicks changed")
 write_derived("${PORT_BUILD_DIR}/core_timing.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n${core_timing_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvnflinger/buffer_queue_producer.cpp" producer_source)
 set(queue_old "    input.Deflate(&timestamp, &is_auto_timestamp, &crop, &scaling_mode, &transform, &sticky_transform_, &async, &swap_interval, &fence);")
-string(FIND "${producer_source}" "${queue_old}" queue_at)
-if(queue_at LESS 0)
-    message(FATAL_ERROR "Pinned buffer queue hand-off changed")
-endif()
-string(REPLACE "${queue_old}" "${queue_old}\n    ::Eden::GuestClock::FrameQueued(swap_interval);" producer_source "${producer_source}")
+eden_patch(producer_source "${queue_old}"
+    "${queue_old}\n    ::Eden::GuestClock::FrameQueued(swap_interval);"
+    "Pinned buffer queue hand-off changed")
 # (A development build adds its counters to the same source and writes it below.)
 if(NOT EDEN_DEV_PROFILE)
     write_derived("${PORT_BUILD_DIR}/buffer_queue_producer.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n${producer_source}")
@@ -1066,11 +976,9 @@ list(APPEND core_sources "${PORT_BUILD_DIR}/physical_core.cpp")
 # Guest kernel spin locks spin before blocking (performance.h kernel_spin_iterations).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_spin_lock.cpp" spin_source)
 set(spin_old "void KSpinLock::Lock() {\n    m_lock.lock();\n}")
-string(FIND "${spin_source}" "${spin_old}" spin_at)
-if(spin_at LESS 0)
-    message(FATAL_ERROR "Pinned KSpinLock::Lock changed")
-endif()
-string(REPLACE "${spin_old}" "void KSpinLock::Lock() {\n    ::Eden::Performance::SpinAcquire(m_lock);\n}" spin_source "${spin_source}")
+eden_patch(spin_source "${spin_old}"
+    "void KSpinLock::Lock() {\n    ::Eden::Performance::SpinAcquire(m_lock);\n}"
+    "Pinned KSpinLock::Lock changed")
 write_derived("${PORT_BUILD_DIR}/k_spin_lock.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${spin_source}")
 list(REMOVE_ITEM core_sources "hle/kernel/k_spin_lock.cpp")
 list(APPEND core_sources "${PORT_BUILD_DIR}/k_spin_lock.cpp")
@@ -1082,11 +990,8 @@ list(APPEND core_sources "${PORT_BUILD_DIR}/k_spin_lock.cpp")
 # when it is next read.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/file_sys/vfs/vfs_real.cpp" vfs_real_source)
 set(open_files_old "constexpr size_t MaxOpenFiles = 8192;")
-string(FIND "${vfs_real_source}" "${open_files_old}" open_files_at)
-if(open_files_at LESS 0)
-    message(FATAL_ERROR "Pinned vfs_real.cpp MaxOpenFiles changed")
-endif()
-string(REPLACE "${open_files_old}" "constexpr size_t MaxOpenFiles = 512;" vfs_real_source "${vfs_real_source}")
+eden_patch(vfs_real_source "${open_files_old}" "constexpr size_t MaxOpenFiles = 512;"
+    "Pinned vfs_real.cpp MaxOpenFiles changed")
 write_derived("${PORT_BUILD_DIR}/vfs_real.cpp" "${vfs_real_source}")
 list(REMOVE_ITEM core_sources "file_sys/vfs/vfs_real.cpp")
 list(APPEND core_sources "${PORT_BUILD_DIR}/vfs_real.cpp")
@@ -1095,22 +1000,16 @@ if(EDEN_DEV_PROFILE)
     # the game waits on) and buffer-queue dequeue waits (presentation back-pressure).
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp" ctrl_source)
     set(ctrl_old "    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot]() {\n            auto& event_ = events[slot];")
-    string(FIND "${ctrl_source}" "${ctrl_old}" ctrl_at)
-    if(ctrl_at LESS 0)
-        message(FATAL_ERROR "Pinned nvhost_ctrl event wait changed")
-    endif()
-    string(REPLACE "${ctrl_old}" "    const auto wait_start = ::Eden::Performance::NowNs();\n    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot, wait_start]() {\n            ::Eden::Performance::AddSince(::Eden::Performance::guest_sync_wait, wait_start);\n            auto& event_ = events[slot];" ctrl_source "${ctrl_source}")
+    eden_patch(ctrl_source "${ctrl_old}"
+        "    const auto wait_start = ::Eden::Performance::NowNs();\n    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot, wait_start]() {\n            ::Eden::Performance::AddSince(::Eden::Performance::guest_sync_wait, wait_start);\n            auto& event_ = events[slot];"
+        "Pinned nvhost_ctrl event wait changed")
     # Development: Eden stalls the guest when a syncpoint event wait failed three times; log the
     # stall and its length (a stall that never ends leaves only the begin line).
     set(stall_old [=[                auto lk = system.StallApplication();
                 host1x_syncpoint_manager.WaitHost(fence_id, target_value);
                 system.UnstallApplication();
 ]=])
-    string(FIND "${ctrl_source}" "${stall_old}" stall_at)
-    if(stall_at LESS 0)
-        message(FATAL_ERROR "Pinned nvhost_ctrl stall changed")
-    endif()
-    string(REPLACE "${stall_old}" [=[                const long long stall_start = ::Eden::Performance::NowNs();
+    eden_patch(ctrl_source "${stall_old}" [=[                const long long stall_start = ::Eden::Performance::NowNs();
                 std::fprintf(stderr, "EDEN_GPU_STALL begin fence=%u target=%u fails=%u mono_ns=%lld\n",
                              unsigned(fence_id), unsigned(target_value), unsigned(events[slot].fails), stall_start);
                 auto lk = system.StallApplication();
@@ -1118,36 +1017,30 @@ if(EDEN_DEV_PROFILE)
                 system.UnstallApplication();
                 std::fprintf(stderr, "EDEN_GPU_STALL end fence=%u ms=%lld\n", unsigned(fence_id),
                              (::Eden::Performance::NowNs() - stall_start) / 1000000);
-]=] ctrl_source "${ctrl_source}")
+]=]
+        "Pinned nvhost_ctrl stall changed")
     write_derived("${PORT_BUILD_DIR}/nvhost_ctrl.cpp" "#include <cstdio>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${ctrl_source}")
     list(REMOVE_ITEM core_sources "hle/service/nvdrv/devices/nvhost_ctrl.cpp")
     list(APPEND core_sources "${PORT_BUILD_DIR}/nvhost_ctrl.cpp")
     set(producer_old "        Status status = WaitForFreeSlotThenRelock(async, &found, &return_flags, lock);")
-    string(FIND "${producer_source}" "${producer_old}" producer_at)
-    if(producer_at LESS 0)
-        message(FATAL_ERROR "Pinned buffer queue dequeue changed")
-    endif()
-    string(REPLACE "${producer_old}" "        const auto dequeue_start = ::Eden::Performance::NowNs();\n${producer_old}\n        ::Eden::Performance::AddSince(::Eden::Performance::guest_dequeue_wait, dequeue_start);" producer_source "${producer_source}")
+    eden_patch(producer_source "${producer_old}"
+        "        const auto dequeue_start = ::Eden::Performance::NowNs();\n${producer_old}\n        ::Eden::Performance::AddSince(::Eden::Performance::guest_dequeue_wait, dequeue_start);"
+        "Pinned buffer queue dequeue changed")
     write_derived("${PORT_BUILD_DIR}/buffer_queue_producer.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${producer_source}")
     list(REMOVE_ITEM core_sources "hle/service/nvnflinger/buffer_queue_producer.cpp")
     list(APPEND core_sources "${PORT_BUILD_DIR}/buffer_queue_producer.cpp")
     # Guest asset streaming: time and bytes of fsp-srv IFile/IStorage backend reads.
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_file.cpp" fs_file_source)
     set(fs_file_old "    R_RETURN(\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size));")
-    string(FIND "${fs_file_source}" "${fs_file_old}" fs_file_at)
-    if(fs_file_at LESS 0)
-        message(FATAL_ERROR "Pinned IFile::Read changed")
-    endif()
-    string(REPLACE "${fs_file_old}" "    const auto fs_start = ::Eden::Performance::NowNs();\n    const Result fs_result =\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);\n    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_file, fs_start);\n    ::Eden::Performance::guest_fs_file_bytes.fetch_add(static_cast<unsigned long long>(*out_size.Get()), std::memory_order_relaxed);\n    // Few per boot (save data): every read with its result.\n    LOG_WARNING(Service_FS, \"EDEN_FS_FILE_READ offset={:#x} size={} read={} result={:#x} ns={}\", offset, size, *out_size.Get(), fs_result.raw, ::Eden::Performance::NowNs() - fs_start);\n    R_RETURN(fs_result);" fs_file_source "${fs_file_source}")
+    eden_patch(fs_file_source "${fs_file_old}"
+        "    const auto fs_start = ::Eden::Performance::NowNs();\n    const Result fs_result =\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);\n    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_file, fs_start);\n    ::Eden::Performance::guest_fs_file_bytes.fetch_add(static_cast<unsigned long long>(*out_size.Get()), std::memory_order_relaxed);\n    // Few per boot (save data): every read with its result.\n    LOG_WARNING(Service_FS, \"EDEN_FS_FILE_READ offset={:#x} size={} read={} result={:#x} ns={}\", offset, size, *out_size.Get(), fs_result.raw, ::Eden::Performance::NowNs() - fs_start);\n    R_RETURN(fs_result);"
+        "Pinned IFile::Read changed")
     write_derived("${PORT_BUILD_DIR}/fs_i_file.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${fs_file_source}")
     list(REMOVE_ITEM core_sources "hle/service/filesystem/fsp/fs_i_file.cpp")
     list(APPEND core_sources "${PORT_BUILD_DIR}/fs_i_file.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_storage.cpp" fs_storage_source)
     set(fs_storage_old "    backend->Read(out_bytes.data(), length, offset);")
-    string(FIND "${fs_storage_source}" "${fs_storage_old}" fs_storage_at)
-    if(fs_storage_at LESS 0)
-        message(FATAL_ERROR "Pinned IStorage::Read changed")
-    endif()
+    eden_require(fs_storage_source "${fs_storage_old}" "Pinned IStorage::Read changed")
     # The pinned handler ignores the backend's byte count and reports success; report any
     # short storage read (the guest would get stale buffer bytes).
     string(REPLACE "${fs_storage_old}" "    const auto fs_start = ::Eden::Performance::NowNs();\n    const auto fs_read = backend->Read(out_bytes.data(), length, offset);\n    if (fs_read != static_cast<std::size_t>(length))\n        LOG_ERROR(Service_FS, \"EDEN_FS_SHORT_STORAGE offset={:#x} length={} read={} size={}\", offset, length, fs_read, backend->GetSize());\n    ::Eden::Performance::AddSince(::Eden::Performance::guest_fs_storage, fs_start);\n    ::Eden::Performance::guest_fs_storage_bytes.fetch_add(static_cast<unsigned long long>(length), std::memory_order_relaxed);" fs_storage_source "${fs_storage_source}")
@@ -1163,12 +1056,9 @@ if(EDEN_DEV_PROFILE)
             set(call_expression "backend->GetEntryType(&vfs_entry_type, FileSys::Path(path->str))")
         endif()
         set(call_old "    R_TRY(${call_expression});")
-        string(FIND "${fs_system_source}" "${call_old}" call_at)
-        if(call_at LESS 0)
-            message(FATAL_ERROR "Pinned IFileSystem ${call_kind} request changed")
-        endif()
-        string(REPLACE "${call_old}" "    const Result fs_open_result = ${call_expression};\n    LOG_WARNING(Service_FS, \"EDEN_FS_OPEN kind=${call_kind} path={} result={:#x}\", path->str, fs_open_result.raw);\n    R_TRY(fs_open_result);"
-            fs_system_source "${fs_system_source}")
+        eden_patch(fs_system_source "${call_old}"
+            "    const Result fs_open_result = ${call_expression};\n    LOG_WARNING(Service_FS, \"EDEN_FS_OPEN kind=${call_kind} path={} result={:#x}\", path->str, fs_open_result.raw);\n    R_TRY(fs_open_result);"
+            "Pinned IFileSystem ${call_kind} request changed")
     endforeach()
     write_derived("${PORT_BUILD_DIR}/fs_i_filesystem.cpp" "${fs_system_source}")
     list(REMOVE_ITEM core_sources "hle/service/filesystem/fsp/fs_i_filesystem.cpp")
@@ -1180,11 +1070,9 @@ if(EDEN_DEV_PROFILE)
     # svcSendSyncRequest latency (queueing behind other requests included).
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/service.cpp" hle_source)
     foreach(hle_call "        InvokeRequest(ctx);" "            InvokeRequestTipc(ctx);")
-        string(FIND "${hle_source}" "${hle_call}" hle_at)
-        if(hle_at LESS 0)
-            message(FATAL_ERROR "Pinned HLE request dispatch changed")
-        endif()
-        string(REPLACE "${hle_call}" "        {\n            const auto hle_start = ::Eden::Performance::NowNs();\n${hle_call}\n            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n        }" hle_source "${hle_source}")
+        eden_patch(hle_source "${hle_call}"
+            "        {\n            const auto hle_start = ::Eden::Performance::NowNs();\n${hle_call}\n            ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);\n        }"
+            "Pinned HLE request dispatch changed")
     endforeach()
     # Named-path filesystem requests (save data): the requesting guest thread and its
     # return chain, from its context saved at svcSendSyncRequest (boot-race probe).
@@ -1196,10 +1084,7 @@ if(EDEN_DEV_PROFILE)
     list(APPEND core_sources "${PORT_BUILD_DIR}/hle_service.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/svc/svc_ipc.cpp" ipc_source)
     set(ipc_old "    R_RETURN(session->SendSyncRequest(kernel, message, buffer_size));")
-    string(FIND "${ipc_source}" "${ipc_old}" ipc_at)
-    if(ipc_at LESS 0)
-        message(FATAL_ERROR "Pinned SendSyncRequest changed")
-    endif()
+    eden_require(ipc_source "${ipc_old}" "Pinned SendSyncRequest changed")
     # Which guest thread is waiting, not only how long the waits summed to: a frame held up by one
     # thread and a frame with a dozen idle helpers reporting the same total look identical without
     # this, and only one of them can be costing the frame (performance.h).
@@ -1225,12 +1110,9 @@ endif()
 file(READ "${PROJECT_SOURCE_DIR}/src/core/memory.cpp" arena_source)
 # An unmap zeroes the entries directly: zero the JIT's direct values first (jit-page-table.cmake).
 set(unmap_old "            page_table.entries.ZeroRegion(base, end);\n")
-string(FIND "${arena_source}" "${unmap_old}" unmap_at)
-if(unmap_at LESS 0)
-    message(FATAL_ERROR "Pinned page-table unmap changed")
-endif()
-string(REPLACE "${unmap_old}" "            if (const auto mirror = page_table.entries.mirror_index; mirror != 0)\n                page_table.entries.ZeroRegion(base + mirror, end + mirror);\n${unmap_old}"
-    arena_source "${arena_source}")
+eden_patch(arena_source "${unmap_old}"
+    "            if (const auto mirror = page_table.entries.mirror_index; mirror != 0)\n                page_table.entries.ZeroRegion(base + mirror, end + mirror);\n${unmap_old}"
+    "Pinned page-table unmap changed")
 # Development: guest writes to GPU-tracked pages in detail (performance.h CpuWriteDetail).
 set(tracked_old [=[        gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
             auto& current_area = rasterizer_write_areas[core];
@@ -1276,22 +1158,16 @@ set(collect_new [=[                if (do_collection) {
                 }
 ]=])
 foreach(pair IN ITEMS tracked collect)
-    string(FIND "${arena_source}" "${${pair}_old}" pair_at)
-    if(pair_at LESS 0)
-        message(FATAL_ERROR "Pinned HandleRasterizerWrite changed (${pair})")
-    endif()
-    string(REPLACE "${${pair}_old}" "${${pair}_new}" arena_source "${arena_source}")
+    eden_patch(arena_source "${${pair}_old}" "${${pair}_new}"
+        "Pinned HandleRasterizerWrite changed (${pair})")
 endforeach()
 string(PREPEND arena_source "#include \"${EDEN_PORT_DIR}/performance.h\"\n")
 if(EDEN_A32_FASTMEM)
     # The window spans 4 GiB: only 32-bit applications get it as their fastmem arena.
     set(arena_old "        if (process.IsApplication() && Settings::IsFastmemEnabled()) {")
-    string(FIND "${arena_source}" "${arena_old}" arena_at)
-    if(arena_at LESS 0)
-        message(FATAL_ERROR "Pinned fastmem arena selection changed")
-    endif()
-    string(REPLACE "${arena_old}" "        if (process.IsApplication() && !process.Is64Bit() && Settings::IsFastmemEnabled()) {"
-        arena_source "${arena_source}")
+    eden_patch(arena_source "${arena_old}"
+        "        if (process.IsApplication() && !process.Is64Bit() && Settings::IsFastmemEnabled()) {"
+        "Pinned fastmem arena selection changed")
 endif()
 write_derived("${PORT_BUILD_DIR}/memory.cpp" "${arena_source}")
 list(REMOVE_ITEM core_sources "memory.cpp")
@@ -1304,10 +1180,7 @@ list(APPEND core_sources "${PORT_BUILD_DIR}/memory.cpp")
 # module page out of 16 KiB phase with its backing, and module chunks could not alias.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/loader/deconstructed_rom_directory.cpp" aslr_source)
 set(aslr_old "((::Settings::values.rng_seed_enabled.GetValue()\n        ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;")
-string(FIND "${aslr_source}" "${aslr_old}" aslr_at)
-if(aslr_at LESS 0)
-    message(FATAL_ERROR "Pinned code ASLR offset changed")
-endif()
+eden_require(aslr_source "${aslr_old}" "Pinned code ASLR offset changed")
 if(EDEN_A32_FASTMEM)
     set(aslr_steps "<< 14) & 0xffc000")
 else()
@@ -1324,11 +1197,9 @@ list(APPEND core_sources "${PORT_BUILD_DIR}/deconstructed_rom_directory.cpp")
 # NACP fields Eden defaults when the metadata is missing.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/am/service/application_functions.cpp" app_functions_source)
 set(app_functions_old "    auto const seed = res.first->raw.seed_for_pseudo_device_id;")
-string(FIND "${app_functions_source}" "${app_functions_old}" app_functions_at)
-if(app_functions_at LESS 0)
-    message(FATAL_ERROR "Pinned GetPseudoDeviceId changed")
-endif()
-string(REPLACE "${app_functions_old}" "    auto const seed = res.first != nullptr ? res.first->raw.seed_for_pseudo_device_id : u64_le{0};" app_functions_source "${app_functions_source}")
+eden_patch(app_functions_source "${app_functions_old}"
+    "    auto const seed = res.first != nullptr ? res.first->raw.seed_for_pseudo_device_id : u64_le{0};"
+    "Pinned GetPseudoDeviceId changed")
 write_derived("${PORT_BUILD_DIR}/application_functions.cpp" "${app_functions_source}")
 list(REMOVE_ITEM core_sources "hle/service/am/service/application_functions.cpp")
 list(APPEND core_sources "${PORT_BUILD_DIR}/application_functions.cpp")
@@ -1345,12 +1216,9 @@ string(REPLACE "        if (app_loader->ReadProgramId(program_id) != Loader::Res
 string(REPLACE "GameSettings::LoadOverrides(program_id," "GameSettings::LoadOverrides(params.program_id," system_source "${system_source}")
 # Join callbacks before their service-owned targets can be destroyed.
 set(old_audio_shutdown "        stop_event.request_stop();")
-string(FIND "${system_source}" "${old_audio_shutdown}" audio_shutdown_offset)
-if(audio_shutdown_offset LESS 0)
-    message(FATAL_ERROR "Pinned service shutdown changed; review audio callback lifetime.")
-endif()
-string(REPLACE "${old_audio_shutdown}"
-    "        if (audio_core) audio_core->Shutdown();\n${old_audio_shutdown}" system_source "${system_source}")
+eden_patch(system_source "${old_audio_shutdown}"
+    "        if (audio_core) audio_core->Shutdown();\n${old_audio_shutdown}"
+    "Pinned service shutdown changed; review audio callback lifetime.")
 # Kernel intrusive lists refer into DeviceMemory even during failed Load unwind.
 # Declare the backing first so reverse member destruction releases it last.
 string(REPLACE "    std::optional<Core::DeviceMemory> device_memory;\n" "" system_source "${system_source}")
@@ -1405,11 +1273,8 @@ if(PS5_NATIVE)
     // BSS belongs in guest memory, not a second almost-2-GiB heap buffer.
     codeset.memory.reserve(full_image ? final_size : initialized_size + argument_size);
     codeset.memory.resize(initialized_size);]=])
-    string(FIND "${nso_source}" "${old_nso_image}" nso_offset)
-    if(nso_offset LESS 0)
-        message(FATAL_ERROR "Pinned NSO loader changed")
-    endif()
-    string(REPLACE "${old_nso_image}" "${new_nso_image}" nso_source "${nso_source}")
+    eden_patch(nso_source "${old_nso_image}" "${new_nso_image}"
+        "Pinned NSO loader changed")
     string(REPLACE "    codeset.memory.resize(image_size);" "    if (full_image) codeset.memory.resize(image_size);" nso_source "${nso_source}")
     string(REPLACE "    const auto name = nso_file.GetName();\n    if (pm && (pm->HasNSOPatch(nso_header.build_id, name) || Settings::values.dump_nso)) {"
         "    if (patched || full_image) {" nso_source "${nso_source}")
@@ -1457,11 +1322,7 @@ if(PS5_NATIVE)
                 );
             }
 ]=])
-    string(FIND "${nso_source}" "${old_nso_segment}" nso_segment_at)
-    if(nso_segment_at LESS 0)
-        message(FATAL_ERROR "Pinned NSO segment decoding changed")
-    endif()
-    string(REPLACE "${old_nso_segment}" [=[            if (nso_header.IsSegmentCompressed(i)) {
+    eden_patch(nso_source "${old_nso_segment}" [=[            if (nso_header.IsSegmentCompressed(i)) {
                 if (nso_header.IsZBICCompressed()) {
                     const int r = Common::Compression::DecompressDataZBIC(
                         std::span<u8>{destination, nso_header.segments[i].size},
@@ -1473,7 +1334,8 @@ if(PS5_NATIVE)
                     if (r != int(nso_header.segments[i].size)) return std::nullopt;
                 }
             }
-]=] nso_source "${nso_source}")
+]=]
+        "Pinned NSO segment decoding changed")
     # Cheats address the game's main module. Eden registers a cheat list for every module that
     # has one, and the last registration wins: a cheat file without a build ID in its name
     # (mods/<title ID>/cheat_<name>.txt) matches every module, so its cheats were applied
@@ -1497,11 +1359,8 @@ if(PS5_NATIVE)
             system.RegisterCheatList(process, std::move(cheat_list), nso_header.build_id, load_base,
                                      image_size);
         }]=])
-    string(FIND "${nso_source}" "${old_nso_cheats}" nso_cheats_offset)
-    if(nso_cheats_offset LESS 0)
-        message(FATAL_ERROR "Pinned NSO cheat registration changed")
-    endif()
-    string(REPLACE "${old_nso_cheats}" "${new_nso_cheats}" nso_source "${nso_source}")
+    eden_patch(nso_source "${old_nso_cheats}" "${new_nso_cheats}"
+        "Pinned NSO cheat registration changed")
     string(PREPEND nso_source "#include <cstdio>\n")
     write_derived("${PORT_BUILD_DIR}/nso.cpp" "${nso_source}")
     list(REMOVE_ITEM core_sources loader/nso.cpp)
@@ -1639,11 +1498,8 @@ set(compose_old "    for (auto& [display_id, manager] : m_vsync_managers) {
         m_container.ComposeOnDisplay(&m_swap_interval, &m_compose_speed_scale, display_id);
         manager.SignalVsync(m_system.Kernel());
     }")
-string(FIND "${conductor_source}" "${compose_old}" compose_at)
-if(compose_at LESS 0)
-    message(FATAL_ERROR "Pinned VI conductor composition loop changed")
-endif()
-string(REPLACE "${compose_old}" "    if (const int compose_delay = ::Eden::Performance::compose_delay_us.load(std::memory_order_relaxed);
+eden_patch(conductor_source "${compose_old}"
+    "    if (const int compose_delay = ::Eden::Performance::compose_delay_us.load(std::memory_order_relaxed);
         compose_delay > 0 && m_system.IsMulticore()) {
         for (auto& [display_id, manager] : m_vsync_managers) {
             manager.SignalVsync(m_system.Kernel());
@@ -1654,7 +1510,8 @@ string(REPLACE "${compose_old}" "    if (const int compose_delay = ::Eden::Perfo
         }
         return;
     }
-${compose_old}" conductor_source "${conductor_source}")
+${compose_old}"
+    "Pinned VI conductor composition loop changed")
 string(PREPEND conductor_source "#include \"${EDEN_PORT_DIR}/display_refresh.h\"\n#include <thread>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n")
 eden_patch(conductor_source
     "    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);\n    return static_cast<s64>(speed_scale * (1000000000.f / effective_fps));"
@@ -1712,21 +1569,15 @@ string(REPLACE "    void Free(T* obj) {\n        BaseHeap::Free(obj);"
     "    void Free(T* obj) {\n        std::destroy_at(obj);\n        BaseHeap::Free(obj);" slab_source "${slab_source}")
 # The slab heap's lock and a thread's context guard stay spin locks (headless/kernel_spin_lock.h).
 set(slab_lock "    std::mutex m_lock;\n")
-string(FIND "${slab_source}" "${slab_lock}" slab_lock_at)
-if(slab_lock_at LESS 0)
-    message(FATAL_ERROR "Pinned slab heap lock changed")
-endif()
-string(REPLACE "${slab_lock}" "    ::Eden::KernelSpinLock m_lock;\n" slab_source "${slab_source}")
+eden_patch(slab_source "${slab_lock}" "    ::Eden::KernelSpinLock m_lock;\n"
+    "Pinned slab heap lock changed")
 string(PREPEND slab_source "#include \"${EDEN_PORT_DIR}/kernel_spin_lock.h\"\n")
 write_derived("${PORT_BUILD_DIR}/include/${slab_header}" "${slab_source}")
 set(thread_header "core/hle/kernel/k_thread.h")
 file(READ "${PROJECT_SOURCE_DIR}/src/${thread_header}" thread_source)
 set(thread_guard "    std::mutex m_context_guard{};\n")
-string(FIND "${thread_source}" "${thread_guard}" thread_guard_at)
-if(thread_guard_at LESS 0)
-    message(FATAL_ERROR "Pinned thread context guard changed")
-endif()
-string(REPLACE "${thread_guard}" "    ::Eden::KernelSpinLock m_context_guard{};\n" thread_source "${thread_source}")
+eden_patch(thread_source "${thread_guard}" "    ::Eden::KernelSpinLock m_context_guard{};\n"
+    "Pinned thread context guard changed")
 string(PREPEND thread_source "#include \"${EDEN_PORT_DIR}/kernel_spin_lock.h\"\n")
 write_derived("${PORT_BUILD_DIR}/include/${thread_header}" "${thread_source}")
 
@@ -1750,11 +1601,9 @@ write_derived("${PORT_BUILD_DIR}/include/${worker_header}" "${worker_source}")
 # scheduler lock postpones that wait until its stack-owned queue is already gone.
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_thread.cpp" thread_source)
 set(old_finish "        // Acquire the scheduler lock.\n        KScopedSchedulerLock sl{kernel};\n\n        // Signal.\n        m_signaled = true;\n        KSynchronizationObject::NotifyAvailable(kernel);\n\n        // Close the thread.\n        this->Close(kernel);")
-string(FIND "${thread_source}" "${old_finish}" finish_offset)
-if(finish_offset LESS 0)
-    message(FATAL_ERROR "Pinned thread termination changed; review finalization lock scope.")
-endif()
-string(REPLACE "${old_finish}" "        {\n            KScopedSchedulerLock sl{kernel};\n            m_signaled = true;\n            KSynchronizationObject::NotifyAvailable(kernel);\n        }\n\n        // Finalization may block; scheduling must be enabled here.\n        this->Close(kernel);" thread_source "${thread_source}")
+eden_patch(thread_source "${old_finish}"
+    "        {\n            KScopedSchedulerLock sl{kernel};\n            m_signaled = true;\n            KSynchronizationObject::NotifyAvailable(kernel);\n        }\n\n        // Finalization may block; scheduling must be enabled here.\n        this->Close(kernel);"
+    "Pinned thread termination changed; review finalization lock scope.")
 
 # Which guest thread was blocked, on what, and for how long. A core with nothing to run reads the
 # same whether its thread is asleep until a timeout or waiting on something only the GPU thread can
@@ -1767,11 +1616,7 @@ set(wait_begin [=[    void KThread::BeginWait(KernelCore& kernel, KThreadQueue* 
         // Set our wait queue.
         m_wait_queue = queue;
     }]=])
-string(FIND "${thread_source}" "${wait_begin}" wait_begin_at)
-if(wait_begin_at LESS 0)
-    message(FATAL_ERROR "Pinned KThread::BeginWait changed")
-endif()
-string(REPLACE "${wait_begin}" [=[    void KThread::BeginWait(KernelCore& kernel, KThreadQueue* queue) {
+eden_patch(thread_source "${wait_begin}" [=[    void KThread::BeginWait(KernelCore& kernel, KThreadQueue* queue) {
         // Set our state as waiting.
         this->SetState(kernel, ThreadState::Waiting);
 
@@ -1783,18 +1628,15 @@ string(REPLACE "${wait_begin}" [=[    void KThread::BeginWait(KernelCore& kernel
         // Counted in development builds only (performance.h, dev_marks).
         if (::Eden::Performance::dev_marks.load(std::memory_order_relaxed))
             ::Eden::Performance::WaitBegin(GetThreadId(), ::Eden::Performance::NowNs());
-    }]=] thread_source "${thread_source}")
+    }]=]
+    "Pinned KThread::BeginWait changed")
 
 set(wait_end [=[    void KThread::SetState(KernelCore& kernel, ThreadState state) {
         KScopedSchedulerLock sl{kernel};
         // Clear debugging state
         this->SetWaitReasonForDebugging({});
         const ThreadState old_state = m_thread_state.load(std::memory_order_relaxed);]=])
-string(FIND "${thread_source}" "${wait_end}" wait_end_at)
-if(wait_end_at LESS 0)
-    message(FATAL_ERROR "Pinned KThread::SetState changed")
-endif()
-string(REPLACE "${wait_end}" [=[    void KThread::SetState(KernelCore& kernel, ThreadState state) {
+eden_patch(thread_source "${wait_end}" [=[    void KThread::SetState(KernelCore& kernel, ThreadState state) {
         KScopedSchedulerLock sl{kernel};
         // Close any wait this thread was under. SetState is the only place the reason is cleared,
         // so reading it here attributes the wait to the reason it ran under (performance.h).
@@ -1815,7 +1657,8 @@ string(REPLACE "${wait_end}" [=[    void KThread::SetState(KernelCore& kernel, T
         if (marks && (old_state & ThreadState::Mask) != ThreadState::Runnable &&
             (state & ThreadState::Mask) == ThreadState::Runnable) {
             ::Eden::Performance::NoteRunnable(GetThreadId(), ::Eden::Performance::NowNs());
-        }]=] thread_source "${thread_source}")
+        }]=]
+    "Pinned KThread::SetState changed")
 
 write_derived("${PORT_BUILD_DIR}/k_thread.cpp" "#include \"${EDEN_PORT_DIR}/performance.h\"\n${thread_source}")
 get_target_property(core_sources core SOURCES)
@@ -1835,11 +1678,7 @@ set(page_free_old [=[        // Get physical pages.
         // Free the pages.
         pg.CloseAndReset(m_system.Kernel());
     };]=])
-string(FIND "${page_table_source}" "${page_free_old}" page_free_at)
-if(page_free_at LESS 0)
-    message(FATAL_ERROR "Pinned page table finalization changed")
-endif()
-string(REPLACE "${page_free_old}" [=[        // The memory manager is recreated after a kernel shutdown.
+eden_patch(page_table_source "${page_free_old}" [=[        // The memory manager is recreated after a kernel shutdown.
         if (m_system.Kernel().IsShuttingDown()) {
             return;
         }
@@ -1850,7 +1689,8 @@ string(REPLACE "${page_free_old}" [=[        // The memory manager is recreated 
 
         // Free the pages.
         pg.CloseAndReset(m_system.Kernel());
-    };]=] page_table_source "${page_table_source}")
+    };]=]
+    "Pinned page table finalization changed")
 write_derived("${PORT_BUILD_DIR}/k_page_table_base.cpp" "${page_table_source}")
 get_target_property(page_table_core_sources core SOURCES)
 list(REMOVE_ITEM page_table_core_sources hle/kernel/k_page_table_base.cpp)
@@ -1864,13 +1704,9 @@ file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/kernel.cpp" kernel_source)
 # the pools, as soon as the kernel knows where the pools are and before its first write (the
 # slab heaps). A pool's pages follow when they are handed out (k_memory_manager.cpp below).
 set(guest_backing_site "        DeriveInitialMemoryLayout();\n        Init::InitializeSlabHeaps(system, *memory_layout);")
-string(FIND "${kernel_source}" "${guest_backing_site}" guest_backing_at)
-if(guest_backing_at LESS 0)
-    message(FATAL_ERROR "Pinned kernel start changed; review where the guest's memory is backed.")
-endif()
-string(REPLACE "${guest_backing_site}"
+eden_patch(kernel_source "${guest_backing_site}"
     "        DeriveInitialMemoryLayout();\n        for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {\n            const u64 dram = Core::DramMemoryMap::Base;\n            if (region.IsDerivedFrom(KMemoryRegionType_DramUserPool) || region.GetLastAddress() < dram) continue;\n            const u64 start = std::max<u64>(region.GetAddress(), dram);\n            ::Common::CommitGuestMemory(start - dram, region.GetLastAddress() - start + 1);\n        }\n        Init::InitializeSlabHeaps(system, *memory_layout);"
-    kernel_source "${kernel_source}")
+    "Pinned kernel start changed; review where the guest's memory is backed.")
 string(PREPEND kernel_source "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_memory_manager.cpp" pool_source)
 string(PREPEND pool_source "#include <cstddef>\n#include <cstdint>\nimport common.memory;\n")
@@ -1892,23 +1728,15 @@ string(REPLACE "${group_site}"
 # where the slot still shows the zero block is left alone, and pages the guest's kernel frees
 # give whole slots back.
 set(optimized_fill_site "            std::memset(ptr + offset * PageSize, fill_pattern, PageSize);")
-string(FIND "${pool_source}" "${optimized_fill_site}" optimized_fill_at)
-if(optimized_fill_at LESS 0)
-    message(FATAL_ERROR "Pinned optimized allocation fill changed; review the guest memory service.")
-endif()
-string(REPLACE "${optimized_fill_site}"
+eden_patch(pool_source "${optimized_fill_site}"
     "            ::Common::FillGuestMemory(ptr + offset * PageSize, fill_pattern, PageSize);"
-    pool_source "${pool_source}")
+    "Pinned optimized allocation fill changed; review the guest memory service.")
 write_derived("${PORT_BUILD_DIR}/k_memory_manager.cpp" "${pool_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/kernel/k_page_heap.cpp" page_heap_source)
 set(page_heap_free_site "void KPageHeap::Free(KPhysicalAddress addr, size_t num_pages) {\n    // Freeing no pages is a no-op.\n    if (num_pages == 0) {\n        return;\n    }\n")
-string(FIND "${page_heap_source}" "${page_heap_free_site}" page_heap_free_at)
-if(page_heap_free_at LESS 0)
-    message(FATAL_ERROR "Pinned page heap free changed; review the guest memory service.")
-endif()
-string(REPLACE "${page_heap_free_site}"
+eden_patch(page_heap_source "${page_heap_free_site}"
     "${page_heap_free_site}    ::Common::GuestMemoryFreed(GetInteger(addr) - Core::DramMemoryMap::Base, num_pages * PageSize);\n"
-    page_heap_source "${page_heap_source}")
+    "Pinned page heap free changed; review the guest memory service.")
 string(PREPEND page_heap_source "#include <cstddef>\n#include <cstdint>\n#include \"core/device_memory.h\"\nimport common.memory;\n")
 write_derived("${PORT_BUILD_DIR}/k_page_heap.cpp" "${page_heap_source}")
 get_target_property(pool_core_sources core SOURCES)
@@ -2238,12 +2066,9 @@ endif()
 # player's left and right vibration to the PS5 controller engine (headless/pad.cpp).
 file(READ "${PROJECT_SOURCE_DIR}/src/hid_core/frontend/emulated_controller.cpp" controller_source)
 set(rumble_outputs "    output_params[LeftIndex] = left_joycon;\n    output_params[RightIndex] = right_joycon;\n")
-string(FIND "${controller_source}" "${rumble_outputs}" rumble_outputs_at)
-if(rumble_outputs_at LESS 0)
-    message(FATAL_ERROR "Pinned controller output parameters changed")
-endif()
-string(REPLACE "${rumble_outputs}" "${rumble_outputs}    if (output_params[LeftIndex].Get(\"engine\", \"\").empty()) {\n        const auto rumble_port = std::to_string(Service::HID::NpadIdTypeToIndex(npad_id_type));\n        output_params[LeftIndex] = Common::ParamPackage{\"engine:virtual_gamepad,port:\" + rumble_port + \",pad:1\"};\n        output_params[RightIndex] = Common::ParamPackage{\"engine:virtual_gamepad,port:\" + rumble_port + \",pad:2\"};\n    }\n"
-    controller_source "${controller_source}")
+eden_patch(controller_source "${rumble_outputs}"
+    "${rumble_outputs}    if (output_params[LeftIndex].Get(\"engine\", \"\").empty()) {\n        const auto rumble_port = std::to_string(Service::HID::NpadIdTypeToIndex(npad_id_type));\n        output_params[LeftIndex] = Common::ParamPackage{\"engine:virtual_gamepad,port:\" + rumble_port + \",pad:1\"};\n        output_params[RightIndex] = Common::ParamPackage{\"engine:virtual_gamepad,port:\" + rumble_port + \",pad:2\"};\n    }\n"
+    "Pinned controller output parameters changed")
 write_derived("${PORT_BUILD_DIR}/emulated_controller.cpp" "#include <string>\n${controller_source}")
 get_target_property(controller_sources hid_core SOURCES)
 list(FILTER controller_sources EXCLUDE REGEX "(^|/)emulated_controller\\.cpp$")
@@ -2256,24 +2081,16 @@ set_property(TARGET hid_core PROPERTY SOURCES "${controller_sources}")
 # started (seen on the console: page fault in NPad::ControllerUpdate from the pad thread).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/hid/resources/npad/npad.cpp" npad_source)
 set(npad_update "        auto& controller = controller_data[aruid_index][controller_idx];\n        const auto is_connected = controller.device->IsConnected();")
-string(FIND "${npad_source}" "${npad_update}" npad_update_at)
-if(npad_update_at LESS 0)
-    message(FATAL_ERROR "Pinned NPad controller update changed")
-endif()
-string(REPLACE "${npad_update}"
+eden_patch(npad_source "${npad_update}"
     "        auto& controller = controller_data[aruid_index][controller_idx];\n        if (controller.device == nullptr) {\n            continue;  // ProsperoEden: this applet resource is not activated yet\n        }\n        const auto is_connected = controller.device->IsConnected();"
-    npad_source "${npad_source}")
+    "Pinned NPad controller update changed")
 # Since 67bada77 the NPad registers its controller callbacks in its constructor, before the HID
 # service hands it an applet resource: a motion sample from the pad thread in that window called
 # through the null resource (page fault in NPad::ControllerUpdate at boot, seen on the console).
 set(npad_entry "void NPad::ControllerUpdate(Kernel::KernelCore& kernel, Core::HID::ControllerTriggerType type, std::size_t controller_idx) {\n")
-string(FIND "${npad_source}" "${npad_entry}" npad_entry_at)
-if(npad_entry_at LESS 0)
-    message(FATAL_ERROR "Pinned NPad::ControllerUpdate changed")
-endif()
-string(REPLACE "${npad_entry}"
+eden_patch(npad_source "${npad_entry}"
     "${npad_entry}    if (applet_resource_holder.applet_resource == nullptr) {\n        return;  // ProsperoEden: the HID service has not set this NPad up yet\n    }\n"
-    npad_source "${npad_source}")
+    "Pinned NPad::ControllerUpdate changed")
 write_derived("${PORT_BUILD_DIR}/npad.cpp" "${npad_source}")
 get_target_property(npad_sources core SOURCES)
 list(FILTER npad_sources EXCLUDE REGEX "(^|/)npad\\.cpp$")
@@ -2309,11 +2126,9 @@ write_derived("${PORT_BUILD_DIR}/sink_stream.cpp" "#include <stdexcept>\n${strea
 # A bitfield expression yields 0/1, so explicitly restore the SRC flag's bit position.
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/renderer/voice/voice_info.cpp" voice_source)
 set(old_voice_flag "flags |= u16(params.flags.IsVoicePitchAndSrcSkippedSupported);")
-string(FIND "${voice_source}" "${old_voice_flag}" voice_flag_offset)
-if(voice_flag_offset LESS 0)
-    message(FATAL_ERROR "Pinned voice flag assignment changed; review the correction.")
-endif()
-string(REPLACE "${old_voice_flag}" "flags |= u16(params.flags.IsVoicePitchAndSrcSkippedSupported) << 1;" voice_source "${voice_source}")
+eden_patch(voice_source "${old_voice_flag}"
+    "flags |= u16(params.flags.IsVoicePitchAndSrcSkippedSupported) << 1;"
+    "Pinned voice flag assignment changed; review the correction.")
 write_derived("${PORT_BUILD_DIR}/voice_info.cpp" "${voice_source}")
 get_target_property(audio_sources audio_core SOURCES)
 list(REMOVE_ITEM audio_sources sink/sink_details.cpp sink/sink_stream.cpp renderer/voice/voice_info.cpp)
@@ -2459,11 +2274,8 @@ file(REMOVE "${PORT_BUILD_DIR}/include/video_core/buffer_cache/buffer_cache_base
 # C++ members are destroyed in reverse declaration order.
 file(READ "${PROJECT_SOURCE_DIR}/src/video_core/gpu.cpp" gpu_source)
 set(gpu_first_members ": system{system_}\n        , gpu_thread{system_}")
-string(FIND "${gpu_source}" "${gpu_first_members}" gpu_first_members_at)
-if(gpu_first_members_at LESS 0)
-    message(FATAL_ERROR "Pinned GPU member order changed")
-endif()
-string(REPLACE "${gpu_first_members}" ": system{system_}" gpu_source "${gpu_source}")
+eden_patch(gpu_source "${gpu_first_members}" ": system{system_}"
+    "Pinned GPU member order changed")
 string(REPLACE ", is_async{is_async_}" ", is_async{is_async_}\n        , gpu_thread{system_}" gpu_source "${gpu_source}")
 string(REPLACE "    // Destruction of thread must be done before all (non trivial)\n    // previous members has been destroyed\n    VideoCommon::GPUThread::ThreadManager gpu_thread;\n" "" gpu_source "${gpu_source}")
 string(REPLACE "    u64 pending_composite_fence{};" "    u64 pending_composite_fence{};\n    VideoCommon::GPUThread::ThreadManager gpu_thread;" gpu_source "${gpu_source}")
@@ -2479,12 +2291,9 @@ if(EDEN_PS5_OPENGL)
         # Retain the upstream NVIDIA workaround on all other builds.
         file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_query_cache.cpp" query_source)
         set(query_slice "const bool slice_counter = WaitPending() && stream.IsEnabled();")
-        string(FIND "${query_source}" "${query_slice}" query_slice_offset)
-        if(query_slice_offset LESS 0)
-            message(FATAL_ERROR "Pinned query slicing workaround changed")
-        endif()
-        string(REPLACE "${query_slice}" "const bool slice_counter = false; // PS5: do not split cached query reads."
-            query_source "${query_source}")
+        eden_patch(query_source "${query_slice}"
+            "const bool slice_counter = false; // PS5: do not split cached query reads."
+            "Pinned query slicing workaround changed")
         write_derived("${PORT_BUILD_DIR}/gl_query_cache.cpp" "${query_source}")
         list(REMOVE_ITEM video_sources renderer_opengl/gl_query_cache.cpp)
         list(APPEND video_sources "${PORT_BUILD_DIR}/gl_query_cache.cpp")
@@ -2492,20 +2301,15 @@ if(EDEN_PS5_OPENGL)
     # Record actual guest draw submission, separately from the startup GL oracle.
     file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_rasterizer.cpp" rasterizer_source)
     set(draw_end "        }\n    });\n}\n\nvoid RasterizerOpenGL::DrawIndirect()")
-    string(FIND "${rasterizer_source}" "${draw_end}" draw_end_offset)
-    if(draw_end_offset LESS 0)
-        message(FATAL_ERROR "Pinned guest draw callback changed")
-    endif()
-    string(REPLACE "${draw_end}"
-        "        }\n        static unsigned traced_draws{};\n        if (traced_draws < 3) {\n            ++traced_draws;\n            LOG_INFO(Render_OpenGL, \"EDEN_GUEST_GL_DRAW count={} error={}\", traced_draws, glGetError());\n        }\n    });\n}\n\nvoid RasterizerOpenGL::DrawIndirect()" rasterizer_source "${rasterizer_source}")
+    eden_patch(rasterizer_source "${draw_end}"
+        "        }\n        static unsigned traced_draws{};\n        if (traced_draws < 3) {\n            ++traced_draws;\n            LOG_INFO(Render_OpenGL, \"EDEN_GUEST_GL_DRAW count={} error={}\", traced_draws, glGetError());\n        }\n    });\n}\n\nvoid RasterizerOpenGL::DrawIndirect()"
+        "Pinned guest draw callback changed")
     if(EDEN_DEV_PROFILE)
         file(READ "${PROJECT_SOURCE_DIR}/src/video_core/renderer_opengl/gl_texture_cache.cpp" texture_source)
         set(copy_end "dst_origin.y, dst_origin.z, region.width, region.height, region.depth);")
-        string(FIND "${texture_source}" "${copy_end}" copy_offset)
-        if(copy_offset LESS 0)
-            message(FATAL_ERROR "Pinned texture copy changed")
-        endif()
-        string(REPLACE "${copy_end}" "${copy_end}\n        static unsigned copy_errors = 0;\n        const GLenum copy_error = copy_errors < 8 ? glGetError() : GL_NO_ERROR;\n        if (copy_error && copy_errors++ < 8) {\n            GLint sw = 0, dw = 0;\n            glGetTextureLevelParameteriv(src_name, src_origin.level, GL_TEXTURE_WIDTH, &sw);\n            glGetTextureLevelParameteriv(dst_name, dst_origin.level, GL_TEXTURE_WIDTH, &dw);\n            std::printf(\"EDEN_DEV_COPY error=%x src=%u target=%x level=%d x=%d width=%d dst=%u target=%x level=%d x=%d width=%d extent=%dx%dx%d\\n\", copy_error, src_name, src_target, src_origin.level, src_origin.x, sw, dst_name, dst_target, dst_origin.level, dst_origin.x, dw, region.width, region.height, region.depth);\n        }" texture_source "${texture_source}")
+        eden_patch(texture_source "${copy_end}"
+            "${copy_end}\n        static unsigned copy_errors = 0;\n        const GLenum copy_error = copy_errors < 8 ? glGetError() : GL_NO_ERROR;\n        if (copy_error && copy_errors++ < 8) {\n            GLint sw = 0, dw = 0;\n            glGetTextureLevelParameteriv(src_name, src_origin.level, GL_TEXTURE_WIDTH, &sw);\n            glGetTextureLevelParameteriv(dst_name, dst_origin.level, GL_TEXTURE_WIDTH, &dw);\n            std::printf(\"EDEN_DEV_COPY error=%x src=%u target=%x level=%d x=%d width=%d dst=%u target=%x level=%d x=%d width=%d extent=%dx%dx%d\\n\", copy_error, src_name, src_target, src_origin.level, src_origin.x, sw, dst_name, dst_target, dst_origin.level, dst_origin.x, dw, region.width, region.height, region.depth);\n        }"
+            "Pinned texture copy changed")
         string(PREPEND texture_source "#include <cstdio>\n")
         write_derived("${PORT_BUILD_DIR}/gl_texture_cache.cpp" "${texture_source}")
         list(REMOVE_ITEM video_sources renderer_opengl/gl_texture_cache.cpp)
@@ -2550,22 +2354,16 @@ if(EDEN_PS5_OPENGL)
             "    void RunWorker(VideoCore::RendererBase&, Core::Frontend::GraphicsContext&, Tegra::Control::Scheduler&);\n    pthread_t thread{};\n    std::stop_source stop_source;\n    bool thread_joinable{};" gpu_thread_header "${gpu_thread_header}")
         file(READ "${PROJECT_SOURCE_DIR}/src/video_core/gpu_thread.cpp" gpu_worker)
         set(worker_start "void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context, Tegra::Control::Scheduler& scheduler) {\n    rasterizer = renderer.ReadRasterizer();\n    thread = std::jthread([&](std::stop_token stop_token) {")
-        string(FIND "${gpu_worker}" "${worker_start}" worker_start_offset)
-        if(worker_start_offset LESS 0)
-            message(FATAL_ERROR "Pinned GPU worker entry changed")
-        endif()
-        string(REPLACE "${worker_start}"
-            "void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context, Tegra::Control::Scheduler& scheduler) {\n    const auto stop_token = stop_source.get_token();" gpu_worker "${gpu_worker}")
+        eden_patch(gpu_worker "${worker_start}"
+            "void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context, Tegra::Control::Scheduler& scheduler) {\n    const auto stop_token = stop_source.get_token();"
+            "Pinned GPU worker entry changed")
         string(REPLACE "    });\n}" "}" gpu_worker "${gpu_worker}")
         string(REPLACE "thread.get_stop_token()" "stop_source.get_token()" gpu_worker "${gpu_worker}")
         string(REPLACE "ThreadManager::~ThreadManager() = default;" "ThreadManager::~ThreadManager() { Stop(); }" gpu_worker "${gpu_worker}")
         # Eden's own shutdown of its std::jthread worker: the worker here is a pthread, ended by Stop.
         set(worker_shutdown "void ThreadManager::NotifyShutdown() {\n    if (thread.joinable()) {\n        thread.request_stop();\n        thread.join();\n    }\n}")
-        string(FIND "${gpu_worker}" "${worker_shutdown}" worker_shutdown_at)
-        if(worker_shutdown_at LESS 0)
-            message(FATAL_ERROR "Pinned GPU worker shutdown changed")
-        endif()
-        string(REPLACE "${worker_shutdown}" "void ThreadManager::NotifyShutdown() { Stop(); }" gpu_worker "${gpu_worker}")
+        eden_patch(gpu_worker "${worker_shutdown}" "void ThreadManager::NotifyShutdown() { Stop(); }"
+            "Pinned GPU worker shutdown changed")
         string(REPLACE "        CommandDataContainer next;" "        unsigned dispatches = 0;\n        CommandDataContainer next;" gpu_worker "${gpu_worker}")
         set(dispatch_call "                scheduler.Push(system.GPU(), submit_list->channel, std::move(submit_list->entries));")
         string(REPLACE "${dispatch_call}"
@@ -2582,10 +2380,7 @@ if(EDEN_PS5_OPENGL)
         string(APPEND gpu_worker "\n${native_gpu_lifecycle}")
         # Animate only until guest presentation, on the renderer-owning worker.
         set(hud_wait "            state.queue.PopWait(next, stop_token);")
-        string(FIND "${gpu_worker}" "${hud_wait}" hud_wait_offset)
-        if(hud_wait_offset LESS 0)
-            message(FATAL_ERROR "Pinned GPU queue wait changed")
-        endif()
+        eden_require(gpu_worker "${hud_wait}" "Pinned GPU queue wait changed")
         string(PREPEND gpu_worker "namespace VideoCore { class RendererBase; }\nnamespace Eden { bool LoadingTick(VideoCore::RendererBase&, bool idle); }\n")
         string(REPLACE "${hud_wait}"
             "            if (Eden::LoadingTick(renderer, false)) {\n                if (!state.queue.TryPop(next)) {\n                    Eden::LoadingTick(renderer, true);\n                    std::this_thread::sleep_for(std::chrono::milliseconds(1));\n                    continue;\n                }\n            } else {\n${hud_wait}\n            }" gpu_worker "${gpu_worker}")
@@ -2600,13 +2395,9 @@ if(EDEN_PS5_OPENGL)
         # Time guest-side back-pressure: pushes that found the 8-entry queue full. The pattern
         # has to be exactly what the EmplaceWait rewrite above left behind.
         set(full_wait "    while (!stop_source.stop_requested() &&\n           !state.queue.TryEmplace(std::move(command_data), fence, block))\n        std::this_thread::sleep_for(std::chrono::microseconds(100));")
-        string(FIND "${gpu_worker}" "${full_wait}" full_wait_offset)
-        if(full_wait_offset LESS 0)
-            message(FATAL_ERROR "Pinned GPU queue push changed")
-        endif()
-        string(REPLACE "${full_wait}"
+        eden_patch(gpu_worker "${full_wait}"
             "    if (stop_source.stop_requested() ||\n        !state.queue.TryEmplace(std::move(command_data), fence, block)) {\n        ::Eden::Performance::Timer full_timer(::Eden::Performance::gpu_queue_full, 0, true);\n${full_wait}\n    }"
-            gpu_worker "${gpu_worker}")
+            "Pinned GPU queue push changed")
         if(EDEN_DEV_PROFILE)
             string(REPLACE "${dispatch_call}"
                 "                { ::Eden::Performance::Timer dispatch_timer(::Eden::Performance::gpu_dispatch);\n${dispatch_call}\n                }"
@@ -2623,24 +2414,17 @@ if(EDEN_PS5_OPENGL)
     write_derived("${PORT_BUILD_DIR}/include/video_core/gpu_thread.h" "${gpu_thread_header}")
     target_include_directories(video_core BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
     set(old_gpu_destructor "    ~Impl() {\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }")
-    string(FIND "${gpu_source}" "${old_gpu_destructor}" gpu_destructor_offset)
-    if(gpu_destructor_offset LESS 0)
-        message(FATAL_ERROR "Pinned GPU destructor changed")
-    endif()
-    string(REPLACE "${old_gpu_destructor}"
+    eden_patch(gpu_source "${old_gpu_destructor}"
         "    ~Impl() {\n        gpu_thread.Stop();\n        if (renderer && Settings::IsOpenGL()) { renderer->Context().MakeCurrent(); glFinish(); }\n        // The renderer must go before the channels and the scheduler (declared after it):\n        // ~RasterizerVulkan submits its last work, which marks the dirty flags of the bound\n        // channel's Maxwell3D state.\n        renderer.reset();\n    }"
-        gpu_source "${gpu_source}")
+        "Pinned GPU destructor changed")
     # Join before unique_ptr destruction clears GPU::impl: queued draws call back
     # through GPU::TickWork. NotifyShutdown also protects service-owned state.
     # Eden joins its worker first; here the waiters are woken first, so that a guest thread waiting
     # on the worker cannot keep it from ending.
     set(old_gpu_shutdown "    void NotifyShutdown() {\n        shutting_down = true;\n        gpu_thread.NotifyShutdown();\n        std::unique_lock lk{sync_mutex};\n        shutting_down.store(true, std::memory_order::relaxed);\n        sync_cv.notify_all();\n    }")
-    string(FIND "${gpu_source}" "${old_gpu_shutdown}" gpu_shutdown_offset)
-    if(gpu_shutdown_offset LESS 0)
-        message(FATAL_ERROR "Pinned GPU shutdown changed")
-    endif()
-    string(REPLACE "${old_gpu_shutdown}"
-        "    void NotifyShutdown() {\n        shutting_down = true;\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }" gpu_source "${gpu_source}")
+    eden_patch(gpu_source "${old_gpu_shutdown}"
+        "    void NotifyShutdown() {\n        shutting_down = true;\n        {\n            std::unique_lock lk{sync_mutex};\n            shutting_down.store(true, std::memory_order::relaxed);\n            sync_cv.notify_all();\n        }\n        gpu_thread.Stop();\n    }"
+        "Pinned GPU shutdown changed")
     # In-flight guest waits must also unwind before Stop can join the worker. VideoCore::Host
     # carries no shutdown flag of its own; it offers IsPoweredOn, which upstream's own
     # DmaPusher::DispatchCalls loop uses for the same purpose, and Core::System clears it in
@@ -2654,25 +2438,19 @@ if(EDEN_PS5_OPENGL)
             # Guest writes queued while a cache lock was held (performance.h cpu_write_defer) reach the
             # caches before the GPU thread runs work submitted after them (FlushCaching runs the queue).
             set(dispatch_old "void DmaPusher::DispatchCalls() {\n")
-            string(FIND "${command_source}" "${dispatch_old}" dispatch_at)
-            if(dispatch_at LESS 0)
-                message(FATAL_ERROR "Pinned DmaPusher::DispatchCalls changed")
-            endif()
-            string(REPLACE "${dispatch_old}" [=[void DmaPusher::DispatchCalls() {
+            eden_patch(command_source "${dispatch_old}" [=[void DmaPusher::DispatchCalls() {
     if (::Eden::Performance::gpu_dirty_pending.load(std::memory_order_relaxed)) {
         memory_manager.FlushCaching();
     }
-]=] command_source "${command_source}")
+]=]
+                "Pinned DmaPusher::DispatchCalls changed")
             # Incrementing runs of store-only registers go to the engine's method sink in one pass
             # (performance.h dma_batch); the first word that starts engine work, the puller's
             # methods, increase-once writes and engines missing from the subchannel stay per word.
             set(dma_word [=[        } else if (dma_state.method_count) {
             auto const command_header = commands[index]; //can copy
 ]=])
-            string(FIND "${command_source}" "${dma_word}" dma_word_at)
-            if(dma_word_at LESS 0)
-                message(FATAL_ERROR "Pinned DmaPusher::ProcessCommands changed")
-            endif()
+            eden_require(command_source "${dma_word}" "Pinned DmaPusher::ProcessCommands changed")
             if(EDEN_DEV_PROFILE)
                 set(dma_count_run [=[
                     ::Eden::Performance::dma_batch_runs.store(::Eden::Performance::dma_batch_runs.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -2743,10 +2521,7 @@ list(APPEND video_sources "${PORT_BUILD_DIR}/gpu.cpp")
 # see them no later than had the guest waited for the lock.
 file(READ "${PROJECT_SOURCE_DIR}/src/video_core/memory_manager.cpp" gpu_memory_source)
 set(flush_caching_old "void MemoryManager::FlushCaching() {\n")
-string(FIND "${gpu_memory_source}" "${flush_caching_old}" flush_caching_at)
-if(flush_caching_at LESS 0)
-    message(FATAL_ERROR "Pinned MemoryManager::FlushCaching changed")
-endif()
+eden_require(gpu_memory_source "${flush_caching_old}" "Pinned MemoryManager::FlushCaching changed")
 string(REPLACE "#include \"memory_manager.h\"\n" "" gpu_memory_source "${gpu_memory_source}")
 string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
     if (::Eden::Performance::gpu_dirty_pending.load(std::memory_order_relaxed) &&
@@ -2779,10 +2554,8 @@ if(EDEN_DEV_PROFILE)
     set(condition_accelerated "    if (rasterizer->AccelerateConditionalRendering()) {\n        execute_on = true;\n        return;\n    }")
     set(condition_end "    }\n    }\n}\n\nvoid Maxwell3D::ProcessCounterReset() {")
     foreach(anchor IN ITEMS condition_accelerated condition_end)
-        string(FIND "${maxwell_source}" "${${anchor}}" anchor_at)
-        if(anchor_at LESS 0)
-            message(FATAL_ERROR "Pinned Maxwell3D::ProcessQueryCondition changed (${anchor})")
-        endif()
+        eden_require(maxwell_source "${${anchor}}"
+            "Pinned Maxwell3D::ProcessQueryCondition changed (${anchor})")
     endforeach()
     string(REPLACE "${condition_accelerated}"
         "    if (rasterizer->AccelerateConditionalRendering()) {\n        execute_on = true;\n        ::Eden::Performance::CountCondition(0);\n        return;\n    }"
@@ -2827,11 +2600,7 @@ set(recompress_old [=[            decode_scratch.resize_destructive(level_size);
                      copy.image_subresource.num_layers * copy.image_extent.depth,
                      output.subspan(output_offset));
 ]=])
-string(FIND "${texture_util_source}" "${recompress_old}" recompress_at)
-if(recompress_at LESS 0)
-    message(FATAL_ERROR "Pinned ASTC recompression changed (texture_cache/util.cpp, ConvertImage)")
-endif()
-string(REPLACE "${recompress_old}" [=[            // A layer at a time (headless/CMakeLists.txt): ASTC blocks are 16 bytes, BC blocks
+eden_patch(texture_util_source "${recompress_old}" [=[            // A layer at a time (headless/CMakeLists.txt): ASTC blocks are 16 bytes, BC blocks
             // cover 4x4 pixels.
             const u32 layers = copy.image_subresource.num_layers * copy.image_extent.depth;
             const u32 layer_input = Common::DivideUp(copy.image_extent.width, tile_size.width) *
@@ -2846,7 +2615,8 @@ string(REPLACE "${recompress_old}" [=[            // A layer at a time (headless
                 compress(decode_scratch, copy.image_extent.width, copy.image_extent.height, 1,
                          output.subspan(output_offset + layer * layer_output));
             }
-]=] texture_util_source "${texture_util_source}")
+]=]
+    "Pinned ASTC recompression changed (texture_cache/util.cpp, ConvertImage)")
 write_derived("${PORT_BUILD_DIR}/texture_cache_util.cpp" "${texture_util_source}")
 list(REMOVE_ITEM video_sources texture_cache/util.cpp)
 list(APPEND video_sources "${PORT_BUILD_DIR}/texture_cache_util.cpp")
@@ -2879,11 +2649,8 @@ if(PS5_NATIVE)
     # was inside that leaf's branch, leaving frequency zero on this hardware.
     file(READ "${PROJECT_SOURCE_DIR}/src/common/cpu_features.cpp" features_source)
     set(old_tsc_fallback "        } else {\n            caps.tsc_frequency = X64::EstimateRDTSCFrequency();\n        }")
-    string(FIND "${features_source}" "${old_tsc_fallback}" tsc_offset)
-    if(tsc_offset LESS 0)
-        message(FATAL_ERROR "Pinned TSC frequency detection changed")
-    endif()
-    string(REPLACE "${old_tsc_fallback}" "        }" features_source "${features_source}")
+    eden_patch(features_source "${old_tsc_fallback}" "        }"
+        "Pinned TSC frequency detection changed")
     string(REPLACE "    if (max_std_fn >= 0x16) {"
         "    if (caps.invariant_tsc && caps.tsc_frequency < 1'000'000'000ULL) {\n        caps.tsc_frequency = X64::EstimateRDTSCFrequency();\n    }\n\n    if (max_std_fn >= 0x16) {" features_source "${features_source}")
     write_derived("${PORT_BUILD_DIR}/cpu_features.cpp" "${features_source}")
@@ -3050,13 +2817,9 @@ void Initialize() {
     set(eden_app_crt "${native_template}/tooling/native/app_crt.cpp")
     if(EDEN_PS5_VULKAN AND EDEN_VULKAN_DRIVER STREQUAL "RADV")
         file(READ "${eden_app_crt}" radv_crt)
-        string(FIND "${radv_crt}" "extern \"C\" void _init()\n{" fp_init_at)
-        if(fp_init_at EQUAL -1)
-            message(FATAL_ERROR "Native CRT initialization changed; review IEEE startup placement")
-        endif()
-        string(REPLACE "extern \"C\" void _init()\n{"
+        eden_patch(radv_crt "extern \"C\" void _init()\n{"
             "extern \"C\" void ps5_fp_ieee();\nextern \"C\" void _init()\n{\n    ps5_fp_ieee();"
-            radv_crt "${radv_crt}")
+            "Native CRT initialization changed; review IEEE startup placement")
         set(eden_app_crt "${PORT_BUILD_DIR}/radv_app_crt.cpp")
         write_derived("${eden_app_crt}" "${radv_crt}")
     endif()

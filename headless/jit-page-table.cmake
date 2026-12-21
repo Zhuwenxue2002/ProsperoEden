@@ -82,11 +82,7 @@ eden_module_override(common common_modules "(^|/)page_table\\.ixx$" "${PORT_BUIL
 
 file(READ "${PROJECT_SOURCE_DIR}/src/common/memory/page_table.cpp" page_table_unit)
 set(resize_old "    entries.ResizeAndClear(num_page_table_entries);\n")
-string(FIND "${page_table_unit}" "${resize_old}" resize_at)
-if(resize_at LESS 0)
-    message(FATAL_ERROR "Pinned PageTable::Resize changed")
-endif()
-string(REPLACE "${resize_old}" [=[    if (DirectTables()) {
+eden_patch(page_table_unit "${resize_old}" [=[    if (DirectTables()) {
         ASSERT(num_page_table_entries * sizeof(PageEntryData) <= DIRECT_TABLE_OFFSET);
         constexpr std::size_t mirror = DIRECT_TABLE_OFFSET / sizeof(PageEntryData);
         entries.ResizeAndClear(mirror + num_page_table_entries);
@@ -95,7 +91,8 @@ string(REPLACE "${resize_old}" [=[    if (DirectTables()) {
         entries.ResizeAndClear(num_page_table_entries);
         entries.mirror_index = 0;
     }
-]=] page_table_unit "${page_table_unit}")
+]=]
+    "Pinned PageTable::Resize changed")
 string(REPLACE "namespace Common {\n" [=[namespace Common {
 
 bool PageTable::DirectTables() noexcept {

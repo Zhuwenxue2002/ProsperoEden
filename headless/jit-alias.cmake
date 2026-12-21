@@ -24,12 +24,9 @@ target_compile_definitions(dynarmic PUBLIC EDEN_JIT_ALIAS_LAYOUT=1)
 string(REPLACE "    memset(ret, 0, alloc_size);" "    memset(writableAddress(ret), 0, alloc_size);" code_source "${code_source}")
 file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/constant_pool.cpp" pool_source)
 set(pool_write "    pool[it->second] = u128{lo, hi};")
-string(FIND "${pool_source}" "${pool_write}" pool_write_at)
-if(pool_write_at LESS 0)
-    message(FATAL_ERROR "Pinned constant pool write changed")
-endif()
-string(REPLACE "${pool_write}"
-    "    *reinterpret_cast<u128*>(code.writableAddress(&pool[it->second])) = u128{lo, hi};" pool_source "${pool_source}")
+eden_patch(pool_source "${pool_write}"
+    "    *reinterpret_cast<u128*>(code.writableAddress(&pool[it->second])) = u128{lo, hi};"
+    "Pinned constant pool write changed")
 write_derived("${PORT_BUILD_DIR}/constant_pool.cpp" "${pool_source}")
 get_target_property(alias_sources dynarmic SOURCES)
 list(FILTER alias_sources EXCLUDE REGEX "(^|/)constant_pool\\.cpp$")

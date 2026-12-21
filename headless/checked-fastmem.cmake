@@ -83,11 +83,8 @@ Xbyak::RegExp EmitCheckedFallbackLookup(BlockOfCode& code, EmitContext& ctx, siz
 
 ]=])
 set(checked_anchor "template<typename EmitContext>\nXbyak::RegExp EmitFastmemVAddr")
-string(FIND "${memory_emitter}" "${checked_anchor}" checked_at)
-if(checked_at LESS 0)
-    message(FATAL_ERROR "Pinned fastmem address emitter changed")
-endif()
-string(REPLACE "${checked_anchor}" "${checked_helpers}${checked_anchor}" memory_emitter "${memory_emitter}")
+eden_patch(memory_emitter "${checked_anchor}" "${checked_helpers}${checked_anchor}"
+    "Pinned fastmem address emitter changed")
 
 # Loads and stores: checked direct access for A32, upstream fastmem otherwise.
 foreach(direction Read Write)
@@ -105,10 +102,7 @@ foreach(direction Read Write)
     set(open_old "    if (fastmem_marker) {\n        // Use fastmem\n        bool require_abort_handling = false;\n        const auto ${pointer} = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);\n")
     set(close_old "        });\n    } else {\n        // Use page table\n        ASSERT(conf.page_table);\n        const auto ${pointer} = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr);\n")
     foreach(anchor open_old close_old)
-        string(FIND "${memory_source}" "${${anchor}}" anchor_at)
-        if(anchor_at LESS 0)
-            message(FATAL_ERROR "Pinned fastmem memory ${direction} emitter changed")
-        endif()
+        eden_require(memory_source "${${anchor}}" "Pinned fastmem memory ${direction} emitter changed")
     endforeach()
     string(REPLACE "${open_old}" "    if (fastmem_marker) {
         // Use fastmem
@@ -248,11 +242,8 @@ foreach(direction Read Write)
         set(vec_anchor "    if constexpr (bitsize == 32 || bitsize == 64) {\n        if (!fastmem_marker && args[3].GetImmediateAccType() == IR::AccType::VEC) {")
         set(vec_block "${vec_write}")
     endif()
-    string(FIND "${memory_source}" "${vec_anchor}" vec_at)
-    if(vec_at LESS 0)
-        message(FATAL_ERROR "Pinned scalar ${direction} path changed")
-    endif()
-    string(REPLACE "${vec_anchor}" "${vec_block}${vec_anchor}" memory_source "${memory_source}")
+    eden_patch(memory_source "${vec_anchor}" "${vec_block}${vec_anchor}"
+        "Pinned scalar ${direction} path changed")
 endforeach()
 
 # Exclusive accesses keep the page-table inline path (EmitExclusiveVAddrLookup).
@@ -263,13 +254,9 @@ if(checked_exclusive_at LESS 0)
 endif()
 string(SUBSTRING "${memory_source}" 0 ${checked_exclusive_at} checked_prefix)
 string(SUBSTRING "${memory_source}" ${checked_exclusive_at} -1 checked_exclusive)
-string(FIND "${checked_exclusive}" "${exclusive_marker}" exclusive_marker_at)
-if(exclusive_marker_at LESS 0)
-    message(FATAL_ERROR "Pinned exclusive fastmem selection changed")
-endif()
-string(REPLACE "${exclusive_marker}"
+eden_patch(checked_exclusive "${exclusive_marker}"
     "    const auto fastmem_marker = checked_fastmem ? decltype(ShouldFastmem(ctx, inst)){} : ShouldFastmem(ctx, inst);\n"
-    checked_exclusive "${checked_exclusive}")
+    "Pinned exclusive fastmem selection changed")
 set(memory_source "${checked_prefix}${checked_exclusive}")
 
 # Blocked-site budget (see the top of this file). The .inc is compiled once for A32 and once
@@ -325,21 +312,13 @@ void EmitCheckedSiteDemote(BlockOfCode& code, Emitter* emitter, CheckedSite* sit
 ]=])
 # The .inc is compiled once for A32 and once for A64.
 set(checked_select "namespace {\nusing Vector = std::array<u64, 2>;\n}\n")
-string(FIND "${memory_source}" "${checked_select}" checked_select_at)
-if(checked_select_at LESS 0)
-    message(FATAL_ERROR "Pinned memory emitter prologue changed")
-endif()
-string(REPLACE "${checked_select}"
+eden_patch(memory_source "${checked_select}"
     "${checked_select}\nconstexpr bool checked_fastmem = std::is_same_v<AxxEmitContext, A32EmitContext>;\n${checked_sites}"
-    memory_source "${memory_source}")
+    "Pinned memory emitter prologue changed")
 
 # Development A/B: with fastmem_sites=off no site uses the window, which stays mapped and
 # keeps r13; the difference from fastmem=off is then the cost of having the window at all.
 set(checked_marker "    const auto marker = std::make_tuple(ctx.Location(), inst->GetName());\n")
-string(FIND "${memory_source}" "${checked_marker}" checked_marker_at)
-if(checked_marker_at LESS 0)
-    message(FATAL_ERROR "Pinned fastmem site selection changed")
-endif()
-string(REPLACE "${checked_marker}"
+eden_patch(memory_source "${checked_marker}"
     "    if (checked_fastmem && !CheckedFastmemSites()) {\n        return std::nullopt;\n    }\n${checked_marker}"
-    memory_source "${memory_source}")
+    "Pinned fastmem site selection changed")

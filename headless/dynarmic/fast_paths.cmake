@@ -22,8 +22,8 @@ macro(eden_fast_paths_emitter bits)
     code.mfence();
 }
 ")
-    eden_require(emitter "${eden_fp_dmb}" "Pinned a${bits}_emit_x64.cpp DataMemoryBarrier changed")
-    string(REPLACE "${eden_fp_dmb}" "void A${bits}EmitX64::EmitA${bits}DataMemoryBarrier(A${bits}EmitContext&, IR::Inst*) {
+    eden_patch(emitter "${eden_fp_dmb}"
+        "void A${bits}EmitX64::EmitA${bits}DataMemoryBarrier(A${bits}EmitContext&, IR::Inst*) {
     // ProsperoEden (fast_paths.cmake): a locked RMW of the block's own spill slot is a full fence.
     if (__atomic_load_n(&eden_light_dmb, __ATOMIC_RELAXED)) {
         code.lock();
@@ -32,7 +32,8 @@ macro(eden_fast_paths_emitter bits)
         code.mfence();
     }
 }
-" emitter "${emitter}")
+"
+        "Pinned a${bits}_emit_x64.cpp DataMemoryBarrier changed")
     string(PREPEND emitter "extern \"C\" bool eden_light_dmb;  // ProsperoEden (fast_paths.cmake)\n")
     if(${bits} EQUAL 64)
         set(eden_fp_prologue "    code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);\n")
@@ -92,8 +93,7 @@ macro(eden_fast_paths_sources)
     set(eden_fp_dir "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic")
     file(READ "${eden_fp_dir}/backend/x64/emit_x64_floating_point.cpp" eden_fp_source)
     set(eden_fp_rcl "    code.sete(cl);\n    code.rcl(cl, 5);  // cl = ZF:CF:0000\n")
-    eden_require(eden_fp_source "${eden_fp_rcl}" "Pinned emit_x64_floating_point.cpp SetFpscrNzcvFromFlags changed")
-    string(REPLACE "${eden_fp_rcl}" [==[    code.sete(cl);
+    eden_patch(eden_fp_source "${eden_fp_rcl}" [==[    code.sete(cl);
     if (__atomic_load_n(&eden_fcmp_adc, __ATOMIC_RELAXED)) {
         // ProsperoEden (fast_paths.cmake): sete leaves the compare's CF; same count, no microcode.
         code.adc(cl, cl);  // cl = ZF:CF
@@ -101,7 +101,8 @@ macro(eden_fast_paths_sources)
     } else {
         code.rcl(cl, 5);  // cl = ZF:CF:0000
     }
-]==] eden_fp_source "${eden_fp_source}")
+]==]
+        "Pinned emit_x64_floating_point.cpp SetFpscrNzcvFromFlags changed")
     string(PREPEND eden_fp_source "extern \"C\" bool eden_fcmp_adc;  // ProsperoEden (fast_paths.cmake)\n")
     write_derived("${PORT_BUILD_DIR}/emit_x64_floating_point.cpp" "${eden_fp_source}")
     get_target_property(eden_fp_sources dynarmic SOURCES)
@@ -116,8 +117,7 @@ macro(eden_fast_paths_sources)
     return true;
 }
 ]==])
-    eden_require(eden_fp_system "${eden_fp_dmb_translate}" "Pinned system.cpp DMB changed")
-    string(REPLACE "${eden_fp_dmb_translate}" [==[bool TranslatorVisitor::DMB(Imm<4> CRm) {
+    eden_patch(eden_fp_system "${eden_fp_dmb_translate}" [==[bool TranslatorVisitor::DMB(Imm<4> CRm) {
     // ProsperoEden (fast_paths.cmake): x86 already keeps the order DMB *LD and DMB *ST ask for.
     const u32 types = CRm.ZeroExtend() & 3;
     if ((types == 1 || types == 2) && __atomic_load_n(&eden_light_dmb, __ATOMIC_RELAXED)) {
@@ -127,7 +127,8 @@ macro(eden_fast_paths_sources)
     ir.DataMemoryBarrier();
     return true;
 }
-]==] eden_fp_system "${eden_fp_system}")
+]==]
+        "Pinned system.cpp DMB changed")
     string(PREPEND eden_fp_system "extern \"C\" bool eden_light_dmb;  // ProsperoEden (fast_paths.cmake)\nextern \"C\" unsigned long long eden_dmb_dropped;\n")
     write_derived("${PORT_BUILD_DIR}/a64_system.cpp" "${eden_fp_system}")
     set(EDEN_FAST_PATHS_SYSTEM "${PORT_BUILD_DIR}/a64_system.cpp")

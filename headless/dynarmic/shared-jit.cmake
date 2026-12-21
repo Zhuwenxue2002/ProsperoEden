@@ -10,10 +10,9 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${eden_shared_jit
 # a64_emit_x64.h: the group and the guest range of the last Emit.
 macro(eden_shared_jit_emitter_header)
     eden_require(emitter_header "    A64::Jit* jit_interface = nullptr;" "Pinned A64 emitter members changed")
-    eden_require(emitter_header "#include \"dynarmic/backend/x64/emit_x64.h\"" "Pinned A64 emitter includes changed")
-    string(REPLACE "#include \"dynarmic/backend/x64/emit_x64.h\""
+    eden_patch(emitter_header "#include \"dynarmic/backend/x64/emit_x64.h\""
         "#include \"dynarmic/backend/x64/emit_x64.h\"\n#include \"dynarmic/backend/x64/jit_group.h\""
-        emitter_header "${emitter_header}")
+        "Pinned A64 emitter includes changed")
     string(REPLACE "    A64::Jit* jit_interface = nullptr;"
         "    A64::Jit* jit_interface = nullptr;\n    // ProsperoEden: the process's shared blocks (the JIT sets it), and the guest range and\n    // unlinked branch sites of the last Emit, registered by the JIT.\n    JitGroup* eden_group = nullptr;\n    u64 eden_range_first = 0;\n    u64 eden_range_last = 0;\n    std::vector<JitGroup::PendingSite> eden_pending_sites;"
         emitter_header "${emitter_header}")
@@ -79,10 +78,9 @@ endmacro()
 # reservation of its address (its own included, which the store consumes anyway).
 macro(eden_shared_jit_memory_header)
     set(eden_skip_own "        if (processor_index == conf.processor_id) {\n            continue;\n        }")
-    eden_require(memory_emitter "${eden_skip_own}" "Pinned exclusive reservation clearing changed")
-    string(REPLACE "${eden_skip_own}"
+    eden_patch(memory_emitter "${eden_skip_own}"
         "        if constexpr (!requires(const UserConfig& c) { c.tpidr_el0; }) {\n            if (processor_index == conf.processor_id) {\n                continue;\n            }\n        }"
-        memory_emitter "${memory_emitter}")
+        "Pinned exclusive reservation clearing changed")
 endmacro()
 
 # a32/a64_emit_x64_memory.cpp: what the macros above load.
@@ -111,8 +109,8 @@ macro(eden_shared_jit_sources)
     set(eden_jitstate_relative "dynarmic/backend/x64/a64_jitstate.h")
     file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/${eden_jitstate_relative}" eden_jitstate)
     set(eden_jitstate_anchor "    std::array<u64, RSB_SIZE> rsb_codeptrs;\n")
-    eden_require(eden_jitstate "${eden_jitstate_anchor}" "Pinned A64 JIT state changed")
-    string(REPLACE "${eden_jitstate_anchor}" "${eden_jitstate_anchor}
+    eden_patch(eden_jitstate "${eden_jitstate_anchor}"
+        "${eden_jitstate_anchor}
     // ProsperoEden: what generated code reads instead of embedding it, so that any core can run
     // code another core compiled (jit_group.h): this core's callbacks and JIT object, TPIDR
     // registers, exclusive monitor slots, configuration and fast dispatch table.
@@ -124,7 +122,8 @@ macro(eden_shared_jit_sources)
     void* eden_exclusive_value = nullptr;
     const void* eden_conf = nullptr;
     void* eden_fast_dispatch = nullptr;
-" eden_jitstate "${eden_jitstate}")
+"
+        "Pinned A64 JIT state changed")
     write_derived("${PORT_BUILD_DIR}/include/${eden_jitstate_relative}" "${eden_jitstate}")
     file(READ "${EDEN_SHARED_JIT_DIR}/jit_group.h" eden_group_header)
     write_derived("${PORT_BUILD_DIR}/include/dynarmic/backend/x64/jit_group.h" "${eden_group_header}")
