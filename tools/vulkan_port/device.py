@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Device features, allocator accounting and PS5 platform entry points."""
 
-from . import Port
+from . import Port, replace_exact
 
 
 def features(port: Port):
@@ -92,14 +92,13 @@ def allocator(port: Port):
     # refuses is asked for again outside it, as Commit does; the driver refuses when the pool has no
     # room, and that is still the session's end.
     allocator = (port.source / 'src/video_core/vulkan_common/vulkan_memory_allocator.cpp').read_text()
+    context = 'Pinned Vulkan allocator changed'
     for call in ('vmaCreateImage(allocator, &ci, &alloc_ci, &handle, &allocation, &alloc_info)',
                  'vmaCreateBuffer(allocator, &ci, &alloc_ci, &handle, &allocation, &alloc_info)',
                  'vmaCreateBufferWithAlignment(allocator, &ci, &alloc_ci, min_alignment, &handle,\n'
                  '                                           &allocation, &alloc_info)'):
         old = '    vk::Check(' + call + ');\n'
-        if allocator.count(old) != 1:
-            raise RuntimeError(f'Pinned Vulkan allocator changed: {call[:28]} is there {allocator.count(old)} times')
-        allocator = allocator.replace(old, (
+        allocator = replace_exact(allocator, old, (
             '    VkResult created = CALL;\n'
             '    if (created != VK_SUCCESS) {\n'
             '        VmaAllocationCreateInfo outside_budget = alloc_ci;\n'
@@ -131,15 +130,13 @@ def allocator(port: Port):
                      else 'buffer of %llu bytes, usage 0x%x')
             .replace('VALUES', 'ci.extent.width, ci.extent.height, ci.extent.depth, ci.arrayLayers, ci.mipLevels, '
                      'unsigned(ci.samples), int(ci.format)' if 'Image' in call
-                     else 'static_cast<unsigned long long>(ci.size), unsigned(ci.usage)'))
+                     else 'static_cast<unsigned long long>(ci.size), unsigned(ci.usage)'), context)
     # What the allocator holds in its blocks, for the FPS overlay (performance.h, graphics_memory_held):
     # asked while there is an allocator, a sum of counters it keeps.
-    held_ctor = ('MemoryAllocator::MemoryAllocator(const Device &device_)\n', 'MemoryAllocator::~MemoryAllocator() = default;\n',
-                 '                    device_.GetPhysical().GetProperties().limits.bufferImageGranularity} {\n')
-    for anchor in held_ctor:
-        if allocator.count(anchor) != 1:
-            raise RuntimeError(f'Pinned Vulkan allocator changed: {anchor[:40]} is there {allocator.count(anchor)} times')
-    allocator = allocator.replace(held_ctor[0], (
+    constructor = 'MemoryAllocator::MemoryAllocator(const Device &device_)\n'
+    body = '                    device_.GetPhysical().GetProperties().limits.bufferImageGranularity} {\n'
+    destructor = 'MemoryAllocator::~MemoryAllocator() = default;\n'
+    allocator = replace_exact(allocator, constructor, (
         'namespace {\n'
         'std::atomic<VmaAllocator> overlay_allocator{nullptr};\n'
         'unsigned long long GraphicsMemoryHeld() {\n'
@@ -151,19 +148,18 @@ def allocator(port: Port):
         '    for (const VmaBudget& heap : held) blocks += heap.statistics.blockBytes;\n'
         '    return blocks;\n'
         '}\n'
-        '} // namespace\n\n') + held_ctor[0])
-    allocator = allocator.replace(held_ctor[2], held_ctor[2] + (
+        '} // namespace\n\n') + constructor, context)
+    allocator = replace_exact(allocator, body, body + (
         '    overlay_allocator.store(allocator, std::memory_order_release);\n'
-        '    ::Eden::Performance::graphics_memory_held.store(&GraphicsMemoryHeld, std::memory_order_release);\n'))
-    allocator = allocator.replace(held_ctor[1], (
+        '    ::Eden::Performance::graphics_memory_held.store(&GraphicsMemoryHeld, std::memory_order_release);\n'), context)
+    allocator = replace_exact(allocator, destructor, (
         'MemoryAllocator::~MemoryAllocator() {\n'
         '    ::Eden::Performance::graphics_memory_held.store(nullptr, std::memory_order_release);\n'
         '    overlay_allocator.store(nullptr, std::memory_order_release);\n'
-        '}\n'))
+        '}\n'), context)
     include = '#include "video_core/vulkan_common/vulkan_memory_allocator.h"\n'
-    if allocator.count(include) != 1:
-        raise RuntimeError('Pinned Vulkan allocator changed: its own include')
-    allocator = allocator.replace(include, include + '#include <atomic>\n#include <cstdio>\n#include "performance.h"\n')
+    allocator = replace_exact(allocator, include,
+                              include + '#include <atomic>\n#include <cstdio>\n#include "performance.h"\n', context)
     port.write('vulkan_memory_allocator.cpp', allocator)
 
 

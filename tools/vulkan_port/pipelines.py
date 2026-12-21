@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Descriptor handling, shader timings and driver pipeline cache writes."""
 
-from . import Port, replace_once
+from . import Port, replace_exact, replace_once
 
 
 def descriptors(port: Port):
@@ -242,21 +242,17 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {"""),
         ('EmitSPIRV(profile, program)', 22, 1),
         ('BuildShader(device, code)', 23, 2),
     ):
-        if shader_source.count(expression) != count:
-            raise RuntimeError(f'Shader cost anchor changed: {expression}')
-        shader_source = shader_source.replace(expression,
+        shader_source = replace_exact(shader_source, expression,
             f'([&] {{ auto cost = Eden::Performance::VulkanTimer({index}); '
-            f'return {expression}; }}())')
+            f'return {expression}; }}())', 'Shader cost anchor changed', expected=count)
     for statement in (
         'Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);',
         'Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};',
     ):
         expected = 2 if 'cfg_offset' in statement else 1  # graphics exception dump too
-        if shader_source.count(statement) != expected:
-            raise RuntimeError(f'Shader CFG anchor changed: {statement}')
-        shader_source = shader_source.replace(statement,
+        shader_source = replace_exact(shader_source, statement,
             'auto cfg_cost = Eden::Performance::VulkanTimer(20);\n        ' + statement +
-            '\n        cfg_cost.reset();')
+            '\n        cfg_cost.reset();', 'Shader CFG anchor changed', expected=expected)
     shader_source = replace_once(shader_source, shader_costs, 'Shader pipeline anchor changed')
     # The driver's pipeline cache file (vulkan_pipelines.bin). Eden rewrote it in place: opening it
     # emptied it, and a large game's cache takes seconds to write, so a session that ended during the
