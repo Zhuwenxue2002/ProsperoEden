@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Carry both qualified JIT configuration changes into the real core wrappers.
 # Generate local derivatives; the pinned dependency itself remains unchanged.
+option(EDEN_INLINE_EXCLUSIVES "Inline page-table exclusive accesses" ON)
 foreach(bits 32 64)
     set(relative "arm/dynarmic/arm_dynarmic_${bits}.cpp")
     file(READ "${PROJECT_SOURCE_DIR}/src/core/${relative}" wrapper)
@@ -14,7 +15,6 @@ foreach(bits 32 64)
     # global monitor lock (~7,000 pairs/frame in a measured racing game). The exclusive
     # emitter in dynarmic.cmake supports page-table addresses for A64 and A32 (atomic loops,
     # 1-4 cores).
-    option(EDEN_INLINE_EXCLUSIVES "Inline page-table exclusive accesses" ON)
     if(EDEN_INLINE_EXCLUSIVES)
         foreach(spacing "  " " ")
             string(REPLACE "config.fastmem_exclusive_access = config.fastmem_pointer${spacing}!= std::nullopt;"

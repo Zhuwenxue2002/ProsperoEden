@@ -43,7 +43,9 @@ else()
 endif()
 eden_source_override(video_core video_core.cpp "${PORT_BUILD_DIR}/video_core.cpp")
 
-include("${EDEN_PORT_DIR}/cmake/reshade.cmake")
+if(ENABLE_RESHADE)
+    include("${EDEN_PORT_DIR}/cmake/reshade.cmake")
+endif()
 
 # Remove a derived header left by the isolated classic-uniform experiment.
 file(REMOVE "${PORT_BUILD_DIR}/include/video_core/buffer_cache/buffer_cache_base.h")

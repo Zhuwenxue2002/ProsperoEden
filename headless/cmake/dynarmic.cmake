@@ -219,22 +219,7 @@ set(pointer_mask "    // mask away attributes\n    if (ctx.conf.page_table_point
 # The A32 and the A64 lookup end their own sign extension differently; each closes the else.
 set(pointer_end_a32 "        code.sar(page, 63 - int(*ctx.conf.page_table_sign_extension));\n    }\n")
 set(pointer_end_a64 "        code.sar(page, *ctx.conf.page_table_sign_extension);\n    }\n")
-foreach(anchor IN ITEMS pointer_mask pointer_end_a32 pointer_end_a64)
-    string(REPLACE "${${anchor}}" "" without "${memory_emitter}")
-    string(LENGTH "${memory_emitter}" before)
-    string(LENGTH "${without}" after)
-    string(LENGTH "${${anchor}}" each)
-    math(EXPR found "(${before} - ${after}) / ${each}")
-    if(anchor STREQUAL "pointer_mask")
-        set(expected 2)
-    else()
-        set(expected 1)
-    endif()
-    if(NOT found EQUAL expected)
-        message(FATAL_ERROR "Pinned page-table pointer decoding changed: ${found} of ${anchor}, expected ${expected}")
-    endif()
-endforeach()
-string(REPLACE "${pointer_mask}" [=[    // Eden packs pointer bits 12..55. Sign extension removes the upper
+eden_replace_exact(memory_emitter "${memory_relative}" 2 "${pointer_mask}" [=[    // Eden packs pointer bits 12..55. Sign extension removes the upper
     // attributes first, leaving a page mask that fits an x86 immediate.
     if (ctx.conf.page_table_pointer_mask == 0x00fffffffffff000ULL &&
         ctx.conf.page_table_sign_extension == 8) {
@@ -243,9 +228,9 @@ string(REPLACE "${pointer_mask}" [=[    // Eden packs pointer bits 12..55. Sign 
         code.and_(page, -4096);
     } else {
     // mask away attributes
-    if (ctx.conf.page_table_pointer_mask == 0) {]=] memory_emitter "${memory_emitter}")
+    if (ctx.conf.page_table_pointer_mask == 0) {]=])
 foreach(anchor IN ITEMS pointer_end_a32 pointer_end_a64)
-    string(REPLACE "${${anchor}}" "${${anchor}}    }\n" memory_emitter "${memory_emitter}")
+    eden_replace_exact(memory_emitter "${memory_relative}" 1 "${${anchor}}" "${${anchor}}    }\n")
 endforeach()
 # The packed-pointer decoder above uses only immediates. Like upstream's
 # unmasked absolute-offset path, it can reuse the index register for the page.

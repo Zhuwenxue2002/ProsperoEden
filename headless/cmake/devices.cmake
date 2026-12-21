@@ -14,10 +14,9 @@ list(REMOVE_ITEM audio_interface SDL3::SDL3 "$<LINK_ONLY:SDL3::SDL3>")
 set_property(TARGET audio_core PROPERTY INTERFACE_LINK_LIBRARIES "${audio_interface}")
 
 # Reuse the independently authored native ABI contracts from the research.
-set(pad_contract "${PORT_ROOT}/third_party")
-set(audio_contract "${PORT_ROOT}/third_party")
-file(SHA256 "${pad_contract}/ps5_pad.hpp" pad_hash)
-file(SHA256 "${audio_contract}/native_audio.hpp" audio_hash)
+set(device_contracts "${PORT_ROOT}/third_party")
+file(SHA256 "${device_contracts}/ps5_pad.hpp" pad_hash)
+file(SHA256 "${device_contracts}/native_audio.hpp" audio_hash)
 if(NOT pad_hash STREQUAL "6a9708fe7ab59afa69899e1981e84decf1492a97e8ebd08194f8e27841a00ee0" OR
    NOT audio_hash STREQUAL "54627379f641d608a9a5c6a96ebdfc543a0dbb8a1e843e0ce08cb6e3adb93528")
     message(FATAL_ERROR "Native device contracts changed; review the adapter ABI first.")
@@ -54,14 +53,14 @@ add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_hap
     "${PROJECT_SOURCE_DIR}/src/input_common/input_engine.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/input_poller.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/drivers/virtual_gamepad.cpp")
-target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}" "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${device_contracts}" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(eden-pad PUBLIC common)
 target_compile_options(eden-pad PRIVATE -fno-rtti -fwrapv $<$<BOOL:${PS5_NATIVE}>:-femulated-tls> -mcx16)
 set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp" "${EDEN_PORT_DIR}/audio_volume.cpp")
 # A named module for the PS5 audio adapter: see headless/audio.cpp.
 target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
-target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}")
+target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${device_contracts}")
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_details.cpp" sink_source)
 string(REPLACE "    return GetOutputSinkDetails(sink_id).factory(device_id);"
     "    if (device_id == \"ps5\") return std::make_unique<Eden::AudioSink>();\n    return GetOutputSinkDetails(sink_id).factory(device_id);" sink_source "${sink_source}")
@@ -92,7 +91,7 @@ if(PS5_NATIVE)
     target_link_libraries(audio_core PUBLIC "${sdk}/target/lib/libSceAudioOut.so")
 else()
     add_library(eden-device-mock STATIC "${EDEN_PORT_DIR}/mock_devices.cpp")
-    target_include_directories(eden-device-mock PUBLIC "${EDEN_PORT_DIR}" "${pad_contract}" "${audio_contract}")
+    target_include_directories(eden-device-mock PUBLIC "${EDEN_PORT_DIR}" "${device_contracts}")
     target_include_directories(eden-device-mock PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(eden-device-mock PRIVATE common)
     target_link_libraries(audio_core PUBLIC eden-device-mock)

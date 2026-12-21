@@ -42,11 +42,15 @@ set(queue_old "    input.Deflate(&timestamp, &is_auto_timestamp, &crop, &scaling
 eden_patch(producer_source "${queue_old}"
     "${queue_old}\n    ::Eden::GuestClock::FrameQueued(swap_interval);"
     "Pinned buffer queue hand-off changed")
-# (A development build adds its counters to the same source and writes it below.)
-if(NOT EDEN_DEV_PROFILE)
-    write_derived("${PORT_BUILD_DIR}/buffer_queue_producer.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n${producer_source}")
-    eden_source_override(core hle/service/nvnflinger/buffer_queue_producer.cpp "${PORT_BUILD_DIR}/buffer_queue_producer.cpp")
+if(EDEN_DEV_PROFILE)
+    set(producer_old "        Status status = WaitForFreeSlotThenRelock(async, &found, &return_flags, lock);")
+    eden_patch(producer_source "${producer_old}"
+        "        const auto dequeue_start = ::Eden::Performance::NowNs();\n${producer_old}\n        ::Eden::Performance::AddSince(::Eden::Performance::guest_dequeue_wait, dequeue_start);"
+        "Pinned buffer queue dequeue changed")
+    string(PREPEND producer_source "#include \"${EDEN_PORT_DIR}/performance.h\"\n")
 endif()
+write_derived("${PORT_BUILD_DIR}/buffer_queue_producer.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n${producer_source}")
+eden_source_override(core hle/service/nvnflinger/buffer_queue_producer.cpp "${PORT_BUILD_DIR}/buffer_queue_producer.cpp")
 eden_source_override(core core_timing.cpp "${PORT_BUILD_DIR}/core_timing.cpp")
 eden_source_override(core hle/kernel/physical_core.cpp "${PORT_BUILD_DIR}/physical_core.cpp")
 # Guest kernel spin locks spin before blocking (performance.h kernel_spin_iterations).
@@ -70,8 +74,7 @@ eden_patch(vfs_real_source "${open_files_old}" "constexpr size_t MaxOpenFiles = 
 write_derived("${PORT_BUILD_DIR}/vfs_real.cpp" "${vfs_real_source}")
 eden_source_override(core file_sys/vfs/vfs_real.cpp "${PORT_BUILD_DIR}/vfs_real.cpp")
 if(EDEN_DEV_PROFILE)
-    # Guest-visible waits: syncpoint event registration to signal (GPU-pipeline latency
-    # the game waits on) and buffer-queue dequeue waits (presentation back-pressure).
+    # Time the guest-visible wait from syncpoint event registration to signal.
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp" ctrl_source)
     set(ctrl_old "    event.wait_handle =\n        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot]() {\n            auto& event_ = events[slot];")
     eden_patch(ctrl_source "${ctrl_old}"
@@ -95,12 +98,6 @@ if(EDEN_DEV_PROFILE)
         "Pinned nvhost_ctrl stall changed")
     write_derived("${PORT_BUILD_DIR}/nvhost_ctrl.cpp" "#include <cstdio>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${ctrl_source}")
     eden_source_override(core hle/service/nvdrv/devices/nvhost_ctrl.cpp "${PORT_BUILD_DIR}/nvhost_ctrl.cpp")
-    set(producer_old "        Status status = WaitForFreeSlotThenRelock(async, &found, &return_flags, lock);")
-    eden_patch(producer_source "${producer_old}"
-        "        const auto dequeue_start = ::Eden::Performance::NowNs();\n${producer_old}\n        ::Eden::Performance::AddSince(::Eden::Performance::guest_dequeue_wait, dequeue_start);"
-        "Pinned buffer queue dequeue changed")
-    write_derived("${PORT_BUILD_DIR}/buffer_queue_producer.cpp" "#include \"${EDEN_PORT_DIR}/guest_clock.h\"\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${producer_source}")
-    eden_source_override(core hle/service/nvnflinger/buffer_queue_producer.cpp "${PORT_BUILD_DIR}/buffer_queue_producer.cpp")
     # Guest asset streaming: time and bytes of fsp-srv IFile/IStorage backend reads.
     file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/filesystem/fsp/fs_i_file.cpp" fs_file_source)
     set(fs_file_old "    R_RETURN(\n        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size));")
