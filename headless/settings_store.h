@@ -1,67 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Everything the launcher remembers, in one JSON file (config/prosperoeden.json):
-//
-//   {
-//     "version": 1,
-//     "video": { "renderer": "vulkan", "fps_overlay": true, "resolution": "1x",
-//                "upscaling_filter": "bilinear", "astc_textures": "compressed",
-//                "refresh_rate": "60",
-//                "output_resolution": "1080p", "frame_gen": false, "frame_gen_method": "lsfg",
-//                "frame_gen_target": "auto", "frame_gen_multiplier": "2", "post_processing": "Cinematic" },
-//     "audio": { "volume": 100, "mute": false, "menu_volume": 70 },
-//     "controls": { "vibration": true, "vibration_strength": 100,
-//                   "mapping": { "a": "cross", "b": "circle" } },
-//     "system": { "language": "en-US", "update_notices": true },
-//     "accessibility": { "large_text": false, "high_contrast": false, "reduce_motion": false },
-//     "launcher": { "theme": "canopy", "menu_language": "zh-Hans" },
-//     "diagnostics": { "detailed_logging": false, "immediate_logs": false },
-//     "performance": { "block_list": false, "async_shaders": false, "fast_gpu": false,
-//                      "unsafe_cpu": false, "unsafe_dma": false, "reactive_flushing": true,
-//                      "skip_invalidation": false, "compact_memory": false, "memory_layout": "4Gb",
-//                      "speed_limit": "100", "slow_speed": "50", "turbo_speed": "200" },
-//     "game_files": "/mnt/ext1/eden",
-//     "library": { "last_game": "Game [id].nsp", "recent": ["Game [id].nsp"] },
-//     "games": { "0100000000010000": { "console_mode": "handheld", "renderer": "opengl",
-//                                      "resolution": "0.75x", "upscaling_filter": "fsr",
-//                                      "astc_textures": "full",
-//                                      "refresh_rate": "120", "fps_overlay": false,
-//                                      "frame_gen": true, "frame_gen_method": "mihawkgen",
-//                                      "frame_gen_target": "120", "frame_gen_multiplier": "3",
-//                                      "volume": 80, "mute": false, "vibration": false,
-//                                      "language": "ja", "mapping": { "a": "cross" },
-//                                      "controller": "handheld",
-//                                      "mods": false, "cheats": false,
-//                                      "mods_off": ["A mod's folder name"],
-//                                      "cheats_on": ["A mod's folder name#A cheat's name"],
-//                                      "cheats_off": ["A mod's folder name#Its one cheat's name"],
-//                                      "custom_rtc": true, "rtc_offset_minutes": 1440,
-//                                      "performance": { "fast_gpu": true } } }
-//   }
-//
-// Missing or mistyped values read as their defaults. Writes replace the file atomically. The
-// text files of earlier versions (settings.txt, last-game.txt, recent-games.txt, assets-dir.txt,
-// game-<title>-mode.txt) are read once into the JSON file and left in place.
+// Public settings API. The JSON layout, legacy import and profile selection live
+// in settings/document.h. Library history and selections live in settings/library.h.
 #pragma once
-#include "file_names.h"
-#include "hud.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <vector>
-
-#include <nlohmann/json.hpp>
 
 #include "button_mapping.h"
-#include "storage_paths.h"
+#include "file_names.h"
+#include "hud.h"
 #include "multiplayer.h"
+#include "settings/document.h"
+#include "settings/library.h"
 
 namespace Eden {
 enum class GraphicsBackend { OpenGL, Vulkan };
@@ -195,10 +152,7 @@ inline bool ValidMenuLanguageTag(std::string_view tag) {
     });
 }
 
-inline std::string SettingsFile() { return ConfigFile("prosperoeden.json"); }
-
 namespace Settings {
-using Json = nlohmann::json;
 using Keys = std::span<const char* const>;
 
 inline int KeyIndex(std::string_view value, Keys keys, int fallback = -1) {
@@ -209,156 +163,6 @@ inline int KeyIndex(std::string_view value, Keys keys, int fallback = -1) {
 
 inline bool ValidIndex(int index, Keys keys) {
     return index >= 0 && static_cast<std::size_t>(index) < keys.size();
-}
-
-inline std::string Folder(const std::string& file) {
-    const auto slash = file.find_last_of('/');
-    return slash == std::string::npos ? std::string{"."} : file.substr(0, slash);
-}
-
-// The whole file, or empty when it cannot be read completely.
-inline bool ReadFile(const std::string& path, std::string& text) {
-    FILE* file = std::fopen(path.c_str(), "rb");
-    if (!file) return false;
-    text.clear();
-    char buffer[4096];
-    for (std::size_t count; (count = std::fread(buffer, 1, sizeof(buffer), file)) > 0;) text.append(buffer, count);
-    const bool ok = !std::ferror(file);
-    std::fclose(file);
-    return ok;
-}
-
-inline bool WriteFile(const std::string& path, std::string_view contents) {
-    const std::string temporary = path + ".tmp";
-    FILE* file = std::fopen(temporary.c_str(), "wb");
-    if (!file) return false;
-    bool ok = std::fwrite(contents.data(), 1, contents.size(), file) == contents.size();
-    if (std::fflush(file) != 0) ok = false;
-    if (std::fclose(file) != 0) ok = false;
-    if (ok && std::rename(temporary.c_str(), path.c_str()) == 0) return true;
-    std::remove(temporary.c_str());
-    return false;
-}
-
-// The whole file, every profile's part included: for the code that keeps the profiles (profiles.h).
-inline bool WriteWhole(const Json& document, const std::string& file) {
-    return WriteFile(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
-}
-
-inline std::string TitleKey(uint64_t title_id) {
-    return FileNames::TitleName(title_id);
-}
-
-// The earlier text files, when they are still in the settings folder.
-inline Json Legacy(const std::string& folder) {
-    Json document = Json::object();
-    std::string text;
-    if (ReadFile(folder + "/settings.txt", text)) {
-        int version, hud, volume, mute, logging, backend = 1;
-        char extra;
-        std::istringstream input(text);
-        if ((input >> version >> hud >> volume >> mute >> logging) &&
-            (version == 1 || (version == 2 && (input >> backend))) && !(input >> extra) &&
-            (backend == 0 || backend == 1) && (hud == 0 || hud == 1) && volume >= 0 && volume <= 100 &&
-            (mute == 0 || mute == 1) && (logging == 0 || logging == 1)) {
-            document["video"] = {{"renderer", backend ? "vulkan" : "opengl"}, {"fps_overlay", hud != 0}};
-            document["audio"] = {{"volume", volume}, {"mute", mute != 0}};
-            document["diagnostics"] = {{"detailed_logging", logging != 0}};
-        }
-    }
-    if (ReadFile(folder + "/last-game.txt", text) && ValidRomPath(text))
-        document["library"]["last_game"] = text;
-    if (ReadFile(folder + "/recent-games.txt", text)) {
-        Json recent = Json::array();
-        std::istringstream lines(text);
-        for (std::string line; std::getline(lines, line) && recent.size() < 4;)
-            if (ValidRomPath(line)) recent.push_back(line);
-        if (!recent.empty()) document["library"]["recent"] = recent;
-    }
-    if (ReadFile(folder + "/assets-dir.txt", text)) {
-        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-        if (ValidAssetsDir(text)) document["game_files"] = text;
-    }
-    return document;
-}
-
-// The whole settings file; the first read after an update builds it from the earlier text files.
-inline Json LoadWhole(const std::string& file) {
-    std::string text;
-    if (ReadFile(file, text)) {
-        Json document = Json::parse(text, nullptr, false);
-        return document.is_object() ? document : Json::object();
-    }
-    Json document = Legacy(Folder(file));
-    if (!document.empty()) {
-        document["version"] = 1;
-        (void)WriteWhole(document, file);
-    }
-    return document;
-}
-
-// Every profile has its own settings (profiles.h): the ones under Settings, each game's own, and
-// the recently played games. The profile that was there before profiles could be chosen keeps
-// them where they always were, at the top of the file; every other profile has the same layout
-// under "profile_settings"/<its ID>. What belongs to the console and not to a person stays at the
-// top for everyone: the game files folder and the profiles themselves.
-inline constexpr const char* kSharedKeys[] = {"version", "game_files", "profiles", "profile_settings"};
-
-// Where the chosen profile's settings are in the whole file; empty for the top of the file.
-inline std::string ProfileAt(const Json& whole) {
-    const Json::json_pointer current("/profiles/current"), first("/profiles/first");
-    if (!whole.contains(current) || !whole.at(current).is_string()) return {};
-    const std::string key = whole.at(current).get<std::string>();
-    const std::string owner = whole.contains(first) && whole.at(first).is_string() ?
-        whole.at(first).get<std::string>() : std::string{};
-    const bool own = key.size() == 32 && key != owner &&
-        std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
-    return own ? "/profile_settings/" + key : std::string{};
-}
-
-// The settings of the profile that is playing, as one document: what every reader and writer of
-// settings below works on. For the first profile that is the file itself.
-inline Json Load(const std::string& file) {
-    Json whole = LoadWhole(file);
-    const std::string at = ProfileAt(whole);
-    if (at.empty()) return whole;
-    const Json::json_pointer pointer(at);
-    Json view = whole.contains(pointer) && whole.at(pointer).is_object() ? whole.at(pointer) : Json::object();
-    for (const char* key : kSharedKeys)
-        if (whole.contains(key)) view[key] = whole[key];
-    return view;
-}
-
-inline Json LoadForWrite(const std::string& file) {
-    Json document = Load(file);
-    document["version"] = 1;
-    return document;
-}
-
-inline Json& GameObject(Json& document, uint64_t title_id) {
-    auto& game = document["games"][TitleKey(title_id)];
-    if (!game.is_object()) game = Json::object();
-    return game;
-}
-
-// Writes the playing profile's settings back into the file, and with them what is shared.
-inline bool Write(const Json& document, const std::string& file) {
-    Json whole = LoadWhole(file);
-    const std::string at = ProfileAt(whole);
-    if (at.empty()) {
-        // The first profile's settings are the top of the file: the other profiles' parts, which
-        // this document may be older than, are kept as the file has them.
-        Json next = document;
-        if (whole.contains("profile_settings")) next["profile_settings"] = whole["profile_settings"];
-        return WriteWhole(next, file);
-    }
-    Json own = document;
-    for (const char* key : kSharedKeys) own.erase(key);
-    whole[Json::json_pointer(at)] = std::move(own);
-    whole["version"] = 1;
-    // The game files folder is the console's: a profile that changes it changes it for everyone.
-    if (document.contains("game_files")) whole["game_files"] = document["game_files"];
-    return WriteWhole(whole, file);
 }
 
 // Both mappings store only differences from their defaults. Reject the whole mapping on
@@ -397,16 +201,6 @@ inline MenuBinding MenuMapping(const Json& document, const Json::json_pointer& a
 }
 inline Json MenuMappingJson(const MenuBinding& binding) {
     return BindingJson(binding, kMenuActionKeys, kDefaultMenuBinding);
-}
-
-inline bool Bool(const Json& document, const Json::json_pointer& at, bool fallback) {
-    return document.contains(at) && document.at(at).is_boolean() ? document.at(at).get<bool>() : fallback;
-}
-inline int Int(const Json& document, const Json::json_pointer& at, int fallback) {
-    return document.contains(at) && document.at(at).is_number_integer() ? document.at(at).get<int>() : fallback;
-}
-inline std::string String(const Json& document, const Json::json_pointer& at) {
-    return document.contains(at) && document.at(at).is_string() ? document.at(at).get<std::string>() : std::string{};
 }
 
 // Leave the current value (the default or a value inherited from Settings) on an unknown key.
@@ -890,164 +684,6 @@ inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
                             {"speed_limit", kSpeedLimitKeys[value.speed_limit]},
                             {"slow_speed", kSlowSpeedKeys[value.slow_speed]},
                             {"turbo_speed", kTurboSpeedKeys[value.turbo_speed]}};
-    return Settings::Write(document, file);
-}
-
-namespace Settings {
-// Mod and cheat lists keep the first occurrence of each string, in file order.
-inline std::vector<std::string> LoadGameList(uint64_t title_id, const char* key, const std::string& file) {
-    std::vector<std::string> names;
-    if (!title_id) return names;
-    const Json document = Load(file);
-    const Json::json_pointer at("/games/" + TitleKey(title_id) + "/" + key);
-    if (!document.contains(at) || !document.at(at).is_array()) return names;
-    for (const auto& entry : document.at(at)) {
-        if (!entry.is_string()) continue;
-        const auto& name = entry.get_ref<const std::string&>();
-        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
-    }
-    return names;
-}
-
-inline bool SaveGameList(uint64_t title_id, const char* key, const std::vector<std::string>& names,
-                         const std::string& file) {
-    if (!title_id) return false;
-    Json document = LoadForWrite(file);
-    auto& game = GameObject(document, title_id);
-    if (names.empty()) game.erase(key);
-    else game[key] = names;
-    return Write(document, file);
-}
-
-inline bool SetGameListEntry(uint64_t title_id, const char* key, std::string_view name, bool listed,
-                             const std::string& file) {
-    if (!title_id) return false;
-    auto names = LoadGameList(title_id, key, file);
-    std::erase(names, name);
-    if (listed) names.emplace_back(name);
-    return SaveGameList(title_id, key, names, file);
-}
-
-// A game's switch that is on unless the player turned it off (`key`: false).
-inline bool LoadGameSwitch(uint64_t title_id, const char* key, const std::string& file) {
-    if (!title_id) return true;
-    return Bool(Load(file), Json::json_pointer("/games/" + TitleKey(title_id) + "/" + key), true);
-}
-
-inline bool SaveGameSwitch(uint64_t title_id, const char* key, bool enabled, const std::string& file) {
-    if (!title_id) return false;
-    Json document = LoadForWrite(file);
-    auto& game = GameObject(document, title_id);
-    if (enabled) game.erase(key);
-    else game[key] = false;
-    return Write(document, file);
-}
-} // namespace Settings
-
-// A mod is on unless it is listed, so one added later is used without a visit to the launcher.
-inline std::vector<std::string> LoadDisabledMods(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::LoadGameList(title_id, "mods_off", file);
-}
-
-inline bool SaveModEnabled(uint64_t title_id, std::string_view name, bool enabled,
-                           const std::string& file = SettingsFile()) {
-    if (name.empty() || name.size() > 255) return false;
-    return Settings::SetGameListEntry(title_id, "mods_off", name, !enabled, file);
-}
-
-// The Library's Mods switch: one switch for all of a game's mods, on unless the player turned it
-// off ("mods": false). The mods' own switches (mods_off) keep their state behind it.
-inline bool LoadModsEnabled(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::LoadGameSwitch(title_id, "mods", file);
-}
-
-inline bool SaveModsEnabled(uint64_t title_id, bool enabled, const std::string& file = SettingsFile()) {
-    return Settings::SaveGameSwitch(title_id, "mods", enabled, file);
-}
-
-// Game settings > Cheats: one switch for all of a game's cheats, apart from the Mods switch, on
-// unless the player turned it off ("cheats": false). The cheats' own switches keep their state
-// behind it.
-inline bool LoadCheatsEnabled(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::LoadGameSwitch(title_id, "cheats", file);
-}
-
-inline bool SaveCheatsEnabled(uint64_t title_id, bool enabled, const std::string& file = SettingsFile()) {
-    return Settings::SaveGameSwitch(title_id, "cheats", enabled, file);
-}
-
-// The cheats chosen for a game, each as "<mod>#<cheat>" (mods.h). A mod that lists several cheats
-// has them chosen one by one, and none runs until it is chosen.
-inline std::vector<std::string> LoadChosenCheats(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::LoadGameList(title_id, "cheats_on", file);
-}
-
-inline bool SaveChosenCheats(uint64_t title_id, const std::vector<std::string>& ids,
-                             const std::string& file = SettingsFile()) {
-    return Settings::SaveGameList(title_id, "cheats_on", ids, file);
-}
-
-// The single cheats of mods that also patch the code or replace files, switched off on their own
-// in the Cheats list, each as "<mod>#<cheat>" (cheats.h). They run unless listed, as before the
-// Cheats list had them.
-inline std::vector<std::string> LoadCheatsOff(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::LoadGameList(title_id, "cheats_off", file);
-}
-
-inline bool SaveCheatOff(uint64_t title_id, std::string_view key, bool off, const std::string& file = SettingsFile()) {
-    if (key.empty() || key.size() > 512) return false;
-    return Settings::SetGameListEntry(title_id, "cheats_off", key, off, file);
-}
-
-inline std::string LoadLastGame(const std::string& file = SettingsFile()) {
-    const Settings::Json document = Settings::Load(file);
-    const std::string name = Settings::String(document, Settings::Json::json_pointer("/library/last_game"));
-    return ValidRomPath(name) ? name : std::string{};
-}
-
-inline bool SaveLastGame(std::string_view name, const std::string& file = SettingsFile()) {
-    if (!ValidRomPath(name)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["library"]["last_game"] = std::string(name);
-    return Settings::Write(document, file);
-}
-
-inline std::vector<std::string> LoadRecentGames(const std::string& file = SettingsFile()) {
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const Json::json_pointer at("/library/recent");
-    std::vector<std::string> recent;
-    if (!document.contains(at) || !document.at(at).is_array()) return recent;
-    for (const auto& entry : document.at(at)) {
-        if (!entry.is_string()) continue;
-        const std::string name = entry.get<std::string>();
-        if (recent.size() < 8 && ValidRomPath(name) && std::find(recent.begin(), recent.end(), name) == recent.end())
-            recent.push_back(name);
-    }
-    return recent;
-}
-
-inline bool SaveRecentGame(std::string_view name, const std::string& file = SettingsFile()) {
-    if (!ValidRomPath(name)) return false;
-    auto recent = LoadRecentGames(file);
-    std::erase(recent, name);
-    recent.insert(recent.begin(), std::string(name));
-    if (recent.size() > 8) recent.resize(8);
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["library"]["recent"] = recent;
-    return Settings::Write(document, file);
-}
-
-// The saved game files folder, or empty when none is saved.
-inline std::string LoadSavedAssetsDir(const std::string& file = SettingsFile()) {
-    const std::string value = Settings::String(Settings::Load(file), Settings::Json::json_pointer("/game_files"));
-    return ValidAssetsDir(value) ? value : std::string{};
-}
-
-inline bool SaveAssetsDir(std::string_view directory, const std::string& file = SettingsFile()) {
-    if (!ValidAssetsDir(directory)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["game_files"] = std::string(directory);
     return Settings::Write(document, file);
 }
 
