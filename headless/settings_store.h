@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "button_mapping.h"
 #include "file_names.h"
@@ -220,71 +221,70 @@ inline bool ValidPostProcessing(std::string_view name) {
     });
 }
 
-inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
-    using Settings::Json;
-    const Json document = Settings::Load(file);
+namespace Settings {
+inline Preferences ReadPreferences(const Json& document) {
     Preferences result;
-    result.hud = Settings::Bool(document, Json::json_pointer("/video/fps_overlay"), result.hud);
-    Settings::ReadChoices(document, "/video/", result, Settings::kVideoChoices);
-    result.hud_colors = Settings::Bool(document, Json::json_pointer("/video/fps_overlay_colors"),
-                                       result.hud_colors);
-    const int hud_fields =
-        Settings::Int(document, Json::json_pointer("/video/fps_overlay_fields"), result.hud_fields);
+    result.hud = Bool(document, Json::json_pointer("/video/fps_overlay"), result.hud);
+    ReadChoices(document, "/video/", result, kVideoChoices);
+    result.hud_colors = Bool(document, Json::json_pointer("/video/fps_overlay_colors"),
+                             result.hud_colors);
+    const int hud_fields = Int(document, Json::json_pointer("/video/fps_overlay_fields"), result.hud_fields);
     if (ValidHudFields(hud_fields)) result.hud_fields = hud_fields;
-    result.backend = Settings::String(document, Json::json_pointer("/video/renderer")) == "opengl" ?
+    result.backend = String(document, Json::json_pointer("/video/renderer")) == "opengl" ?
         GraphicsBackend::OpenGL : GraphicsBackend::Vulkan;
-    const int volume = Settings::Int(document, Json::json_pointer("/audio/volume"), result.volume);
+    const int volume = Int(document, Json::json_pointer("/audio/volume"), result.volume);
     if (volume >= 0 && volume <= 100) result.volume = volume;
-    result.mute = Settings::Bool(document, Json::json_pointer("/audio/mute"), result.mute);
-    const int menu_volume = Settings::Int(document, Json::json_pointer("/audio/menu_volume"), result.menu_volume);
+    result.mute = Bool(document, Json::json_pointer("/audio/mute"), result.mute);
+    const int menu_volume = Int(document, Json::json_pointer("/audio/menu_volume"), result.menu_volume);
     if (menu_volume >= 0 && menu_volume <= 100) result.menu_volume = menu_volume;
     // A theme's id is a short plain word; anything else reads as the default.
-    const std::string theme = Settings::String(document, Json::json_pointer("/launcher/theme"));
-    if (!theme.empty() && Settings::ValidThemeId(theme)) result.theme = theme;
-    const std::string accent = Settings::String(document, Json::json_pointer("/launcher/accent"));
-    if (Settings::ValidThemeId(accent)) result.accent = accent;
-    const std::string wallpaper = Settings::String(document, Json::json_pointer("/launcher/wallpaper"));
+    const std::string theme = String(document, Json::json_pointer("/launcher/theme"));
+    if (!theme.empty() && ValidThemeId(theme)) result.theme = theme;
+    const std::string accent = String(document, Json::json_pointer("/launcher/accent"));
+    if (ValidThemeId(accent)) result.accent = accent;
+    const std::string wallpaper = String(document, Json::json_pointer("/launcher/wallpaper"));
     if (ValidWallpaperName(wallpaper)) result.wallpaper = wallpaper;
-    result.detailed_logging = Settings::Bool(document, Json::json_pointer("/diagnostics/detailed_logging"),
-                                             result.detailed_logging);
-    result.immediate_logs = Settings::Bool(document, Json::json_pointer("/diagnostics/immediate_logs"),
-                                           result.immediate_logs);
-    result.frame_gen = Settings::Bool(document, Json::json_pointer("/video/frame_gen"), result.frame_gen);
-    if (const auto preset = Settings::String(document, Json::json_pointer("/video/post_processing"));
+    result.detailed_logging = Bool(document, Json::json_pointer("/diagnostics/detailed_logging"),
+                                   result.detailed_logging);
+    result.immediate_logs = Bool(document, Json::json_pointer("/diagnostics/immediate_logs"),
+                                 result.immediate_logs);
+    result.frame_gen = Bool(document, Json::json_pointer("/video/frame_gen"), result.frame_gen);
+    if (const auto preset = String(document, Json::json_pointer("/video/post_processing"));
         ValidPostProcessing(preset))
         result.post_processing = preset;
-    result.vibration = Settings::Bool(document, Json::json_pointer("/controls/vibration"), result.vibration);
+    result.vibration = Bool(document, Json::json_pointer("/controls/vibration"), result.vibration);
     // A strength between the steps is read as the step below it; out of range as the nearest end.
-    result.vibration_strength = std::clamp(
-        Settings::Int(document, Json::json_pointer("/controls/vibration_strength"), result.vibration_strength), 25,
-        100) / 25 * 25;
-    Settings::ReadChoice(document, "/system/language", kLanguageKeys, result.language);
-    const std::string menu_language = Settings::String(document, Json::json_pointer("/launcher/menu_language"));
+    const int strength = Int(document, Json::json_pointer("/controls/vibration_strength"), result.vibration_strength);
+    result.vibration_strength = std::clamp(strength, 25, 100) / 25 * 25;
+    ReadChoice(document, "/system/language", kLanguageKeys, result.language);
+    const std::string menu_language = String(document, Json::json_pointer("/launcher/menu_language"));
     if (ValidMenuLanguageTag(menu_language)) result.menu_language = menu_language;
-    result.update_notices = Settings::Bool(document, Json::json_pointer("/system/update_notices"),
-                                           result.update_notices);
-    result.large_text = Settings::Bool(document, Json::json_pointer("/accessibility/large_text"), false);
-    result.high_contrast = Settings::Bool(document, Json::json_pointer("/accessibility/high_contrast"), false);
-    result.reduce_motion = Settings::Bool(document, Json::json_pointer("/accessibility/reduce_motion"), false);
-    result.mapping = Settings::Mapping(document, Json::json_pointer("/controls/mapping"), kDefaultMapping);
-    result.menu_bind =
-        Settings::MenuMapping(document, Json::json_pointer("/controls/menu_mapping"), kDefaultMenuBinding);
+    result.update_notices = Bool(document, Json::json_pointer("/system/update_notices"),
+                                 result.update_notices);
+    result.large_text = Bool(document, Json::json_pointer("/accessibility/large_text"), false);
+    result.high_contrast = Bool(document, Json::json_pointer("/accessibility/high_contrast"), false);
+    result.reduce_motion = Bool(document, Json::json_pointer("/accessibility/reduce_motion"), false);
+    result.mapping = Mapping(document, Json::json_pointer("/controls/mapping"), kDefaultMapping);
+    result.menu_bind = MenuMapping(document, Json::json_pointer("/controls/menu_mapping"), kDefaultMenuBinding);
     return result;
 }
 
-inline bool SavePreferences(const Preferences& value, const std::string& file = SettingsFile()) {
+inline bool ValidPreferences(const Preferences& value) {
     if (value.volume < 0 || value.volume > 100 || value.menu_volume < 0 || value.menu_volume > 100 ||
         (value.backend != GraphicsBackend::OpenGL && value.backend != GraphicsBackend::Vulkan) ||
-        !Settings::ValidChoices(value, Settings::kVideoChoices) ||
-        !Settings::ValidIndex(value.language, kLanguageKeys) ||
+        !ValidChoices(value, kVideoChoices) ||
+        !ValidIndex(value.language, kLanguageKeys) ||
         !ValidHudFields(value.hud_fields) || !ValidMapping(value.mapping) ||
         !ValidMenuBinding(value.menu_bind) || !ValidWallpaperName(value.wallpaper) ||
         !ValidMenuLanguageTag(value.menu_language) ||
         !ValidPostProcessing(value.post_processing)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
+    return true;
+}
+
+inline void WritePreferences(Json& document, const Preferences& value) {
     document["video"]["renderer"] = value.backend == GraphicsBackend::Vulkan ? "vulkan" : "opengl";
     document["video"]["fps_overlay"] = value.hud;
-    Settings::WriteChoices(document["video"], value, Settings::kVideoChoices);
+    WriteChoices(document["video"], value, kVideoChoices);
     document["video"]["fps_overlay_colors"] = value.hud_colors;
     document["video"]["fps_overlay_fields"] = value.hud_fields;
     document["video"]["frame_gen"] = value.frame_gen;
@@ -296,9 +296,9 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
     document["controls"]["vibration"] = value.vibration;
     document["controls"]["vibration_strength"] = value.vibration_strength;
     if (value.mapping == kDefaultMapping) document["controls"].erase("mapping");
-    else document["controls"]["mapping"] = Settings::MappingJson(value.mapping);
+    else document["controls"]["mapping"] = MappingJson(value.mapping);
     if (value.menu_bind == kDefaultMenuBinding) document["controls"].erase("menu_mapping");
-    else document["controls"]["menu_mapping"] = Settings::MenuMappingJson(value.menu_bind);
+    else document["controls"]["menu_mapping"] = MenuMappingJson(value.menu_bind);
     document["system"]["language"] = kLanguageKeys[value.language];
     document["system"]["update_notices"] = value.update_notices;
     document["diagnostics"]["detailed_logging"] = value.detailed_logging;
@@ -313,6 +313,18 @@ inline bool SavePreferences(const Preferences& value, const std::string& file = 
     document["launcher"].erase("wallpaper_blur"); // a switch this build no longer has
     if (value.accent.empty()) document["launcher"].erase("accent");
     else document["launcher"]["accent"] = value.accent;
+}
+} // namespace Settings
+
+inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
+    return Settings::ReadPreferences(Settings::Load(file));
+}
+
+// An in-game HUD change leaves the performance section untouched.
+inline bool SavePreferences(const Preferences& value, const std::string& file = SettingsFile()) {
+    if (!Settings::ValidPreferences(value)) return false;
+    auto document = Settings::LoadForWrite(file);
+    Settings::WritePreferences(document, value);
     return Settings::Write(document, file);
 }
 
@@ -488,16 +500,12 @@ inline constexpr Choice<GameSettings> kGameSpeedChoices[] = {
     {"slow_speed", &GameSettings::slow_speed, kSlowSpeedKeys},
     {"turbo_speed", &GameSettings::turbo_speed, kTurboSpeedKeys},
 };
-} // namespace Settings
 
-inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file = SettingsFile()) {
+inline GameSettings ReadGameSettings(const Json& document, uint64_t title_id) {
     GameSettings result;
-    if (!title_id) return result;
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const std::string base = "/games/" + Settings::TitleKey(title_id);
-    Settings::ReadChoices(document, base + "/", result, Settings::kGameChoices);
-    Settings::ReadChoices(document, base + "/performance/", result, Settings::kGameSpeedChoices);
+    const std::string base = "/games/" + TitleKey(title_id);
+    ReadChoices(document, base + "/", result, kGameChoices);
+    ReadChoices(document, base + "/performance/", result, kGameSpeedChoices);
     if (const Json::json_pointer at(base + "/post_processing");
         document.contains(at) && document.at(at).is_string() && ValidPostProcessing(document.at(at).get<std::string>()))
         result.post_processing = document.at(at).get<std::string>();
@@ -510,12 +518,12 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
     result.mute = flag("/mute");
     result.vibration = flag("/vibration");
     for (int i = 0; i < kPerformanceSwitches; ++i)
-        result.performance[i] = flag(std::string("/performance/") + Settings::kPerformanceFlags[i].name);
+        result.performance[i] = flag(std::string("/performance/") + kPerformanceFlags[i].name);
     result.rtc_enabled = flag("/custom_rtc") == 1;
     result.rtc_offset_minutes = std::clamp(
-        Settings::Int(document, Json::json_pointer(base + "/rtc_offset_minutes"), 0),
+        Int(document, Json::json_pointer(base + "/rtc_offset_minutes"), 0),
         -kRtcOffsetLimitMinutes, kRtcOffsetLimitMinutes);
-    const int volume = Settings::Int(document, Json::json_pointer(base + "/volume"), -1);
+    const int volume = Int(document, Json::json_pointer(base + "/volume"), -1);
     result.volume = volume >= 0 && volume <= 100 ? volume : -1;
     const Json::json_pointer seed_at(base + "/rng_seed");
     if (document.contains(seed_at) && (document.at(seed_at).is_number_integer() ||
@@ -527,8 +535,14 @@ inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file 
     }
     const Json::json_pointer mapping(base + "/mapping");
     result.own_mapping = document.contains(mapping);
-    if (result.own_mapping) result.mapping = Settings::Mapping(document, mapping, kDefaultMapping);
+    if (result.own_mapping) result.mapping = Mapping(document, mapping, kDefaultMapping);
     return result;
+}
+} // namespace Settings
+
+inline GameSettings LoadGameSettings(uint64_t title_id, const std::string& file = SettingsFile()) {
+    if (!title_id) return {};
+    return Settings::ReadGameSettings(Settings::Load(file), title_id);
 }
 
 inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const std::string& file = SettingsFile()) {
@@ -581,9 +595,10 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
 
 // The settings a session of a game uses: Settings, with what the game does differently.
 inline Preferences PreferencesFor(uint64_t title_id, const std::string& file = SettingsFile()) {
-    Preferences result = LoadPreferences(file);
+    const auto document = Settings::Load(file);
+    Preferences result = Settings::ReadPreferences(document);
     if (!title_id) return result;
-    const GameSettings game = LoadGameSettings(title_id, file);
+    const GameSettings game = Settings::ReadGameSettings(document, title_id);
     if (game.renderer >= 0) result.backend = game.renderer == 0 ? GraphicsBackend::OpenGL : GraphicsBackend::Vulkan;
     if (game.resolution >= 0) result.resolution = game.resolution;
     if (game.upscaling_filter >= 0) result.upscaling_filter = game.upscaling_filter;
@@ -610,34 +625,49 @@ inline Preferences PreferencesFor(uint64_t title_id, const std::string& file = S
 // read their game's settings for.
 inline std::atomic<uint64_t> session_title{0};
 
-inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string& file = SettingsFile()) {
-    using Settings::Json;
-    const Json document = Settings::Load(file);
+namespace Settings {
+inline PerformanceSettings ReadPerformance(const Json& document, uint64_t title_id) {
     PerformanceSettings result;
     const auto read = [&](const std::string& base) {
         const std::string path = base + "/performance/";
-        for (const auto& flag : Settings::kPerformanceFlags) {
+        for (const auto& flag : kPerformanceFlags) {
             bool& field = result.*flag.field;
-            field = Settings::Bool(document, Json::json_pointer(path + flag.name), field);
+            field = Bool(document, Json::json_pointer(path + flag.name), field);
         }
-        Settings::ReadChoices(document, path, result, Settings::kPerformanceChoices);
+        ReadChoices(document, path, result, kPerformanceChoices);
     };
     read("");
-    if (title_id) read("/games/" + Settings::TitleKey(title_id));
+    if (title_id) read("/games/" + TitleKey(title_id));
     return result;
 }
 
-// Title 0 saves the general values.
-inline bool SavePerformance(uint64_t title_id, const PerformanceSettings& value,
-                            const std::string& file = SettingsFile()) {
-    if (!Settings::ValidChoices(value, Settings::kPerformanceChoices)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    auto& owner = title_id ? Settings::GameObject(document, title_id) : document;
+inline void WritePerformance(Json& owner, const PerformanceSettings& value) {
     auto& performance = owner["performance"];
-    performance = Settings::Json::object();
-    for (const auto& flag : Settings::kPerformanceFlags)
+    performance = Json::object();
+    for (const auto& flag : kPerformanceFlags)
         performance[flag.name] = value.*flag.field;
-    Settings::WriteChoices(performance, value, Settings::kPerformanceChoices);
+    WriteChoices(performance, value, kPerformanceChoices);
+}
+} // namespace Settings
+
+inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string& file = SettingsFile()) {
+    return Settings::ReadPerformance(Settings::Load(file), title_id);
+}
+
+// Both sections must come from the same profile, even if the file changes during a read.
+inline auto LoadLauncherPreferences(const std::string& file = SettingsFile()) {
+    const auto document = Settings::Load(file);
+    return std::pair{Settings::ReadPreferences(document), Settings::ReadPerformance(document, 0)};
+}
+
+// Validate both sections before replacing the file once.
+inline bool SaveLauncherPreferences(const Preferences& value, const PerformanceSettings& speed,
+                                    const std::string& file = SettingsFile()) {
+    if (!Settings::ValidPreferences(value) || !Settings::ValidChoices(speed, Settings::kPerformanceChoices))
+        return false;
+    auto document = Settings::LoadForWrite(file);
+    Settings::WritePreferences(document, value);
+    Settings::WritePerformance(document, speed);
     return Settings::Write(document, file);
 }
 

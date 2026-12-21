@@ -92,6 +92,17 @@ void CopyGameSettings(const auto& from, auto& to) {
     to.rtc_offset_minutes = from.rtc_offset_minutes;
 }
 
+void CopyPerformanceFlags(const auto& from, auto& to) {
+    to.block_list = from.block_list;
+    to.async_shaders = from.async_shaders;
+    to.fast_gpu = from.fast_gpu;
+    to.unsafe_cpu = from.unsafe_cpu;
+    to.unsafe_dma = from.unsafe_dma;
+    to.reactive_flushing = from.reactive_flushing;
+    to.skip_invalidation = from.skip_invalidation;
+    to.compact_memory = from.compact_memory;
+}
+
 void CopyPreferences(const auto& from, auto& to) {
     CopyCommonSettings(from, to);
     to.hud_colors = from.hud_colors;
@@ -138,7 +149,7 @@ bool EdenServices::set_game_settings(std::uint64_t title_id, const pe::ui::GameS
 }
 
 pe::ui::Preferences EdenServices::preferences() {
-    const Eden::Preferences saved = Eden::LoadPreferences();
+    const auto [saved, speed] = Eden::LoadLauncherPreferences();
     pe::ui::Preferences result;
     CopyPreferences(saved, result);
     result.renderer = saved.backend == Eden::GraphicsBackend::OpenGL ? 0 : 1;
@@ -148,15 +159,7 @@ pe::ui::Preferences EdenServices::preferences() {
     result.post_processing = PostPresetIndex(saved.post_processing);
     result.menu_language = pe::ui::menu_language_index(saved.menu_language);
     // Settings > Performance: the general values (settings_store.h).
-    const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
-    result.block_list = speed.block_list;
-    result.async_shaders = speed.async_shaders;
-    result.fast_gpu = speed.fast_gpu;
-    result.unsafe_cpu = speed.unsafe_cpu;
-    result.unsafe_dma = speed.unsafe_dma;
-    result.reactive_flushing = speed.reactive_flushing;
-    result.skip_invalidation = speed.skip_invalidation;
-    result.compact_memory = speed.compact_memory;
+    CopyPerformanceFlags(speed, result);
     result.memory_layout = speed.memory_layout;
     result.speed_limit = speed.speed_limit;
     result.slow_speed = speed.slow_speed;
@@ -172,17 +175,10 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
     value.astc_textures = preferences.astc;
     value.post_processing = PostPresetName(preferences.post_processing);
     value.menu_language = pe::ui::menu_language_tag(preferences.menu_language);
-    Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
-    speed.block_list = preferences.block_list;
-    speed.async_shaders = preferences.async_shaders;
-    speed.fast_gpu = preferences.fast_gpu;
-    speed.unsafe_cpu = preferences.unsafe_cpu;
-    speed.unsafe_dma = preferences.unsafe_dma;
-    speed.reactive_flushing = preferences.reactive_flushing;
-    speed.skip_invalidation = preferences.skip_invalidation;
-    speed.compact_memory = preferences.compact_memory;
+    Eden::PerformanceSettings speed;
+    CopyPerformanceFlags(preferences, speed);
     // One of the layouts, whatever reached the launcher: a value outside them would make the whole
-    // save fail, and with it every other setting on the page (settings_store.h's SavePerformance).
+    // save fail, and with it every other setting on the page (settings_store.h's SaveLauncherPreferences).
     speed.memory_layout = std::clamp(preferences.memory_layout, 0,
                                      static_cast<int>(std::size(Eden::kMemoryLayoutKeys)) - 1);
     speed.speed_limit = std::clamp(preferences.speed_limit, 0,
@@ -191,7 +187,7 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
                                   static_cast<int>(std::size(Eden::kSlowSpeedKeys)) - 1);
     speed.turbo_speed = std::clamp(preferences.turbo_speed, 0,
                                    static_cast<int>(std::size(Eden::kTurboSpeedKeys)) - 1);
-    const bool saved = Eden::SavePreferences(value) && Eden::SavePerformance(0, speed);
+    const bool saved = Eden::SaveLauncherPreferences(value, speed);
     if (!saved) Eden::Report("settings", "Could not write preferences");
     if (saved) Eden::Multiplayer::SetDetailedLogging(value.detailed_logging);
     return saved;

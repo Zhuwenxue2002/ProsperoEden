@@ -63,19 +63,25 @@ assert 'if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitL
 services = (root / 'headless/prosperoeden/eden_settings.cpp').read_text()
 load = services.split('pe::ui::Preferences EdenServices::preferences() {', 1)[1].split('\n}\n', 1)[0]
 save = services.split('bool EdenServices::set_preferences(', 1)[1].split('\n}\n', 1)[0]
-assert 'const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);' in load
+assert 'const auto [saved, speed] = Eden::LoadLauncherPreferences();' in load
+assert 'CopyPerformanceFlags(speed, result);' in load
+assert 'CopyPerformanceFlags(preferences, speed);' in save
+copy_flags = services.split('void CopyPerformanceFlags(', 1)[1].split('\n}\n', 1)[0]
 for name in ('block_list', 'async_shaders', 'fast_gpu', 'unsafe_cpu', 'unsafe_dma', 'reactive_flushing',
              'skip_invalidation', 'compact_memory'):
-    assert f'result.{name} = speed.{name};' in load, name
-    assert f'speed.{name} = preferences.{name};' in save, name
+    assert f'to.{name} = from.{name};' in copy_flags, name
+    assert f'"{name}", &PerformanceSettings::{name}' in store, name
 # The speed limit (Settings > Performance > Speed limit) is a general value too, and its first step
 # is 100%: the speed every session had before the setting existed.
 assert 'result.speed_limit = speed.speed_limit;' in load
 assert 'speed.speed_limit = std::clamp(preferences.speed_limit, 0,' in save
 assert 'inline constexpr int kSpeedLimitPercent[] = {100, ' in store
 assert 'int speed_limit = 0;' in store
-assert 'Eden::PerformanceSettings speed = Eden::LoadPerformance(0);' in save
-assert 'Eden::SavePerformance(0, speed)' in save
+assert 'Eden::SaveLauncherPreferences(value, speed)' in save
+launcher_save = store.split('inline bool SaveLauncherPreferences(', 1)[1].split('\n}\n', 1)[0]
+assert 'Settings::WritePreferences(document, value);' in launcher_save
+assert 'Settings::WritePerformance(document, speed);' in launcher_save
+assert launcher_save.count('Settings::Write(document, file)') == 1
 # The console memory a game is told it has ("memory_layout", for a mod that keeps a heap of its
 # own). Every session starts at the Switch's own 4 GiB, and the game's choice replaces it before
 # the emulator is built, because that is when the guest's memory block is taken.
@@ -107,7 +113,7 @@ assert 'constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};' i
 assert 'result.memory_layout = speed.memory_layout;' in load
 assert 'speed.memory_layout = std::clamp(preferences.memory_layout,' in save
 # The clamped value is the last word on it: a plain copy of what the launcher sent would leave a
-# number outside the three layouts in place, and SavePerformance refuses one, which would take the
+# number outside the three layouts in place, and SaveLauncherPreferences refuses one, which would take the
 # rest of the page's settings with it.
 assert 'speed.memory_layout = preferences.memory_layout;' not in save
 assert 'prefs_.memory_layout =' in ui and 'TR("Memory")' in ui
