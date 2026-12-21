@@ -7,7 +7,7 @@
 // The seed is the port's own and not Eden's RNG seed setting: that one also seeds the random
 // numbers a game is given (csrng, the process's entropy), and a game with it on would be dealt
 // the same ones at every start. Eden's setting stays off; main.cpp sets this before each game,
-// and the game loader reads it (headless/CMakeLists.txt, deconstructed_rom_directory.cpp).
+// and the game loader reads it (headless/cmake/loader.cmake, deconstructed_rom_directory.cpp).
 #pragma once
 #include <atomic>
 

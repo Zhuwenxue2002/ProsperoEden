@@ -39,10 +39,11 @@ for bits in (32, 64):
         # The overlay's core loads: one reading per core after a run, only when asked.
         assert wrapper.count('Eden::Performance::SampleCoreCpu(m_core_index);') == 1
 
-cmake = (root / 'headless/CMakeLists.txt').read_text()
-assert 'Timer read_timer' not in cmake
-assert 'Timer compile_timer' not in cmake
-assert 'protection_timer' not in cmake
+headless = root / 'headless'
+for overlay in [headless / 'CMakeLists.txt', *headless.rglob('*.cmake')]:
+    cmake = overlay.read_text()
+    for timer in ('Timer read_timer', 'Timer compile_timer', 'protection_timer'):
+        assert timer not in cmake, f'{overlay.relative_to(root)} still injects {timer}'
 main = (root / 'headless/main.cpp').read_text()
 assert 'Performance::Reset()' not in main
 assert 'Performance::Report()' not in main

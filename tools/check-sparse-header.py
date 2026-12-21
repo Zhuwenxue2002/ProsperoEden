@@ -3,7 +3,7 @@
 """Every compiled file must have seen the derived common/sparse_large_vector module.
 
 The interface's inline functions decide how Eden's large tables take their memory. The port
-replaces it for all targets by its file set (headless/CMakeLists.txt). A source file that still
+replaces it for all targets by its file set (headless/cmake/common.cmake). A source file that still
 saw the original would announce a table's first write with mprotect while the others give the
 slot memory of its own: this reads the build's dependency records and fails when any object
 depends on the original interface.

@@ -122,7 +122,7 @@ extern "C" bool eden_page_reuse;  // headless/dynarmic/page_reuse_pass.inc
 extern "C" unsigned long long eden_page_reuse_groups, eden_page_reuse_accesses;
 extern "C" bool eden_free_moves;  // headless/dynarmic/reg_alloc.cmake
 extern "C" bool eden_alloc_r13;  // headless/dynarmic/reg_alloc.cmake
-extern "C" bool eden_plain_ordered_reads;  // headless/CMakeLists.txt
+extern "C" bool eden_plain_ordered_reads;  // headless/cmake/dynarmic.cmake
 extern "C" unsigned long long eden_free_moves_done, eden_free_moves_spilled;
 extern "C" bool eden_fcmp_adc, eden_light_dmb, eden_checkbit_flags;  // headless/dynarmic/fast_paths.cmake
 extern "C" unsigned long long eden_dmb_dropped, eden_checkbit_fused;
@@ -716,7 +716,7 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
         {"jit_table_check=on", jit_table_check, true},
         // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
         {"jit_page_reuse=off", eden_page_reuse, false},
-        // Ordered and exclusive reads are a locked RMW again, as upstream (headless/CMakeLists.txt).
+        // Ordered and exclusive reads are a locked RMW again, as upstream (headless/cmake/dynarmic.cmake).
         {"jit_plain_ordered_reads=off", eden_plain_ordered_reads, false},
         // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
         {"jit_fcmp_adc=off", eden_fcmp_adc, false},

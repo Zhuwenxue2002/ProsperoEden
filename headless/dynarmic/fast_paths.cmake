@@ -16,7 +16,7 @@
 #   those flags. The terminal checks the code emitted in between byte for byte and otherwise keeps
 #   upstream's compare. dev-settings jit_checkbit_flags=off.
 
-# A32/A64 emitter: called from the emitter loop in CMakeLists.txt before its write_derived.
+# A32/A64 emitter: called from the emitter loop in headless/cmake/dynarmic.cmake before its write_derived.
 macro(eden_fast_paths_emitter bits)
     set(eden_fp_dmb "void A${bits}EmitX64::EmitA${bits}DataMemoryBarrier(A${bits}EmitContext&, IR::Inst*) {
     code.mfence();
@@ -107,7 +107,7 @@ macro(eden_fast_paths_sources)
     write_derived("${PORT_BUILD_DIR}/emit_x64_floating_point.cpp" "${eden_fp_source}")
     eden_source_override(dynarmic backend/x64/emit_x64_floating_point.cpp "${PORT_BUILD_DIR}/emit_x64_floating_point.cpp")
 
-    # a64_translate.cpp includes this file; CMakeLists.txt points that include at the derived copy.
+    # a64_translate.cpp includes this file; headless/cmake/dynarmic.cmake points that include at the derived copy.
     file(READ "${eden_fp_dir}/frontend/A64/translate/impl/system.cpp" eden_fp_system)
     set(eden_fp_dmb_translate [==[bool TranslatorVisitor::DMB(Imm<4> /*CRm*/) {
     ir.DataMemoryBarrier();

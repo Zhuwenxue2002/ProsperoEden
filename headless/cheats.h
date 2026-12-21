@@ -2,7 +2,7 @@
 // Cheats chosen one by one. Eden runs every cheat of every mod that is on; a mod that lists
 // several (mods.h) has each of them chosen in the launcher instead (Library > Game settings >
 // Cheats), and the ones not chosen are named here before the game starts. The derived
-// patch_manager.cpp (headless/CMakeLists.txt) passes each mod's cheat list through Append(),
+// patch_manager.cpp (headless/cmake/loader.cmake) passes each mod's cheat list through Append(),
 // which leaves those in the list but switched off: Eden's cheat machine skips them.
 #pragma once
 #include <algorithm>

@@ -7,7 +7,7 @@
 # marked bit or sign extension, which dynarmic already supports (test, jz, access).
 #
 # Every write of an entry goes through PageEntryData (Store, MarkRasterizerCached, MarkDebug) or
-# ZeroRegion on an unmap (core/memory.cpp, below in CMakeLists.txt); those write the direct value
+# ZeroRegion on an unmap (core/memory.cpp, headless/cmake/core.cmake); those write the direct value
 # too: before the entry when the page becomes slow, after it when it becomes fast, so the JIT is
 # never more permissive than it was with the entry alone. Committing a part of the entries
 # commits its mirror (sparse_large_vector.ixx, mirror_index). The tables are only direct when
