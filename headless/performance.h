@@ -631,7 +631,7 @@ private:
 // would measure from is not read either (MarkStart). A flag and not an #ifdef: this header
 // must read the same in every library that includes it. The waits of guest threads
 // (WaitBegin, WaitEnd, NoteRunnable) are counted under the same flag: their hooks sit under
-// the scheduler lock (headless/CMakeLists.txt, k_thread.cpp).
+// the scheduler lock (headless/cmake/kernel.cmake, k_thread.cpp).
 inline std::atomic<bool> dev_marks{false};
 inline long long MarkStart() { return dev_marks.load(std::memory_order_relaxed) ? NowNs() : 0; }
 inline void Mark(Totals& totals, long long& since) {

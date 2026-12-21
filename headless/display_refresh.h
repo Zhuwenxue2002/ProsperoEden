@@ -30,7 +30,7 @@ inline constexpr int kSettleSeconds = 5;
 // The rate the emulator's vsync clock gives the game, in millihertz: 60000 for a game that swaps
 // every vsync, 30000 for every second one, and what an FPS patch asks for (120000, 240000: a swap
 // interval of 0, or a percentage of 60 Hz). Kept by the clock itself (Eden's vi/conductor.cpp,
-// derived in CMakeLists.txt).
+// derived in headless/cmake/services.cmake).
 inline std::atomic<int> game_millihertz{60000};
 // Frames left out since the session began (SkipFrame).
 inline std::atomic<unsigned> skipped_frames{0};

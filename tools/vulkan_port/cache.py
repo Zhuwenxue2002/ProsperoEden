@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Texture downloads, eviction, partial refresh and buffer synchronization."""
 
-from . import Port
+from . import Port, replace_once
 
 
 def textures(port: Port):
@@ -17,13 +17,12 @@ def textures(port: Port):
     gc_begin = download_source.index('void TextureCache<P>::RunGarbageCollector() {')
     gc_end = download_source.index('\ntemplate <class P>', gc_begin)
     gc_original = download_source[gc_begin:gc_end]
-    gc = gc_original
     gc_setup = '''    const auto ReclaimedBytes = [&](const ImageBase& image) {
         u64 bytes = 0;
 ''' + reclaimed_bytes + '''        return bytes;
     };
 ''' + (port.headless / 'vulkan_gc_downloads.inc').read_text()
-    for old, new in [
+    gc = replace_once(gc_original, [
         ('    const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode]',
          gc_setup + '\n    const auto Cleanup = [&, this]'),
         ('        if (must_download) {', '        if (must_download && !TakePrefetched(image_id, image)) {'),
@@ -58,10 +57,7 @@ def textures(port: Port):
         # Configure(true) pair above, whose first line this matches.
         ('        Configure(true);',
          '        Configure(true);\n        num_scanned = 0;'),
-    ]:
-        if gc.count(old) != 1:
-            raise RuntimeError(f'Pinned GC anchor changed: {old}')
-        gc = gc.replace(old, new)
+    ], 'Pinned texture garbage collector changed')
     texture_costs = []
     for signature, index in (
         ('RunGarbageCollector()', 13), ('DownloadMemory(DAddr cpu_addr, size_t size)', 14),
@@ -171,6 +167,7 @@ def textures(port: Port):
          'const s64 min_vacancy_expected =\n            ((std::is_same_v<Runtime, Vulkan::TextureCacheRuntime> ? 4 : 6) * mem_threshold) / 10;'),
     ] + texture_partial + texture_costs)
 
+    # CMake applies the shared ASTC edit to this intermediate before compiling texture_cache_util.cpp.
     port.adapt('src/video_core/texture_cache/util.cpp', 'texture_util.cpp', [
         ('#include <vector>', '#include <cstring>\n#include <vector>\n#include "texture_partial.h"'),
         ('} // namespace VideoCommon', (port.headless / 'texture_rows.inc').read_text() + '\n} // namespace VideoCommon'),

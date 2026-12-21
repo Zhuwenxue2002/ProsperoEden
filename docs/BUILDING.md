@@ -1,13 +1,12 @@
 # Building ProsperoEden
 
-ProsperoEden builds on Linux (Ubuntu 26.04; WSL works). One command builds the release:
+The project owner batches reviewed changes from `develop` into `beta` and starts
+[Release build](../.github/workflows/release.yml) manually on that branch. Record the build
+commit and use its ZIP for console checks. The commands below describe the build steps on
+Linux. See [the collaboration guide](../AGENTS.md) for the project's validation process.
 
-```bash
-make
-```
-
-The first run fetches every dependency at its pinned revision, builds the RADV driver and
-Eden for the PS5, and writes the release files to `dist/`:
+The workflow runs `make release`, which fetches the pinned dependencies, builds the RADV
+driver and Eden for the PS5, and writes these files to `dist/`:
 
 - `ProsperoEden-vX.Y.Z.zip`: the `PPSA99008` folder to copy to `/data/homebrew/PPSA99008`;
 - `SHA256SUMS` (the ZIP's checksum) and `release-notes.md`.
@@ -49,8 +48,10 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `8aeb5cdd3d727b3040d5da1f230b005f35a3c577` (GitHub mirror archive), with
-  Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
+- **Eden** at commit `fee2923fab92e79547a3e7a0eeca8516b44ba0a7` (GitHub mirror archive), with
+  Eden's own hash-pinned packages, which its configure step downloads. `tools/deps.py` checks the
+  commit, saved archive, extracted path and digest against `UPSTREAM.json`. See the
+  [glue maintenance guide](GLUE_MODERNIZATION.md) for the upgrade checklist. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
   (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,
@@ -72,11 +73,10 @@ Next to this repository (`../`), as git checkouts:
   native packaging tool;
 - **Mihawk's PS5_Vulkan, PS5_Mesa and PS5_PayloadSDK** (`../mihawk-*-review`): RADV and its
   build recipe. `make prepare` builds RADV once and isolates it beside the OpenGL Mesa
-  (`tools/isolate-radv.py`). RADV's display code carries this repository's adaptation
-  (`tools/patch-radv-wsi.py`: the output's lifetime, and the 120 Hz output a game session can ask
-  for); when the adaptation changes, `make prepare` builds RADV again, which compiles only that
-  file. The three checkouts have to be at the commits `tools/deps.json` pins; when the Mesa pin
-  changes, `make prepare` builds RADV again from the new revision.
+  (`tools/isolate-radv.py`). [radv_patches.py](../tools/radv_patches.py) applies the WSI,
+  GS, disk cache and transfer patches in order and records their inputs. A change to those
+  inputs or the pinned Mesa revision causes `make prepare` to rebuild RADV. Keep all three
+  checkouts at the commits in `tools/deps.json`.
 
 The `libSceAgcDriver` import facade both drivers link against is built from
 `tools/stubs/libSceAgcDriver.c`. Small contracts from our research repositories are in
@@ -160,52 +160,28 @@ runner image carries (.NET, Android, GHC, parts of the tool cache) for
 disk space, and builds with as many jobs as the runner has cores (`JOBS`, and `RADV_BUILD_JOBS`
 for RADV, whose build otherwise runs 24).
 
-Between runs it caches the downloads (`PROSPEROEDEN_DEPS_CACHE`, keyed on `tools/deps.json`),
-ccache, and the built RADV driver with the SDK it is linked with (keyed on its pins and build
-scripts), so a later run compiles mostly what changed and takes about ten minutes. A run without
-these caches builds everything on four cores and takes about an hour. Should a build ever reach
-the build step's limit (315 minutes), ccache is still saved, and running the workflow again
-continues from there. A pull request starts from `main`'s caches and, when it builds, saves no
-ccache of its own.
+The workflow caches downloads, ccache and the RADV driver with its SDK. The RADV cache
+key covers the dependency pins, WSI script and build tools. After restore, `make prepare`
+checks Mesa and the patch receipts, including shared helpers and WSI `.inc` files. A
+change outside the cache key may cause repeated rebuilds until the key changes.
+When the build step reaches its 315-minute limit, the workflow still tries to save
+ccache for the next run. If no ccache is restored, it looks for `ccache-u24.tar` on the
+`build-cache` release. A manual run on `main` with “snapshot” selected supplies the
+artifact for [build-cache.yml](../.github/workflows/build-cache.yml).
 
-GitHub drops a cache that nobody used for a week, and the build of a tag or of a pull request can
-use only the caches of `main`. So `main` is built by itself every night: a release's build then
-compiles only what was merged since the night before. For a run that finds no ccache at
-all there is a second source: `ccache-u24.tar`, a file of the `build-cache` release, which it
-downloads. To replace it, start the workflow on `main` by hand with "snapshot" ticked;
-`.github/workflows/build-cache.yml` then publishes that run's ccache.
+Only a manual dispatch starts Release build. A push, pull request or new tag alone does
+not start it. A newer run on the same branch cancels the previous run.
 
-`tools/ci/build-release.sh` still accepts `EDEN_DEV_CHECKOUT` (a development checkout whose
-dependencies are reused instead of fetched) for a build on your own machine.
+- The build checks ZIP integrity, the presence of `eboot.bin`, entry modes (0777), the
+  version from `param.json` and the checksum. It keeps `dist/` as the `ProsperoEden`
+  artifact for 7 days and `build/symbols/` as `ProsperoEden-symbols` for 7 days on a
+  branch or 90 days on a tag. Public repository builds also attest the ZIP.
+- A dispatch on a version tag checks that the tag agrees with the package version. The
+  publish job creates a pre-release with the ZIP and `SHA256SUMS`, or uploads them to
+  the existing release if it has no ZIP. It preserves a previously published ZIP and
+  issues a warning in that case.
 
-- **Pull request** (by itself, at every push to it) and **manual run** (Actions > Release build >
-  Run workflow): builds the release files, checks the ZIP (intact, `eboot.bin` present, every
-  entry stored as 0777) and keeps `dist/` (the ZIP, `SHA256SUMS` and `release-notes.md`) as a
-  7-day artifact. Nothing is published. A push to
-  `main` builds nothing; `main` is built the same way every night, to keep the caches a
-  release's build starts from. The artifact is `ProsperoEden`; for
-  a pull request it is `ProsperoEden-PR<number>-<commit>`, with the first seven characters of
-  the pull request's own head commit. A newer push to a pull request, or a newer manual or
-  nightly run on the same branch, cancels the run in progress.
-- **Tag `vX.Y.Z`** (by itself, when the tag is pushed): builds and checks them the same way, checks that the tag matches the package
-  version, and publishes a pre-release with the ZIP and `SHA256SUMS` (a second job). The release notes come from the "vX.Y.Z" section of [the changelog](CHANGELOG.md).
-- Every run also keeps `build/symbols/` as an artifact with `-symbols` after the name: 90 days
-  for a tag, 7 days otherwise.
-- A tag's or a manual run's ZIP is attested (signed build provenance): a release ZIP built by
-  the workflow can be checked with
-  `gh attestation verify ProsperoEden-vX.Y.Z.zip -R blackbearreloaded/ProsperoEden` (GitHub
-  CLI). This covers releases built by GitHub Actions from now on (after v1.000.090), not
-  earlier ones.
-
-A release is made by pushing the tag: the workflow builds, attests and publishes the ZIP and
-`SHA256SUMS`. Do not attach files to a release by hand. With no release for the tag, the workflow
-creates it. A release that already exists without a ZIP (notes written in advance, or a draft)
-gets the workflow's ZIP and `SHA256SUMS`, and keeps its title and notes. A release that already
-has a ZIP keeps its files (the catalog at homebrew.page records each release ZIP's checksum, so
-a published ZIP is never replaced): the run ends successfully with a warning that those files
-were not published by it and may have no attestation.
-
-To cut a release:
+### Publishing an approved release
 
 1. Bump `contentVersion` in `sce_sys/param.json` (the launcher is built with it, and the package
    carries the file).
@@ -214,6 +190,6 @@ To cut a release:
    [README.en.md](../README.en.md) to use the new tag. The rollback section in `README.md` tracks
    the stable baseline for the refactor.
 3. Test the build on a console.
-4. Push a `vX.Y.Z` tag.
+4. Push a `vX.Y.Z` tag, then dispatch Release build on that tag.
 5. Keep `build/symbols/ProsperoEden-vX.Y.Z.elf` from the build that was published (crash reports
    are read with it): download the tag run's `ProsperoEden-symbols` artifact before it expires.

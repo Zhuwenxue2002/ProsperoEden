@@ -15,7 +15,7 @@
 // last; that profile is the one the menu opens with for that user. "first" is the profile that
 // existed before profiles could be chosen: everything saved until then is its own, the recently
 // played games and the settings included, so nothing moves and nothing is lost. Every profile has
-// its own settings (settings_store.h, Settings::Load): the ones under Settings and each game's own.
+// its own settings (settings/document.h, Settings::Load): the ones under Settings and each game's own.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -28,7 +28,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include "settings_store.h"
+#include "settings/document.h"
 #include "storage_paths.h"
 
 namespace Eden::Profiles {

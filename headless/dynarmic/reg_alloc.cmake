@@ -8,13 +8,6 @@
 # allocation decision and the emitted code stay the same. Host builds check both claims at every
 # step (EDEN_REGALLOC_VERIFY).
 
-function(eden_reg_alloc_require source anchor what)
-    string(FIND "${source}" "${anchor}" at)
-    if(at LESS 0)
-        message(FATAL_ERROR "Pinned register allocator changed (${what})")
-    endif()
-endfunction()
-
 macro(eden_reg_alloc_sources)
     set(eden_ra_dir "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64")
     file(READ "${eden_ra_dir}/reg_alloc.h" eden_ra_header)
@@ -34,7 +27,7 @@ macro(eden_reg_alloc_sources)
 };
 ]==])
     foreach(anchor eden_ra_includes eden_ra_scope eden_ra_locinfo eden_ra_members)
-        eden_reg_alloc_require("${eden_ra_header}" "${${anchor}}" "reg_alloc.h ${anchor}")
+        eden_require(eden_ra_header "${${anchor}}" "Pinned reg_alloc.h ${anchor} changed")
     endforeach()
     string(REPLACE "${eden_ra_includes}" [==[#include <array>
 #include <bit>
@@ -96,8 +89,7 @@ macro(eden_reg_alloc_sources)
     return std::nullopt;
 }
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_lookup}" "reg_alloc.cpp ValueLocation")
-    string(REPLACE "${eden_ra_lookup}" [==[std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const noexcept {
+    eden_patch(eden_ra_source "${eden_ra_lookup}" [==[std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const noexcept {
     // ProsperoEden: only locations that held values at the last scope end or changed since (no
     // other one can hold a value), in upstream's ascending order (reg_alloc.cmake).
     std::optional<HostLoc> found;
@@ -119,7 +111,8 @@ macro(eden_reg_alloc_sources)
 #endif
     return found;
 }
-]==] eden_ra_source "${eden_ra_source}")
+]==]
+        "Pinned reg_alloc.cpp ValueLocation changed")
     # A register an emitter needs (RAX for the flags of a compare, the ABI registers of a call...)
     # that still holds a value has it moved out of the way. Upstream always moves it to a stack
     # slot, and the next use loads it back: in a large game's hottest blocks, stack spill traffic
@@ -135,11 +128,10 @@ macro(eden_reg_alloc_sources)
     }
 }
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_move}" "reg_alloc.cpp MoveOutOfTheWay")
-    string(REPLACE "${eden_ra_move}" [==[extern "C" {
+    eden_patch(eden_ra_source "${eden_ra_move}" [==[extern "C" {
 bool eden_free_moves = true;
 bool eden_alloc_r13 = true;
-bool eden_plain_ordered_reads = true;  // headless/CMakeLists.txt, ordered reads
+bool eden_plain_ordered_reads = true;  // headless/cmake/dynarmic.cmake, ordered reads
 bool eden_fcmp_adc = true, eden_light_dmb = true, eden_checkbit_flags = true;  // fast_paths.cmake
 unsigned long long eden_dmb_dropped = 0, eden_checkbit_fused = 0;  // fast_paths.cmake
 unsigned long long eden_free_moves_done = 0, eden_free_moves_spilled = 0;
@@ -169,7 +161,8 @@ void RegAlloc::MoveOutOfTheWay(BlockOfCode& code, HostLoc reg) noexcept {
         SpillRegister(code, reg);
     }
 }
-]==] eden_ra_source "${eden_ra_source}")
+]==]
+        "Pinned reg_alloc.cpp MoveOutOfTheWay changed")
     # R13 holds the fastmem base when a JIT has one; the A64 and A32 emitters then leave it out of
     # their GPR set, and otherwise keep it in. SelectARegister still skipped it in every case, so
     # A64 blocks (fastmem off on the console) had 11 allocatable GPRs instead of 12. Nothing else
@@ -178,16 +171,13 @@ void RegAlloc::MoveOutOfTheWay(BlockOfCode& code, HostLoc reg) noexcept {
     # handed out whenever the requested set contains it. dev-settings jit_r13=off skips it again.
     set(eden_ra_select [==[            } else if (i == HostLoc::RBP || (i >= HostLoc::R13 && i <= HostLoc::R15)) {
 ]==])
-    eden_reg_alloc_require("${eden_ra_source}" "${eden_ra_select}" "reg_alloc.cpp SelectARegister")
-    string(REPLACE "${eden_ra_select}" [==[            } else if (i == HostLoc::RBP || (i >= HostLoc::R14 && i <= HostLoc::R15) ||
+    eden_patch(eden_ra_source "${eden_ra_select}" [==[            } else if (i == HostLoc::RBP || (i >= HostLoc::R14 && i <= HostLoc::R15) ||
                        (i == HostLoc::R13 && !__atomic_load_n(&eden_alloc_r13, __ATOMIC_RELAXED))) {
-]==] eden_ra_source "${eden_ra_source}")
+]==]
+        "Pinned reg_alloc.cpp SelectARegister changed")
     string(PREPEND eden_ra_source "extern \"C\" bool eden_alloc_r13;  // ProsperoEden (reg_alloc.cmake)\n")
     write_derived("${PORT_BUILD_DIR}/reg_alloc.cpp" "${eden_ra_source}")
-    get_target_property(eden_ra_sources dynarmic SOURCES)
-    list(FILTER eden_ra_sources EXCLUDE REGEX "(^|/)backend/x64/reg_alloc\\.cpp$")
-    set_property(TARGET dynarmic PROPERTY SOURCES "${eden_ra_sources}")
-    target_sources(dynarmic PRIVATE "${PORT_BUILD_DIR}/reg_alloc.cpp")
+    eden_source_override(dynarmic backend/x64/reg_alloc.cpp "${PORT_BUILD_DIR}/reg_alloc.cpp")
     # The override header shadows upstream's only by include order: a definition on the target
     # recompiles every dynarmic object that saw the upstream layout.
     target_compile_definitions(dynarmic PRIVATE EDEN_REGALLOC_TRACKED=1)

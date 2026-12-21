@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Write PS5 variants of pinned Eden sources, leaving upstream files untouched."""
+"""Checked edits for Vulkan sources and the output tree for Eden derivatives."""
 
 from dataclasses import dataclass
 from pathlib import Path
 
 
+def replace_exact(text, old, new, context, expected=1):
+    found = text.count(old)
+    if found != expected:
+        raise RuntimeError(f"{context}: expected {expected} matches, found {found} for {old[:80]!r}")
+    return text.replace(old, new)
+
+
 def replace_once(text, replacements, context):
     """Apply anchors in order. Later anchors can depend on earlier replacements."""
     for old, new in replacements:
-        if text.count(old) != 1:
-            raise RuntimeError(f"{context}: {old[:60]}")
-        text = text.replace(old, new)
+        text = replace_exact(text, old, new, context)
     return text
 
 

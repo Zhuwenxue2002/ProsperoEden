@@ -92,6 +92,17 @@ void CopyGameSettings(const auto& from, auto& to) {
     to.rtc_offset_minutes = from.rtc_offset_minutes;
 }
 
+void CopyPerformanceFlags(const auto& from, auto& to) {
+    to.block_list = from.block_list;
+    to.async_shaders = from.async_shaders;
+    to.fast_gpu = from.fast_gpu;
+    to.unsafe_cpu = from.unsafe_cpu;
+    to.unsafe_dma = from.unsafe_dma;
+    to.reactive_flushing = from.reactive_flushing;
+    to.skip_invalidation = from.skip_invalidation;
+    to.compact_memory = from.compact_memory;
+}
+
 void CopyPreferences(const auto& from, auto& to) {
     CopyCommonSettings(from, to);
     to.hud_colors = from.hud_colors;
@@ -138,7 +149,7 @@ bool EdenServices::set_game_settings(std::uint64_t title_id, const pe::ui::GameS
 }
 
 pe::ui::Preferences EdenServices::preferences() {
-    const Eden::Preferences saved = Eden::LoadPreferences();
+    const auto [saved, speed] = Eden::LoadLauncherPreferences();
     pe::ui::Preferences result;
     CopyPreferences(saved, result);
     result.renderer = saved.backend == Eden::GraphicsBackend::OpenGL ? 0 : 1;
@@ -148,15 +159,7 @@ pe::ui::Preferences EdenServices::preferences() {
     result.post_processing = PostPresetIndex(saved.post_processing);
     result.menu_language = pe::ui::menu_language_index(saved.menu_language);
     // Settings > Performance: the general values (settings_store.h).
-    const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
-    result.block_list = speed.block_list;
-    result.async_shaders = speed.async_shaders;
-    result.fast_gpu = speed.fast_gpu;
-    result.unsafe_cpu = speed.unsafe_cpu;
-    result.unsafe_dma = speed.unsafe_dma;
-    result.reactive_flushing = speed.reactive_flushing;
-    result.skip_invalidation = speed.skip_invalidation;
-    result.compact_memory = speed.compact_memory;
+    CopyPerformanceFlags(speed, result);
     result.memory_layout = speed.memory_layout;
     result.speed_limit = speed.speed_limit;
     result.slow_speed = speed.slow_speed;
@@ -172,17 +175,10 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
     value.astc_textures = preferences.astc;
     value.post_processing = PostPresetName(preferences.post_processing);
     value.menu_language = pe::ui::menu_language_tag(preferences.menu_language);
-    Eden::PerformanceSettings speed = Eden::LoadPerformance(0);
-    speed.block_list = preferences.block_list;
-    speed.async_shaders = preferences.async_shaders;
-    speed.fast_gpu = preferences.fast_gpu;
-    speed.unsafe_cpu = preferences.unsafe_cpu;
-    speed.unsafe_dma = preferences.unsafe_dma;
-    speed.reactive_flushing = preferences.reactive_flushing;
-    speed.skip_invalidation = preferences.skip_invalidation;
-    speed.compact_memory = preferences.compact_memory;
+    Eden::PerformanceSettings speed;
+    CopyPerformanceFlags(preferences, speed);
     // One of the layouts, whatever reached the launcher: a value outside them would make the whole
-    // save fail, and with it every other setting on the page (settings_store.h's SavePerformance).
+    // save fail, and with it every other setting on the page (settings_store.h's SaveLauncherPreferences).
     speed.memory_layout = std::clamp(preferences.memory_layout, 0,
                                      static_cast<int>(std::size(Eden::kMemoryLayoutKeys)) - 1);
     speed.speed_limit = std::clamp(preferences.speed_limit, 0,
@@ -191,7 +187,7 @@ bool EdenServices::set_preferences(const pe::ui::Preferences& preferences) {
                                   static_cast<int>(std::size(Eden::kSlowSpeedKeys)) - 1);
     speed.turbo_speed = std::clamp(preferences.turbo_speed, 0,
                                    static_cast<int>(std::size(Eden::kTurboSpeedKeys)) - 1);
-    const bool saved = Eden::SavePreferences(value) && Eden::SavePerformance(0, speed);
+    const bool saved = Eden::SaveLauncherPreferences(value, speed);
     if (!saved) Eden::Report("settings", "Could not write preferences");
     if (saved) Eden::Multiplayer::SetDetailedLogging(value.detailed_logging);
     return saved;
@@ -306,11 +302,12 @@ Eden::Mods::Places EdenServices::ModPlaces(std::uint64_t title_id) {
 }
 
 // Mods (headless/mods.h): what a game has, which of them are switched off and which cheats are
-// chosen (settings_store.h).
+// chosen (settings/library.h).
 std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
     std::vector<pe::ui::Mod> result;
-    const auto off = Eden::LoadDisabledMods(title_id);
-    const auto chosen = Eden::LoadChosenCheats(title_id);
+    const Eden::ModSettings selections(title_id);
+    const auto off = selections.DisabledMods();
+    const auto chosen = selections.ChosenCheats();
     for (const Eden::Mods::Mod& mod : Eden::Mods::List(ModPlaces(title_id), title_id)) {
         std::string kind;
         const auto add = [&kind](const char* text) {
@@ -320,11 +317,10 @@ std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
         if (mod.kinds & Eden::Mods::kCode) add(TR("Patch"));
         if (mod.kinds & Eden::Mods::kFiles) add(TR("Files"));
         if (mod.kinds & Eden::Mods::kCheats) add(TR("Cheats"));
-        result.push_back({mod.name, kind, std::find(off.begin(), off.end(), mod.name) == off.end(), {},
+        result.push_back({mod.name, kind, !Eden::Mods::Has(off, mod.name), {},
                           Eden::Mods::CheatsOnly(mod)});
         for (const auto& cheat : mod.cheats)
-            result.back().cheats.push_back(
-                {cheat.name, std::find(chosen.begin(), chosen.end(), cheat.id) != chosen.end()});
+            result.back().cheats.push_back({cheat.name, Eden::Mods::Has(chosen, cheat.id)});
     }
     return result;
 }
@@ -332,9 +328,10 @@ std::vector<pe::ui::Mod> EdenServices::mods(std::uint64_t title_id) {
 // Every cheat of a game (headless/mods.h), whichever of its mods holds it.
 std::vector<pe::ui::GameCheat> EdenServices::cheats(std::uint64_t title_id) {
     std::vector<pe::ui::GameCheat> result;
-    for (const auto& item : Eden::Mods::CheatItems(Eden::Mods::List(ModPlaces(title_id), title_id),
-                                                   Eden::LoadDisabledMods(title_id), Eden::LoadChosenCheats(title_id),
-                                                   Eden::LoadCheatsOff(title_id)))
+    const Eden::ModSettings selections(title_id);
+    const auto mods = Eden::Mods::List(ModPlaces(title_id), title_id);
+    for (const auto& item : Eden::Mods::CheatItems(mods, selections.DisabledMods(), selections.ChosenCheats(),
+                                                   selections.DisabledCheats()))
         result.push_back({item.mod, item.name, item.on});
     return result;
 }
@@ -353,10 +350,12 @@ bool EdenServices::set_cheat_enabled(std::uint64_t title_id, const std::string& 
         } else if (item.by == Switch::own) {
             saved = Eden::SaveCheatOff(title_id, Eden::Cheats::Key(name, cheat), !enabled);
         } else {
-            for (const Eden::Mods::Mod& mod : mods)
-                if (mod.name == name)
-                    saved = Eden::SaveChosenCheats(
-                        title_id, Eden::Mods::ChooseCheat(mod, cheat, enabled, Eden::LoadChosenCheats(title_id)));
+            for (const Eden::Mods::Mod& mod : mods) {
+                if (mod.name != name) continue;
+                saved = Eden::EditChosenCheats(title_id, [&](auto& chosen) {
+                    chosen = Eden::Mods::ChooseCheat(mod, cheat, enabled, chosen);
+                });
+            }
         }
         break;
     }
@@ -364,7 +363,7 @@ bool EdenServices::set_cheat_enabled(std::uint64_t title_id, const std::string& 
     return saved;
 }
 
-bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::LoadCheatsEnabled(title_id); }
+bool EdenServices::cheats_enabled(std::uint64_t title_id) { return Eden::ModSettings(title_id).CheatsEnabled(); }
 
 bool EdenServices::set_cheats_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveCheatsEnabled(title_id, enabled);
@@ -385,7 +384,7 @@ bool EdenServices::set_mod_enabled(std::uint64_t title_id, const std::string& na
     return saved;
 }
 
-bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::LoadModsEnabled(title_id); }
+bool EdenServices::mods_enabled(std::uint64_t title_id) { return Eden::ModSettings(title_id).ModsEnabled(); }
 
 bool EdenServices::set_mods_enabled(std::uint64_t title_id, bool enabled) {
     const bool saved = Eden::SaveModsEnabled(title_id, enabled);

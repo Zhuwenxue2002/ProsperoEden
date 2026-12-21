@@ -7,20 +7,10 @@ fault (seen in a game's first battle). They now start at a 256-byte sink, and th
 points them at its read-only sink when it drops the draw. Applied to the driver checkout after
 patch-radv-wsi.py; running it again changes nothing.
 """
-from pathlib import Path
-import sys
-import hashlib
+from radv_patches import invalidate_build, patch_source
+from vulkan_port import replace_exact
 
-fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-if sys.argv[1:2] == ['--digest']:
-    print(fingerprint)
-    raise SystemExit(0)
-if sys.argv[1:2] == ['--check']:
-    stamp = Path(sys.argv[2])
-    raise SystemExit(0 if stamp.is_file() and stamp.read_text().strip() == fingerprint else 1)
-
-root = Path(__file__).resolve().parents[1]
-src = Path(sys.argv[1]) if len(sys.argv) > 1 else root.parent / 'mihawk-vulkan-review/.deps/work/radv-src'
+src = patch_source(__file__)
 vulkan = src / 'src/amd/vulkan'
 changed = False
 
@@ -40,8 +30,7 @@ sink = '''
 '''
 # Checked by its code, not its comment: a tree patched by an earlier wording counts as patched.
 if 'const uint64_t null_sink = radv_gs_compute_upload' not in text:
-    assert text.count(anchor) == 1, 'radv_gs_compute_prepare changed'
-    cmd.write_text(text.replace(anchor, anchor + sink))
+    cmd.write_text(replace_exact(text, anchor, anchor + sink, 'radv_gs_compute_prepare changed'))
     changed = True
 
 cl = vulkan / 'cl/radv_gs_compute.cl'
@@ -56,13 +45,8 @@ sink = '''      /* ProsperoEden: nothing must read through a null pointer when t
       p->output_index_buffer = (global uint *)block->ro_sink;
 '''
 if sink not in text:
-    assert text.count(anchor) == 1, 'radv_gs_compute_setup changed'
-    cl.write_text(text.replace(anchor, anchor + sink))
+    cl.write_text(replace_exact(text, anchor, anchor + sink, 'radv_gs_compute_setup changed'))
     changed = True
 if changed:
-    # Upstream skips the whole build while its receipt names the pinned revision: set the receipt
-    # aside so the next build compiles the changed files (Ninja keeps every other object).
-    provenance = src.parents[1] / 'native/radv-release/PROVENANCE.txt'
-    if provenance.exists():
-        provenance.replace(provenance.with_suffix('.base.txt'))
+    invalidate_build(src.parents[1] / 'native/radv-release')
 print('RADV geometry-shader compute: dropped draws use the sinks')

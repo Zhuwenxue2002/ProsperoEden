@@ -20,11 +20,16 @@ end = main.index('#else', begin)
 assert 'ReadDevelopmentSettings();' in main[begin:end]
 release = main[:parser] + main[reset:begin] + main[end:]
 run = release.split('SessionResult GameSession::Run(', 1)[1]
-assert (run.index('tuning.ResetForGame(guest);') <
-        run.index('tuning.ConfigureVideoAndPerformance(guest, backend);') <
+assert (run.index('tuning.ResetForGame(game_title);') <
+        run.index('Eden::PreferencesFor(game_title);') <
+        run.index('ApplyVideoSettings(guest, preferences, backend);') <
+        run.index('tuning.ConfigurePerformance(game_title);') <
+        run.index('ConfigureModsAndCrashReport(guest, game_title, preferences, backend);') <
         run.index('Core::System system;'))
 
-assert 'const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));' in release
+assert 'game_title = eden_game_title_id(selected_game.c_str());' in release
+assert 'int ConfigurePerformance(uint64_t title) const {' in release
+assert 'const auto speed = Eden::LoadPerformance(title);' in release
 for statement in (
     'Settings::values.use_asynchronous_shaders = speed.async_shaders;',
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);',
@@ -43,7 +48,7 @@ for guard in ('if (speed.fast_gpu) {', 'if (speed.unsafe_cpu)', 'if (speed.unsaf
 # Every session starts at the exact levels, before the settings are read: one app run starts many
 # games, and a level the game before lowered would stay for the next one.
 start = release.index('Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;')
-read = release.index('const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));')
+read = release.index('const auto speed = Eden::LoadPerformance(title);')
 for statement in (
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);',
     'Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;',
@@ -63,19 +68,25 @@ assert 'if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitL
 services = (root / 'headless/prosperoeden/eden_settings.cpp').read_text()
 load = services.split('pe::ui::Preferences EdenServices::preferences() {', 1)[1].split('\n}\n', 1)[0]
 save = services.split('bool EdenServices::set_preferences(', 1)[1].split('\n}\n', 1)[0]
-assert 'const Eden::PerformanceSettings speed = Eden::LoadPerformance(0);' in load
+assert 'const auto [saved, speed] = Eden::LoadLauncherPreferences();' in load
+assert 'CopyPerformanceFlags(speed, result);' in load
+assert 'CopyPerformanceFlags(preferences, speed);' in save
+copy_flags = services.split('void CopyPerformanceFlags(', 1)[1].split('\n}\n', 1)[0]
 for name in ('block_list', 'async_shaders', 'fast_gpu', 'unsafe_cpu', 'unsafe_dma', 'reactive_flushing',
              'skip_invalidation', 'compact_memory'):
-    assert f'result.{name} = speed.{name};' in load, name
-    assert f'speed.{name} = preferences.{name};' in save, name
+    assert f'to.{name} = from.{name};' in copy_flags, name
+    assert f'"{name}", &PerformanceSettings::{name}' in store, name
 # The speed limit (Settings > Performance > Speed limit) is a general value too, and its first step
 # is 100%: the speed every session had before the setting existed.
 assert 'result.speed_limit = speed.speed_limit;' in load
 assert 'speed.speed_limit = std::clamp(preferences.speed_limit, 0,' in save
 assert 'inline constexpr int kSpeedLimitPercent[] = {100, ' in store
 assert 'int speed_limit = 0;' in store
-assert 'Eden::PerformanceSettings speed = Eden::LoadPerformance(0);' in save
-assert 'Eden::SavePerformance(0, speed)' in save
+assert 'Eden::SaveLauncherPreferences(value, speed)' in save
+launcher_save = store.split('inline bool SaveLauncherPreferences(', 1)[1].split('\n}\n', 1)[0]
+assert 'Settings::WritePreferences(document, value);' in launcher_save
+assert 'Settings::WritePerformance(document, speed);' in launcher_save
+assert launcher_save.count('Settings::Write(document, file)') == 1
 # The console memory a game is told it has ("memory_layout", for a mod that keeps a heap of its
 # own). Every session starts at the Switch's own 4 GiB, and the game's choice replaces it before
 # the emulator is built, because that is when the guest's memory block is taken.
@@ -89,7 +100,10 @@ for case in ('speed.memory_layout == 1 ? Settings::MemoryLayout::Memory_6Gb',
 assert 'Memory layout: ' in release  # the session says which one it uses
 assert 'inline constexpr const char* kMemoryLayoutKeys[] = {"4Gb", "6Gb", "8Gb"};' in store
 assert 'int memory_layout = 0;' in store
-assert 'kMemoryLayoutKeys[value.memory_layout]' in store
+assert '{"memory_layout", &PerformanceSettings::memory_layout, kMemoryLayoutKeys}' in store
+assert 'ReadChoices(document, path, result, kPerformanceChoices);' in store
+assert 'Settings::ValidChoices(speed, Settings::kPerformanceChoices)' in launcher_save
+assert 'WriteChoices(performance, value, kPerformanceChoices);' in store
 # Above the Switch's own 4 GiB the block is the one backed where the kernel uses it, and a refusal
 # says which step refused it instead of leaving the session to die somewhere else.
 pages = (root / 'src/memory_pages.cpp').read_text()
@@ -107,8 +121,7 @@ assert 'constexpr const char *kMemoryLayouts[] = {"4 GiB", "6 GiB", "8 GiB"};' i
 assert 'result.memory_layout = speed.memory_layout;' in load
 assert 'speed.memory_layout = std::clamp(preferences.memory_layout,' in save
 # The clamped value is the last word on it: a plain copy of what the launcher sent would leave a
-# number outside the three layouts in place, and SavePerformance refuses one, which would take the
-# rest of the page's settings with it.
+# number outside the three layouts in place. SaveLauncherPreferences would then reject the page.
 assert 'speed.memory_layout = preferences.memory_layout;' not in save
 assert 'prefs_.memory_layout =' in ui and 'TR("Memory")' in ui
 # A change is worth a line on where it arrives, and the words for that are already translated.

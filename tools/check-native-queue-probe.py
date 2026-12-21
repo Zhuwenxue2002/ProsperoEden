@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Compile the actual queue probe with native API mocks; uncertain work cannot free memory."""
 from pathlib import Path
-import subprocess,tempfile
-root=Path(__file__).resolve().parents[1]
+import subprocess
+import tempfile
+
+from deps import ROOT as root, pin
+
+eden_src = (root / pin('eden', 'creates')).parent / 'src'
 source=(root/'headless/gpu_native_probe.inc').read_text()
 code=r"""
 #include <cassert>
@@ -70,7 +74,7 @@ int main() {
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'probe'
     subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror',
-                    '-I'+str(root/'.deps/mirror-8aeb5cdd3d727b3040d5da1f230b005f35a3c577/src'),
+                    '-I'+str(eden_src),
                     '-x','c++','-o',str(exe),'-'],input=code,text=True,check=True)
     subprocess.run([str(exe)],check=True,stdout=subprocess.DEVNULL)
 print('Native queue probe PASS: 64 cases, packet ABI, submit failure/timeout preserve GPU allocations')

@@ -1,0 +1,12 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -399,5 +399,8 @@
+ # openssl funniness
+-if (YUZU_USE_BUNDLED_OPENSSL)
++if (PS5_NATIVE)
++    # Pacbrew supplies the same OpenSSL used by libcurl. Patch 08 covers the 3.x API.
++    find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
++elseif (YUZU_USE_BUNDLED_OPENSSL)
+     set(BUILD_SHARED_LIBS OFF)
+     AddJsonPackage(openssl-ci)
+ else()

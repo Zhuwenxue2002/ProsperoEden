@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCREENS = ROOT / "headless/prosperoeden/pe/ui"
+LAUNCHER_BUILD = ROOT / "headless/cmake/launcher.cmake"
 THEMES = {"theme.cpp", "theme_kit.cpp"}
 
 
@@ -40,8 +41,8 @@ def main():
         problems.append("tools/deps.json: no ui-kit input")
     else:
         folder = kit["dest"] + "/src"
-        if folder not in (ROOT / "headless/CMakeLists.txt").read_text(encoding="utf-8"):
-            problems.append(f"headless/CMakeLists.txt does not compile the theme table from {folder}")
+        if folder not in LAUNCHER_BUILD.read_text(encoding="utf-8"):
+            problems.append(f"{LAUNCHER_BUILD.relative_to(ROOT)} does not compile the theme table from {folder}")
     for problem in problems:
         print(f"check-launcher-theme: {problem}", file=sys.stderr)
     if problems:

@@ -2,7 +2,7 @@
 // A game's mods as Eden's patch manager reads them: one folder that holds the mods of the game's
 // own folder in roms/, those of mods/<title ID>/, and the cheats/ folders' cheat files as one more
 // mod (mods.h has the layout and the rules; the launcher lists the same with Mods::List). The
-// derived bis_factory.cpp returns this for the game's mod folder (headless/CMakeLists.txt).
+// derived bis_factory.cpp returns this for the game's mod folder (headless/cmake/platform.cmake).
 #pragma once
 #include <memory>
 #include <string>
