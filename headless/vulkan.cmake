@@ -11,13 +11,9 @@ endif()
 option(EDEN_PS5_FRAMEGEN "Build Eden's Lossless Scaling frame generation (LSFG)" ON)
 execute_process(COMMAND python3 -B "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PROJECT_SOURCE_DIR}" "${PORT_BUILD_DIR}" COMMAND_ERROR_IS_FATAL ANY)
-# The derived common.frontend module interface adds WindowSystemType::PS5 (prepare-vulkan-port.py).
-# Replacing the CXX_MODULES file set entry is what makes every importer see it now that
-# common.frontend is a named module; the old shadow include path below only serves the old
-# header includes that no longer exist.
-file(MAKE_DIRECTORY "${PORT_BUILD_DIR}/modules/common/frontend")
+# prepare-vulkan-port.py adds WindowSystemType::PS5 to common.frontend. Its importers
+# share this module provider. The generated video_core headers below have a separate path.
 eden_module_override(common common_modules "(^|/)emu_window\\.ixx$" "${PORT_BUILD_DIR}/modules/common/frontend/emu_window.ixx")
-target_include_directories(common BEFORE PRIVATE "${PORT_BUILD_DIR}/include")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/prepare-vulkan-port.py"
     "${PORT_ROOT}/tools/vulkan_port/__init__.py"

@@ -10,7 +10,7 @@
 # ZeroRegion on an unmap (core/memory.cpp, below in CMakeLists.txt); those write the direct value
 # too: before the entry when the page becomes slow, after it when it becomes fast, so the JIT is
 # never more permissive than it was with the entry alone. Committing a part of the entries
-# commits its mirror (sparse_large_vector.h, mirror_index). The tables are only direct when
+# commits its mirror (sparse_large_vector.ixx, mirror_index). The tables are only direct when
 # Eden's tables are sparse here; dense tables would hold the mirror's 1 GiB in memory.
 # dev-settings jit_table=off keeps the packed table for A/B runs.
 
