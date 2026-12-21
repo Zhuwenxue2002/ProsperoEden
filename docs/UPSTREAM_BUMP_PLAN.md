@@ -342,6 +342,8 @@ not include the removed `frontend_common` headers.
 Pending Release build and console checks for startup, library, details, game
 launch, save loading, motion input, multiplayer, HTTPS update check and exit.
 
+For PE module overrides and source transformations, see the [glue modernization plan](GLUE_MODERNIZATION.md).
+
 ## The pin sweep, so nothing is missed
 
 A git input's pin lives in five places in this repository, and `make deps-status` only knows about
