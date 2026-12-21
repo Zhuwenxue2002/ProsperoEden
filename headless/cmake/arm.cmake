@@ -1,6 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Carry both qualified JIT configuration changes into the real core wrappers.
 # Generate local derivatives; the pinned dependency itself remains unchanged.
+# These edits operate on the current wrapper in the loop below. Keep callback
+# signatures separate from the generated development probes.
+macro(eden_count_a32_callback counter signature)
+    eden_replace_exact(wrapper "${relative}" 1 "${signature} {"
+        "${signature} {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].${counter});")
+endmacro()
+
+macro(eden_watch_a64_write signature byte_count expression)
+    set(write_head "DynarmicCallbacks64::${signature} {\n")
+    eden_replace_exact(wrapper "${relative}" 1 "${write_head}"
+        "${write_head}    if (::Eden::Watch::Hit(vaddr, ${byte_count})) ::Eden::Watch::Report(vaddr, ${byte_count}, u64(${expression}), ${watch_context});\n")
+endmacro()
+
 option(EDEN_INLINE_EXCLUSIVES "Inline page-table exclusive accesses" ON)
 foreach(bits 32 64)
     set(relative "arm/dynarmic/arm_dynarmic_${bits}.cpp")
@@ -37,19 +50,18 @@ foreach(bits 32 64)
                 "Pinned Unsafe CPU mode fastmem handling changed (${pair}, arm_dynarmic_${bits})")
         endforeach()
     endif()
-    eden_replace_exact(wrapper "${relative}" 1 "std::uint32_t(512_MiB)" "std::uint32_t(16_MiB)")
     # Guest cores 0-2 share a 640 MiB code budget. A64: 256/192/192, since a large
     # open-world game's workers filled 64 MiB on cores 1/2 and evacuated whole caches
     # while streaming. A32 keeps the qualified 512/64/64.
     # Only the active architecture allocates these caches; core3/host stay 16 MiB.
-    if(PS5_NATIVE)
-        if(bits EQUAL 64)
-            set(jit_cache_sizes "m_core_index == 0 ? 256_MiB : m_core_index < 3 ? 192_MiB : 16_MiB")
-        else()
-            set(jit_cache_sizes "m_core_index == 0 ? 512_MiB : m_core_index < 3 ? 64_MiB : 16_MiB")
-        endif()
-        string(REPLACE "std::uint32_t(16_MiB)" "std::uint32_t(${jit_cache_sizes})" wrapper "${wrapper}")
+    if(NOT PS5_NATIVE)
+        set(jit_cache_sizes "16_MiB")
+    elseif(bits EQUAL 64)
+        set(jit_cache_sizes "m_core_index == 0 ? 256_MiB : m_core_index < 3 ? 192_MiB : 16_MiB")
+    else()
+        set(jit_cache_sizes "m_core_index == 0 ? 512_MiB : m_core_index < 3 ? 64_MiB : 16_MiB")
     endif()
+    eden_replace_exact(wrapper "${relative}" 1 "std::uint32_t(512_MiB)" "std::uint32_t(${jit_cache_sizes})")
     set(derived "${PORT_BUILD_DIR}/arm_dynarmic_${bits}.cpp")
     # The overlay's four core loads (performance.h, SampleCoreCpu): each core reads its own CPU
     # time after a run when the overlay has asked, which on the console only the thread itself
@@ -138,27 +150,13 @@ foreach(bits 32 64)
         endif()
         eden_require(wrapper "NoteRunning(guest_tid" "Pinned RunThread dispatch sampling changed")
         if(bits EQUAL 32)
-            foreach(counted IN ITEMS "u64 DynarmicCallbacks32::MemoryRead(u32 vaddr, size_t size) {|reads"
-                    "void DynarmicCallbacks32::MemoryWrite(Dynarmic::A32::VAddr vaddr, u64 value, size_t size) {|writes")
-                string(REPLACE "|" ";" counted_parts "${counted}")
-                list(GET counted_parts 0 counted_head)
-                list(GET counted_parts 1 counted_name)
-                eden_patch(wrapper "${counted_head}"
-                    "${counted_head}\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].${counted_name});"
-                    "Pinned A32 callback changed: ${counted_head}")
+            eden_count_a32_callback(reads "u64 DynarmicCallbacks32::MemoryRead(u32 vaddr, size_t size)")
+            eden_count_a32_callback(writes
+                "void DynarmicCallbacks32::MemoryWrite(Dynarmic::A32::VAddr vaddr, u64 value, size_t size)")
+            foreach(width IN ITEMS 8 16 32 64)
+                eden_count_a32_callback(exclusive_writes
+                    "bool DynarmicCallbacks32::MemoryWriteExclusive${width}(u32 vaddr, u${width} value, u${width} expected)")
             endforeach()
-            string(REPLACE "bool DynarmicCallbacks32::MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) {"
-                "bool DynarmicCallbacks32::MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].exclusive_writes);"
-                wrapper "${wrapper}")
-            string(REPLACE "bool DynarmicCallbacks32::MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) {"
-                "bool DynarmicCallbacks32::MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].exclusive_writes);"
-                wrapper "${wrapper}")
-            string(REPLACE "bool DynarmicCallbacks32::MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) {"
-                "bool DynarmicCallbacks32::MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].exclusive_writes);"
-                wrapper "${wrapper}")
-            string(REPLACE "bool DynarmicCallbacks32::MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) {"
-                "bool DynarmicCallbacks32::MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) {\n    ::Eden::Performance::CountJit(::Eden::Performance::jit_callbacks[m_parent.m_core_index].exclusive_writes);"
-                wrapper "${wrapper}")
         endif()
         string(REPLACE "    m_jit.emplace(config);"
             "    std::printf(\"EDEN_DEV_JIT bits=${bits} core=%zu cache=%u\\n\", m_core_index, config.code_cache_size);\n    m_jit.emplace(config);"
@@ -174,22 +172,17 @@ foreach(bits 32 64)
             # dev-settings watch=: writes into the watched range reach these callbacks (its
             # pages are marked debug) and are reported with the guest thread (watch.h).
             set(watch_context "m_memory, *m_parent.m_jit, Kernel::GetCurrentThread(m_parent.m_system.Kernel()), m_parent.m_core_index")
-            foreach(write IN ITEMS "MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size)|size|value"
-                    "MemoryWrite128(u64 vaddr, Dynarmic::A64::Vector value)|16|value[0]"
-                    "MemoryWriteExclusive8(u64 vaddr, std::uint8_t value, std::uint8_t expected)|1|value"
-                    "MemoryWriteExclusive16(u64 vaddr, std::uint16_t value, std::uint16_t expected)|2|value"
-                    "MemoryWriteExclusive32(u64 vaddr, std::uint32_t value, std::uint32_t expected)|4|value"
-                    "MemoryWriteExclusive64(u64 vaddr, std::uint64_t value, std::uint64_t expected)|8|value"
-                    "MemoryWriteExclusive128(u64 vaddr, Dynarmic::A64::Vector value, Dynarmic::A64::Vector expected)|16|value[0]")
-                string(REPLACE "|" ";" write_parts "${write}")
-                list(GET write_parts 0 write_signature)
-                list(GET write_parts 1 write_size)
-                list(GET write_parts 2 write_value)
-                set(write_head "DynarmicCallbacks64::${write_signature} {\n")
-                eden_patch(wrapper "${write_head}"
-                    "${write_head}    if (::Eden::Watch::Hit(vaddr, ${write_size})) ::Eden::Watch::Report(vaddr, ${write_size}, u64(${write_value}), ${watch_context});\n"
-                    "Pinned A64 write callback changed: ${write_signature}")
+            eden_watch_a64_write("MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size)" size value)
+            eden_watch_a64_write("MemoryWrite128(u64 vaddr, Dynarmic::A64::Vector value)" 16 "value[0]")
+            foreach(width IN ITEMS 8 16 32 64)
+                math(EXPR byte_count "${width} / 8")
+                eden_watch_a64_write(
+                    "MemoryWriteExclusive${width}(u64 vaddr, std::uint${width}_t value, std::uint${width}_t expected)"
+                    "${byte_count}" value)
             endforeach()
+            eden_watch_a64_write(
+                "MemoryWriteExclusive128(u64 vaddr, Dynarmic::A64::Vector value, Dynarmic::A64::Vector expected)"
+                16 "value[0]")
             string(PREPEND wrapper "#include \"${EDEN_PORT_DIR}/watch.h\"\n#include \"core/hle/kernel/k_thread.h\"\n#include \"core/hle/kernel/kernel.h\"\n")
         endif()
     endif()
