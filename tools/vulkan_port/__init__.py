@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Write PS5 variants of pinned Eden sources, leaving upstream files untouched."""
+"""Checked edits for Vulkan sources and the output tree for Eden derivatives."""
 
 from dataclasses import dataclass
 from pathlib import Path

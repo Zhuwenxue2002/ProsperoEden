@@ -11,52 +11,26 @@ between two splits than one AGC submission can", then VK_ERROR_DEVICE_LOST). The
 runs where a transfer command or a barrier starts, under the same conditions as before a draw.
 Applied to the driver checkout after patch-radv-disk-cache.py; running it again changes nothing.
 """
-from pathlib import Path
-import sys
-import hashlib
+from radv_patches import invalidate_build, patch_source
+from vulkan_port import replace_exact
 
-fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-if sys.argv[1:2] == ['--digest']:
-    print(fingerprint)
-    raise SystemExit(0)
-if sys.argv[1:2] == ['--check']:
-    stamp = Path(sys.argv[2])
-    raise SystemExit(0 if stamp.is_file() and stamp.read_text().strip() == fingerprint else 1)
-
-root = Path(__file__).resolve().parents[1]
-src = Path(sys.argv[1]) if len(sys.argv) > 1 else root.parent / 'mihawk-vulkan-review/.deps/work/radv-src'
+src = patch_source(__file__)
 vulkan = src / 'src/amd/vulkan'
 prototype = 'void radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer);\n'
 call = '   radv_split_cmd_stream_if_due(cmd_buffer); /* ProsperoEden: tools/patch-radv-transfer-split.py */\n'
-changed = False
 
 
 def patch(path, edits):
-    global changed
     text = path.read_text()
     new = text
     for old, replacement, marker in edits:
         if marker in new:
             continue  # already patched
-        assert new.count(old) == 1, f'{path.name}: pinned code changed: {old[:60]!r}'
-        new = new.replace(old, replacement)
-    if new != text:
-        path.write_text(new)
-        changed = True
-
-
-# The check, callable from the transfer commands (it was static to radv_cmd_buffer.c).
-patch(vulkan / 'radv_cmd_buffer.c', [
-    ('static void\nradv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)\n',
-     prototype + '\nvoid\nradv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)\n',
-     '\nvoid\nradv_split_cmd_stream_if_due('),
-    ('radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)\n'
-     '{\n   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);\n',
-     'radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)\n'
-     '{\n   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);\n' + call,
-     'radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)\n'
-     '{\n   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);\n' + call),
-])
+        new = replace_exact(new, old, replacement, f'{path.name}: pinned code changed')
+    if new == text:
+        return False
+    path.write_text(new)
+    return True
 
 
 def entry(signature):
@@ -64,8 +38,17 @@ def entry(signature):
     return (head, head + call, head + call)
 
 
+# The check, callable from the transfer commands (it was static to radv_cmd_buffer.c).
+changed = patch(vulkan / 'radv_cmd_buffer.c', [
+    ('static void\nradv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)\n',
+     prototype + '\nvoid\nradv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)\n',
+     '\nvoid\nradv_split_cmd_stream_if_due('),
+    entry('radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)\n'),
+])
+
+
 includes = '#include "radv_meta.h"\n'
-patch(vulkan / 'meta/radv_meta_buffer.c', [
+changed |= patch(vulkan / 'meta/radv_meta_buffer.c', [
     (includes, includes + prototype, includes + prototype),
     entry('radv_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize fillSize,\n'
           '                   uint32_t data)\n'),
@@ -73,7 +56,7 @@ patch(vulkan / 'meta/radv_meta_buffer.c', [
     entry('radv_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize dataSize,\n'
           '                     const void *pData)\n'),
 ])
-patch(vulkan / 'meta/radv_meta_copy.c', [
+changed |= patch(vulkan / 'meta/radv_meta_copy.c', [
     (includes, includes + prototype, includes + prototype),
     entry('radv_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyBufferToImageInfo2 *pCopyBufferToImageInfo)\n'),
     entry('radv_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer, const VkCopyImageToBufferInfo2 *pCopyImageToBufferInfo)\n'),
@@ -81,9 +64,5 @@ patch(vulkan / 'meta/radv_meta_copy.c', [
 ])
 
 if changed:
-    # Upstream skips the whole build while its receipt names the pinned revision: set the receipt
-    # aside so the next build compiles the changed files (Ninja keeps every other object).
-    provenance = root.parent / 'mihawk-vulkan-review/.deps/native/radv-release/PROVENANCE.txt'
-    if provenance.exists():
-        provenance.replace(provenance.with_suffix('.base.txt'))
+    invalidate_build()
 print(f'RADV transfer split: changed={changed}')

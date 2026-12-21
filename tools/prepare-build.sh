@@ -77,31 +77,27 @@ fi
 step "libSceAgcDriver link stub"
 bash tools/build-agc-driver-stub.sh
 bash tools/build-common-dialog-stub.sh
-# The driver's display code carries this repository's adaptation (tools/patch-radv-wsi.py): a
-# driver built with another version of it is built again (only the changed file compiles).
-# So is a driver built from another Mesa revision than tools/deps.json pins.
+# A restored cache can predate a change to one of the patch scripts. Check the
+# library and its receipts before reusing the isolated archive for the final link.
 radv_release=../mihawk-vulkan-review/.deps/native/radv-release
 mesa_pin=$(python3 tools/deps.py pin ps5-mesa)
-if [[ -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
+radv_reason=
+if [[ ! -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
+    radv_reason="building Mesa for the PS5 - this takes a while"
+else
     built=$(sed -n 's/^revision: //p' "$radv_release/PROVENANCE.txt" 2>/dev/null || true)
     if [[ $built != "$mesa_pin" ]]; then
-        step "RADV: built from Mesa ${built:0:12}, pinned ${mesa_pin:0:12}"
-        bash tools/build-radv-dependencies.sh
-        rm -f build/radv-isolated/libvulkan_radeon.ps5.a
-    elif ! python3 -B tools/patch-radv-wsi.py --check "$radv_release/EDEN_WSI_SHA256" ||
-         ! python3 -B tools/patch-radv-gs-compute.py --check "$radv_release/EDEN_GS_SHA256" ||
-         ! python3 -B tools/patch-radv-disk-cache.py --check "$radv_release/EDEN_DISK_CACHE_SHA256" ||
-         ! python3 -B tools/patch-radv-transfer-split.py --check "$radv_release/EDEN_TRANSFER_SPLIT_SHA256"; then
-        step "RADV: this repository's adaptation of the driver changed"
-        bash tools/build-radv-dependencies.sh
-        rm -f build/radv-isolated/libvulkan_radeon.ps5.a
+        radv_reason="built from Mesa ${built:0:12}, pinned ${mesa_pin:0:12}"
+    elif ! python3 -B tools/radv_patches.py check; then
+        radv_reason="this repository's adaptation of the driver changed"
     fi
 fi
+if [[ -n $radv_reason ]]; then
+    step "RADV: $radv_reason"
+    bash tools/build-radv-dependencies.sh
+    rm -f build/radv-isolated/libvulkan_radeon.ps5.a
+fi
 if [[ ! -f build/radv-isolated/libvulkan_radeon.ps5.a ]]; then
-    if [[ ! -f $radv_release/lib/libvulkan_radeon.ps5.a ]]; then
-        step "RADV (Mesa) for the PS5 - this takes a while"
-        bash tools/build-radv-dependencies.sh
-    fi
     step "Isolating RADV beside the OpenGL Mesa"
     python3 -B tools/isolate-radv.py
 fi
