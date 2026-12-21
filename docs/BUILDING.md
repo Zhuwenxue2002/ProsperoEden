@@ -50,7 +50,9 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 Inside this repository, in `.deps/`:
 
 - **Eden** at commit `fee2923fab92e79547a3e7a0eeca8516b44ba0a7` (GitHub mirror archive), with
-  Eden's own hash-pinned packages, which its configure step downloads. The PS5 frontend in
+  Eden's own hash-pinned packages, which its configure step downloads. `tools/deps.py` checks the
+  commit, saved archive, extracted path and digest against `UPSTREAM.json`. See the
+  [glue maintenance guide](GLUE_MODERNIZATION.md) for the upgrade checklist. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them
   (`tools/eden-patches/*.diff`, in name order, each applied once): per-game cache storage,

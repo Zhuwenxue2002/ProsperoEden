@@ -16,7 +16,9 @@ if [[ -n ${EDEN_DEV_CHECKOUT:-} ]]; then
             fi
         done
         mkdir -p .deps build
-        for input in "$dev"/.deps/eden-fee2923f.tar.gz "$dev"/.deps/mirror-* "$dev"/.deps/ffmpeg-* \
+        eden_saved=$(python3 tools/deps.py pin eden save)
+        eden_marker=$(python3 tools/deps.py pin eden creates)
+        for input in "$dev/$eden_saved" "$dev/${eden_marker%/*}" "$dev"/.deps/ffmpeg-* \
                      "$dev"/.deps/nlohmann-json-* "$dev"/.deps/compiler-rt-18.1.8 "$dev"/.deps/pacbrew-* \
                      "$dev"/.deps/ps5-opengl-sdk-*; do
             [[ -e $input && ! -e .deps/${input##*/} ]] && ln -s "$input" ".deps/${input##*/}"

@@ -5,6 +5,7 @@
   tools/deps.py status          list every input, where it lives and whether it matches its pin
   tools/deps.py fetch [NAME...] fetch what is missing (all inputs, or the named ones)
   tools/deps.py path NAME       print where an input lives
+  tools/deps.py pin NAME [KEY]  print a pinned value (commit by default, paths stay relative)
   tools/deps.py clean           remove the fetched inputs inside .deps (sibling checkouts stay)
 
 Nothing that already exists is modified: an existing checkout stays at whatever revision it
@@ -16,6 +17,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -42,7 +44,32 @@ def items(names=()):
     unknown = [name for name in names if name not in known]
     if unknown:
         fail(f'unknown input(s): {", ".join(unknown)} (known: {", ".join(known)})')
+    if not names or 'eden' in names:
+        known['eden'] = dict(known['eden'], commit=eden_commit(known['eden']))
     return [known[name] for name in names] if names else list(known.values())
+
+
+def eden_commit(item):
+    """The build consumes both the saved tarball and its unpacked mirror."""
+    upstream = json.loads((ROOT / 'UPSTREAM.json').read_text())
+    commit = upstream['eden_commit']
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        fail('UPSTREAM.json: eden_commit must be a full commit ID')
+    archive = f'eden-{commit[:8]}.tar.gz'
+    if (not item['url'].endswith(f'/{commit}.tar.gz') or
+            item['save'] != f'.deps/{archive}' or item['extract'] != '.deps' or
+            item['creates'] != f'.deps/mirror-{commit}/CMakeLists.txt'):
+        fail(f'tools/deps.json: Eden URL and archive paths must match {commit} in UPSTREAM.json')
+    if item['sha256'] != upstream['archives'].get(archive):
+        fail(f'{archive}: SHA-256 differs between tools/deps.json and UPSTREAM.json')
+    return commit
+
+
+def pin(name, key='commit'):
+    item, = items([name])
+    if not isinstance(item.get(key), str):
+        fail(f'{name}: no string pin named {key}')
+    return item[key]
 
 
 def location(item):
@@ -51,6 +78,8 @@ def location(item):
 
 
 def present(item):
+    if 'save' in item and not (ROOT / item['save']).is_file():
+        return False
     marker = item.get('creates')
     return (ROOT / marker).exists() if marker else location(item).exists()
 
@@ -190,7 +219,8 @@ def fetch(item):
             if not saved.exists():
                 saved.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(archive, saved)
-        extract(archive, ROOT / item['extract'], item.get('strip', 0), item.get('only', ()))
+        if not (ROOT / item['creates']).exists():
+            extract(archive, ROOT / item['extract'], item.get('strip', 0), item.get('only', ()))
     elif kind == 'files':
         destination = ROOT / item['dest']
         destination.mkdir(parents=True, exist_ok=True)
@@ -220,7 +250,7 @@ def revision(path):
 def status():
     width = max(len(item['name']) for item in MANIFEST['items'])
     mismatched = 0
-    for item in MANIFEST['items']:
+    for item in items():
         where = os.path.relpath(location(item), ROOT)
         if item['kind'] == 'git':
             path = location(item)
@@ -285,8 +315,12 @@ def main(argv):
         if len(names) != 1:
             fail('usage: tools/deps.py path NAME')
         print(location(items(names)[0]))
+    elif command == 'pin':
+        if len(names) not in (1, 2):
+            fail('usage: tools/deps.py pin NAME [KEY]')
+        print(pin(*names))
     else:
-        fail(f'unknown command {command} (status, fetch, path)')
+        fail(f'unknown command {command} (status, fetch, path, pin, clean)')
 
 
 if __name__ == '__main__':

@@ -7,15 +7,15 @@ export PS5_MESA_FORK="$refs/mihawk-mesa-review"
 export PS5_PAYLOAD_SDK_FORK="$refs/mihawk-sdk-review"
 vulkan="$refs/mihawk-vulkan-review"
 # The three checkouts must sit at the revisions tools/deps.json pins (the only place they are set).
-pin() { python3 -c 'import json, sys; print(next(i["commit"] for i in json.load(open(sys.argv[1]))["items"] if i["name"] == sys.argv[2]))' "$root/tools/deps.json" "$1"; }
 # PS5_Vulkan's build-radv.sh archives the Mesa revision it was tested against, not whatever the
 # checkout is at. Build the revision this repository pins instead, or the driver in the package is
 # not the driver deps.json names.
-export PS5_MESA_REVISION="$(pin ps5-mesa)"
 for check in "ps5-vulkan-tools $vulkan" "ps5-mesa $PS5_MESA_FORK" "ps5-payload-sdk-fork $PS5_PAYLOAD_SDK_FORK"; do
     read -r name path <<< "$check"
-    [[ $(git -C "$path" rev-parse HEAD) == "$(pin "$name")" ]] ||
+    commit=$(python3 "$root/tools/deps.py" pin "$name")
+    [[ $(git -C "$path" rev-parse HEAD) == "$commit" ]] ||
         { echo "$path is not at the $name revision pinned in tools/deps.json" >&2; exit 1; }
+    if [[ $name == ps5-mesa ]]; then export PS5_MESA_REVISION="$commit"; fi
 done
 # 24 parallel jobs unless RADV_BUILD_JOBS says otherwise: hosted CI runners have a few cores
 # and too little memory for 24 compilers (.github/workflows/release.yml sets it).
