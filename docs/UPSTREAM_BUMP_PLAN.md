@@ -331,6 +331,17 @@ this layer is L5-like library work, larger.
   publication order, #4890 per-emulation VFS overlay for native ports, #4926 Android UI); the
   pin now follows `8aeb5cdd`, and the cleanup and this pin await their Release build.
 
+## Layer 7 — Eden `8aeb5cdd` → `fee2923f` (2026-12-20)
+
+Five upstream commits. The dependency audit raises the OpenSSL minimum to 4.0.
+Patch 11 uses the existing pacbrew 3.5.2 paths on PS5 with patch 08's API fallback.
+Other targets retain Eden's dependency selection. The new `<cstring>` include in
+`room.cpp` shifts patch 10 by one line. PE uses its own Vulkan surface and does
+not include the removed `frontend_common` headers.
+
+Pending Release build and console checks for startup, library, details, game
+launch, save loading, motion input, multiplayer, HTTPS update check and exit.
+
 ## The pin sweep, so nothing is missed
 
 A git input's pin lives in five places in this repository, and `make deps-status` only knows about
