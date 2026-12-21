@@ -17,16 +17,38 @@ set(PORT_BUILD_DIR "${CMAKE_BINARY_DIR}/headless")
 function(eden_module_override target file_set pattern replacement)
     get_target_property(module_sources "${target}" "CXX_MODULE_SET_${file_set}")
     if(NOT module_sources)
-        message(FATAL_ERROR "No CXX_MODULES file set ${file_set} on ${target}")
+        message(FATAL_ERROR
+            "${target}/${file_set}: missing or empty CXX_MODULES file set. "
+            "Expected 1 match for '${pattern}', found 0 (no candidates).")
     endif()
-    list(FILTER module_sources EXCLUDE REGEX "${pattern}")
+
+    # A renamed unit would leave two providers. An ambiguous match would silently drop one.
+    set(matches "${module_sources}")
+    list(FILTER matches INCLUDE REGEX "${pattern}")
+    list(LENGTH matches match_count)
+    if(NOT match_count EQUAL 1)
+        if(match_count EQUAL 0)
+            list(JOIN module_sources "\n  " candidates)
+        else()
+            list(JOIN matches "\n  " candidates)
+        endif()
+        message(FATAL_ERROR
+            "${target}/${file_set}: expected 1 match for '${pattern}', found ${match_count}. "
+            "Cannot install ${replacement}. Candidates:\n  ${candidates}")
+    endif()
+
+    list(REMOVE_ITEM module_sources "${matches}")
     list(APPEND module_sources "${replacement}")
     set_property(TARGET "${target}" PROPERTY "CXX_MODULE_SET_${file_set}" "${module_sources}")
     get_target_property(module_dirs "${target}" "CXX_MODULE_DIRS_${file_set}")
     if(NOT module_dirs)
         set(module_dirs "")
     endif()
-    list(APPEND module_dirs "${PORT_BUILD_DIR}/modules" "${PORT_BUILD_DIR}/multiplayer")
+    foreach(dir IN ITEMS "${PORT_BUILD_DIR}/modules" "${PORT_BUILD_DIR}/multiplayer")
+        if(NOT dir IN_LIST module_dirs)
+            list(APPEND module_dirs "${dir}")
+        endif()
+    endforeach()
     set_property(TARGET "${target}" PROPERTY "CXX_MODULE_DIRS_${file_set}" "${module_dirs}")
 endfunction()
 # One compiled-code namespace per guest process for the A64 JITs (headless/dynarmic/jit_group.h).
