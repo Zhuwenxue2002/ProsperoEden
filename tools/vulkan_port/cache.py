@@ -171,6 +171,7 @@ def textures(port: Port):
          'const s64 min_vacancy_expected =\n            ((std::is_same_v<Runtime, Vulkan::TextureCacheRuntime> ? 4 : 6) * mem_threshold) / 10;'),
     ] + texture_partial + texture_costs)
 
+    # CMake applies the shared ASTC edit to this intermediate before compiling texture_cache_util.cpp.
     port.adapt('src/video_core/texture_cache/util.cpp', 'texture_util.cpp', [
         ('#include <vector>', '#include <cstring>\n#include <vector>\n#include "texture_partial.h"'),
         ('} // namespace VideoCommon', (port.headless / 'texture_rows.inc').read_text() + '\n} // namespace VideoCommon'),

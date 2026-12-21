@@ -2588,7 +2588,13 @@ set_property(SOURCE "${PORT_BUILD_DIR}/shader_environment.cpp" APPEND PROPERTY O
 # loads new textures (a session ended there with the pool at 620 MiB in one piece), and the heap
 # keeps what it grew by. A layer at a time needs 4 MiB and writes the same bytes: both steps
 # already work layer by layer, each layer at its own offset.
-file(READ "${PROJECT_SOURCE_DIR}/src/video_core/texture_cache/util.cpp" texture_util_source)
+if(EDEN_PS5_VULKAN)
+    # cache.py adds the partial-upload helpers to the same Eden translation unit.
+    # Apply both edits in order so video_core has just one definition of ConvertImage.
+    file(READ "${PORT_BUILD_DIR}/texture_util.cpp" texture_util_source)
+else()
+    file(READ "${PROJECT_SOURCE_DIR}/src/video_core/texture_cache/util.cpp" texture_util_source)
+endif()
 set(recompress_old [=[            decode_scratch.resize_destructive(level_size);
 
             Tegra::Texture::ASTC::Decompress(
