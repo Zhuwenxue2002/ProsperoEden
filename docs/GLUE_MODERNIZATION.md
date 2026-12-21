@@ -1,56 +1,56 @@
-# PE 胶水层现代化计划
+# PE 胶水层维护指南
 
-基线为 `develop` 合并 L7 后的 `29a4788`，Eden 固定在 `fee2923f`。本次只提交计划。合并记录不能代替 Release ZIP 和真机结果，后续工单应注明实际采用的对照产物和 SHA。
+这次整理从 `develop` 的 L7 基线 `29a4788` 开始，沿用 Eden `fee2923f`。PE 维护 PS5 差异、前端和构建打包。选版时遇到 Eden 本身的通用问题，按[升版计划](UPSTREAM_BUMP_PLAN.md)记录触发条件和 PS5 影响。
 
-目标是让上游变化时需要审查的代码更少，让失效的适配在配置阶段指出具体文件和原因。保留现有 PS5 功能、编译器和构建入口。依赖升级、前端改版、全面迁移 C++ Modules 各自独立评估。
+## 升级 Eden 时从哪里开始
 
-## L7 盘点
+1. 对照上游两个提交的文件清单，先看 [`tools/eden-patches/`](../tools/eden-patches/)，再用变更的文件名在 `headless/` 和 `tools/` 搜索。上游改动还可能影响目标定义、模块文件集和头文件优先级。
+2. 同步 [`UPSTREAM.json`](../UPSTREAM.json) 的完整提交号、归档名和 SHA-256，以及 [`tools/deps.json`](../tools/deps.json) 中 Eden 的 URL、摘要、保存路径和解压路径。构建脚本通过 [`deps.py`](../tools/deps.py) 读取并核对两份清单。更新 README 和构建说明里的当前版本。
+3. 从打过补丁的 Eden 源码核对每个受影响的适配。[准备步骤](../tools/prepare-build.sh) 解包后按文件名应用 [补丁](../tools/apply-eden-patches.sh)，CMake 和 Python 可能在此基础上继续派生。优先使用上游接口和 PE 现有实现，需要改上游源码时把差异留在相应适配里。
+4. 按下表检查启用条件、派生文件和最终消费者。若上游已接手相同逻辑，连同失效的匹配、生成路径和对应检查一起清理。保留已有的 PS5 功能和 Linux 宿主分支。
 
-| 路径 | 已有机制 | 升版时要核对的地方 |
+## 按模块定位
+
+[`inject.cmake`](../headless/inject.cmake) 等 Eden 创建目标后调用 `add_eden_headless`。[`headless/CMakeLists.txt`](../headless/CMakeLists.txt) 按依赖顺序引入各文件，共用这个函数的作用域。`PROJECT_SOURCE_DIR` 指向 Eden，`EDEN_PORT_DIR` 指向 PE 的 `headless/`，`PORT_BUILD_DIR` 存放派生文件。
+
+| 要检查的内容 | 入口和依赖 |
+|---|---|
+| 编译参数、公共模块和内存 | [compiler](../headless/cmake/compiler.cmake)、[common](../headless/cmake/common.cmake)、[页表](../headless/jit-page-table.cmake) |
+| JIT 和 ARM 回调 | [dynarmic](../headless/cmake/dynarmic.cmake) 与 [配套改写](../headless/dynarmic/)，再看 [arm](../headless/cmake/arm.cmake) |
+| 游戏加载、内核和设备 | [core](../headless/cmake/core.cmake)、[loader](../headless/cmake/loader.cmake)、[services](../headless/cmake/services.cmake)、[kernel](../headless/cmake/kernel.cmake)、[devices](../headless/cmake/devices.cmake) |
+| 渲染与后处理 | [video](../headless/cmake/video.cmake) 按条件引入 [Vulkan](../headless/vulkan.cmake) 和 [ReShade](../headless/cmake/reshade.cmake)。Vulkan 派生从 [prepare-vulkan-port.py](../tools/prepare-vulkan-port.py) 进入 [vulkan_port](../tools/vulkan_port/) |
+| 联机和平台差异 | [multiplayer_packets](../headless/multiplayer_packets.cmake) 先派生联机代码。[platform](../headless/cmake/platform.cmake) 在 PS5 路径继续处理其中的 `socket_network.cpp` 和 `network_interface.cpp`，并选择可执行目标 |
+| 前端与配置 | [frontend](../headless/cmake/frontend.cmake)、[launcher](../headless/cmake/launcher.cmake) 组装前端。[settings_store.h](../headless/settings_store.h) 保留配置入口，[document.h](../headless/settings/document.h) 管读写、迁移和用户隔离，[choices.h](../headless/settings/choices.h) 管选项映射，[library.h](../headless/settings/library.h) 管最近游戏、目录、模组和金手指 |
+| RADV 补丁和缓存 | [radv_patches.py](../tools/radv_patches.py) 统一保存补丁顺序和构建标记。WSI 先恢复部分 Mesa 源文件，其他补丁随后应用。恢复缓存后仍核对 Mesa 和补丁摘要。只改了 [Release 缓存键](../.github/workflows/release.yml) 未覆盖的输入时，多次构建可能重复重建驱动 |
+
+## 审查一次源码派生
+
+### G1　确认每个模块和源文件只有一个提供者
+
+[`derive.cmake`](../headless/cmake/derive.cmake) 的 `eden_module_override` 按模式检查模块文件集，`eden_source_override` 按目标源码目录的相对路径或绝对路径检查 `SOURCES`。原条目必须恰好一项。零项时检查文件移动和目标开关，多项时先定位重复来源。二次派生要替换上一步的输出。
+
+| 文件集 | 被替换的原接口单元 | 入口与条件 |
 |---|---|---|
-| [模块替换](../headless/CMakeLists.txt#L17) | `eden_module_override` 修改 CMake 模块文件集 | 7 处调用共用同一个函数。它检查文件集是否存在，过滤后直接追加派生文件，未核对被移除的条目数 |
-| [内存](../headless/CMakeLists.txt#L151)与[页表](../headless/jit-page-table.cmake#L17) | `eden_sparse_replace` 支持指定次数，页表函数只检查存在性 | 稀疏分配和释放各有两处，不能统一假定只命中一次 |
-| [联机](../headless/multiplayer_packets.cmake) | 按顺序派生模块和实现，部分操作依赖起止标记 | 分清单点、整段和多处替换，保留线协议和调用顺序 |
-| [Vulkan](../tools/vulkan_port/__init__.py) | Python 的 `replace_once` 校验单次命中，输出变化时才写入 | 保留已有实现，核对生成路径和 [CMake 消费目标](../headless/vulkan.cmake) |
-| [源码补丁](../tools/apply-eden-patches.sh) | 按文件名应用 11 个补丁，已应用的可跳过 | 先核对上游变更文件，再看派生步骤是否读取已打补丁的内容 |
+| `common_modules` | `slot_vector.ixx`、`sparse_large_vector.ixx`、`memory_module.ixx` | `cmake/common.cmake` |
+| `common_modules` | `page_table.ixx` | `jit-page-table.cmake` |
+| `common_modules` | `emu_window.ixx` | `vulkan.cmake`，仅 PS5 Vulkan |
+| `network_modules` | `packet.ixx`、`room_member.ixx` | `multiplayer_packets.cmake`，启用 `network` 目标时 |
 
-主 CMake 文件中有 257 行包含 `string(REPLACE`，其中也有计数和非源码操作。这个数字不能当作独立注入点数或重构进度。上述检查缺口尚未证明 L7 存在运行回归。
+`eden_memory.ixx` 是 PE 新增的模块分区。构建后 [check-derived-headers.py](../tools/check-derived-headers.py) 从当前 Ninja 目标核对稀疏存储、联机模块和套接字头文件。若导入方只记录了编译好的模块，还会检查已构建对象的源文件。
 
-## 工单顺序
+### G2　按改写意图选择检查
 
-### G1　检查模块替换是否准确
+- 次数固定时用 `eden_replace_exact`。两个 Vulkan 管线头的等待对象各一处，稀疏向量的分配和释放各两处，覆盖创建、销毁和调整大小。
+- 全部匹配都要改且至少要有一处时用 `eden_patch`。一组编辑共用前置条件时用 `eden_require`。整段改写用 `eden_replace_block`，替换从起点开始到终点之前的内容，保留终点标记。
+- 固定的多行 C++ 片段可用 CMake 括号参数，含变量展开的片段保留双引号。普通字符串处理和可选分支按原意保留。用 `write_derived` 写出内容，避免相同结果触发重编译。Python 侧复用 [replace_once 和 replace_exact](../tools/vulkan_port/__init__.py)。
 
-首个实现 PR 只改 `eden_module_override` 和必要的调用参数。按以下清单逐项审查，区分已启用和未启用的路径。
+### G3　追踪到最终的编译输入
 
-| 文件集 | 原接口单元 | 调用位置 |
-|---|---|---|
-| `common_modules` | `slot_vector.ixx`、`sparse_large_vector.ixx`、`memory_module.ixx` | `headless/CMakeLists.txt` |
-| `common_modules` | `page_table.ixx` | `headless/jit-page-table.cmake` |
-| `common_modules` | `emu_window.ixx` | `headless/vulkan.cmake`，PS5 Vulkan 路径 |
-| `network_modules` | `packet.ixx`、`room_member.ixx` | `headless/multiplayer_packets.cmake` |
-
-- 修改文件集前按原匹配条件统计条目。仅命中一项时替换，零项或多项时报告目标、文件集、匹配条件、实际数量及候选路径。保留文件集目录、其他成员顺序和原有目标条件。
-- 验收时逐项对照启用路径的原文件和派生文件，确认每项只有一个提供者。审查零命中及多命中分支，云端配置和模块扫描须通过。无需修改任何 `.ixx` 内容。
-- 当前函数也被内存、联机和图形共用。真机重点覆盖大游戏加载、进入房间、Vulkan 首帧及退出。
-
-### G2　先用两个管线头文件试点精确替换
-
-选取 [pipeline_wait_old](../headless/CMakeLists.txt#L71) 所在循环。当前逻辑找到一次后会替换全部匹配。复用 `eden_sparse_replace` 的计数思路，给 CMake 提供可指定预期次数的操作。首批只迁移图形与计算管线两个头文件，各自预期一次。
-
-- 保持 `write_derived` 的按需更新、头文件优先级和 `StripedCondition`、`StripedMutex` 语义。核对两个派生头的内容和使用目标，真机覆盖冷缓存编译及再次进入游戏。
-- 试点通过后，按子系统单独审查其他调用。多次命中必须说明原因，函数块继续用边界定位。已有精确检查的 Python 代码保留。若仅增加包装层而无可检查的收益，停止推广。
-
-### G3　减少对上游实现的依赖
-
-从 [Vulkan 窗口适配](../headless/vulkan.cmake#L14) 开始，追踪 `emu_window.ixx`、生成的 include 目录及所有消费者。先列出目录中的其他生成头和查找顺序，再决定能否移除旧头文件覆盖。只凭历史注释不能删目录。
-
-对每个候选点依次检查上游公开接口、PE 自有实现、目标级源文件或模块替换，最后才保留必要的源码派生。若已有接口无法表达 PS5 行为，记录原因并保留最小改动。首个 PR 应列出实际消除的上游路径或源码片段依赖，确认 PS5 窗口枚举只有一份定义，覆盖 Vulkan 和 OpenGL 启动。没有可安全消除的依赖时只记录结论。
-
-内存提交顺序、JIT、存档写入和联机协议涉及运行语义，单独立项。不得为了减少替换数量顺带改变这些行为。
+- 窗口枚举由派生的 `emu_window.ixx` 提供。公共派生头目录还服务于 Xbyak 等组件，Vulkan 管线等待对象和联机套接字各有自己的头文件目录。删路径前检查全部消费者及查找顺序。
+- Vulkan 路径下，[cache.py](../tools/vulkan_port/cache.py) 从 Eden 的 `texture_cache/util.cpp` 生成带局部上传支持的 `texture_util.cpp`。[video.cmake](../headless/cmake/video.cmake) 继续应用 ASTC 分层转码，只有 `texture_cache_util.cpp` 参与编译。关闭 Vulkan 时从 Eden 原文件直接应用分层转码。此前两份实现同时进入目标，合并后要验证两段逻辑共同生效时的表现。
 
 ## 交付与回退
 
-1. 每个实现工单从当时的 `develop` 开独立分支，Draft PR 写明上游输入、目标条件、派生产物、预期命中次数及前后差异。检查 Linux 和 PS5 各自编入的路径。下一次升版先用上游变更清单与这些输入取交集。
-2. 负责人按批次合入 `beta` 并手动触发 Release build。记录 PR SHA、实际构建 SHA、Actions 链接、ZIP 名称和 SHA-256。仅文档变更跳过构建。本地不建立编译或测试环境。
-3. 同一 ZIP 在真机上完成启动、游戏库、详情、加载游戏、读取存档、退出，再补充工单场景。记录机型、游戏、渲染器和结果，缺项标为待测。没有对照数据时不宣称性能改善。
-4. 出现模块重复、派生内容意外变化或 PS5 回归时暂停推广，定位到对应工单并独立回退。真机恢复最近已验收的 ZIP，保留失败记录。原版 Eden 通用问题按[升版计划](UPSTREAM_BUMP_PLAN.md)记录选版风险。
+- 向 `develop` 提交 Draft PR，注明上游输入、适用条件、派生输出和未验证项。负责人分批合入 `beta` 并手动运行 Release build。记录候选和实际构建 SHA、Actions 链接、ZIP 名称及 SHA-256。文档独立变更可跳过构建。
+- 同一 ZIP 在真机上覆盖启动、游戏库、详情、大游戏加载、读取存档、退出和切换游戏。按改动补测用户切换、全局设置与单游戏覆盖、手柄和音频、联机进房、OpenGL 启动、Vulkan 冷缓存与再次加载、多层 ASTC 转 BC1/BC3 和局部纹理更新。
+- 未验证项标为待测。若模块重复、派生结果异常或 PS5 出现回归，按相应提交定位和回退，真机恢复最近验收过的 ZIP。保留失败记录和对照产物。

@@ -437,7 +437,7 @@ set(recompress_old [=[            decode_scratch.resize_destructive(level_size);
                      copy.image_subresource.num_layers * copy.image_extent.depth,
                      output.subspan(output_offset));
 ]=])
-eden_patch(texture_util_source "${recompress_old}" [=[            // A layer at a time (headless/CMakeLists.txt): ASTC blocks are 16 bytes, BC blocks
+eden_patch(texture_util_source "${recompress_old}" [=[            // A layer at a time (headless/cmake/video.cmake): ASTC blocks are 16 bytes, BC blocks
             // cover 4x4 pixels.
             const u32 layers = copy.image_subresource.num_layers * copy.image_extent.depth;
             const u32 layer_input = Common::DivideUp(copy.image_extent.width, tile_size.width) *
