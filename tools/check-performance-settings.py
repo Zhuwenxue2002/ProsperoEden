@@ -20,11 +20,16 @@ end = main.index('#else', begin)
 assert 'ReadDevelopmentSettings();' in main[begin:end]
 release = main[:parser] + main[reset:begin] + main[end:]
 run = release.split('SessionResult GameSession::Run(', 1)[1]
-assert (run.index('tuning.ResetForGame(guest);') <
-        run.index('tuning.ConfigureVideoAndPerformance(guest, backend);') <
+assert (run.index('tuning.ResetForGame(game_title);') <
+        run.index('Eden::PreferencesFor(game_title);') <
+        run.index('ApplyVideoSettings(guest, preferences, backend);') <
+        run.index('tuning.ConfigurePerformance(game_title);') <
+        run.index('ConfigureModsAndCrashReport(guest, game_title, preferences, backend);') <
         run.index('Core::System system;'))
 
-assert 'const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));' in release
+assert 'game_title = eden_game_title_id(selected_game.c_str());' in release
+assert 'int ConfigurePerformance(uint64_t title) const {' in release
+assert 'const auto speed = Eden::LoadPerformance(title);' in release
 for statement in (
     'Settings::values.use_asynchronous_shaders = speed.async_shaders;',
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);',
@@ -43,7 +48,7 @@ for guard in ('if (speed.fast_gpu) {', 'if (speed.unsafe_cpu)', 'if (speed.unsaf
 # Every session starts at the exact levels, before the settings are read: one app run starts many
 # games, and a level the game before lowered would stay for the next one.
 start = release.index('Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;')
-read = release.index('const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));')
+read = release.index('const auto speed = Eden::LoadPerformance(title);')
 for statement in (
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);',
     'Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;',

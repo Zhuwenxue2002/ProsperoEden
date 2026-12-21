@@ -607,15 +607,14 @@ static void ApplyVideoSettings(const char* guest, const Eden::Preferences& video
                             " Hz, ASTC textures " + (astc_full ? "decoded" : "as BC3")).c_str());
 }
 
-static void ConfigureModsAndCrashReport(const char* guest, const Eden::Preferences& video, Eden::GraphicsBackend backend) {
+static void ConfigureModsAndCrashReport(const char* guest, uint64_t title, const Eden::Preferences& video,
+                                        Eden::GraphicsBackend backend) {
     // What a crash report says was running.
     char title_id[20];
-    std::snprintf(title_id, sizeof(title_id), "%016llx",
-                  static_cast<unsigned long long>(eden_game_title_id(guest)));
+    std::snprintf(title_id, sizeof(title_id), "%016llx", static_cast<unsigned long long>(title));
     // The game's mods, minus those switched off in the launcher (Library > Game settings >
     // Mods and Cheats): Eden's patch manager skips the names in this list. The game's Mods
     // and Cheats switches add theirs (mods.h).
-    const u64 title = eden_game_title_id(guest);
     // The game's own folder (Mods::SessionGameFolder) was found with its post-processing.
     const auto all_mods = Eden::Mods::List(
         {Eden::AssetsPath("mods"), Eden::AssetsPath("cheats"), Eden::Mods::SessionGameFolder()}, title);
@@ -1138,7 +1137,7 @@ struct SessionTuning {
     }
 #endif
 
-    void ResetForGame([[maybe_unused]] const char* guest) {
+    void ResetForGame([[maybe_unused]] uint64_t title) {
         Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;
         // The exact GPU and DMA levels too, every session: one app run starts many games, and a
         // level the game before lowered ("performance" in the settings file, below) would stay.
@@ -1154,7 +1153,7 @@ struct SessionTuning {
 #else
         Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-        const bool docked = Eden::LoadGameDocked(eden_game_title_id(guest));
+        const bool docked = Eden::LoadGameDocked(title);
         Settings::values.use_docked_mode.SetValue(docked ? Settings::ConsoleMode::Docked
                                                        : Settings::ConsoleMode::Handheld);
         Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
@@ -1165,15 +1164,11 @@ struct SessionTuning {
     }
 
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-    int ConfigureVideoAndPerformance(const char* guest, Eden::GraphicsBackend backend) const {
-        // Settings > Video, with what the game does differently (Library > Game settings > Video).
-        const auto video = Eden::PreferencesFor(eden_game_title_id(guest));
-        ApplyVideoSettings(guest, video, backend);
-
+    int ConfigurePerformance(uint64_t title) const {
         // Speed against accuracy ("performance" in the settings file, settings_store.h): each
         // one is off unless chosen there, for every game or for this one. The levels start
         // every session at their exact values (above), so one that is not chosen is off.
-        const auto speed = Eden::LoadPerformance(eden_game_title_id(guest));
+        const auto speed = Eden::LoadPerformance(title);
         Settings::values.use_asynchronous_shaders = speed.async_shaders;
         if (speed.fast_gpu) {
             // Nothing calls UpdateGPUAccuracy() here; set the live value too.
@@ -1243,7 +1238,6 @@ struct SessionTuning {
                                 (Settings::values.use_speed_limit.GetValue() ?
                                      std::to_string(Settings::values.speed_limit.GetValue()) + "%" :
                                      std::string{"unlimited"})).c_str());
-        ConfigureModsAndCrashReport(guest, video, backend);
         return speed_percent;
     }
 #endif
@@ -1320,7 +1314,9 @@ struct GameSession {
 #ifdef EDEN_DEV_VULKAN
         ConfigureMeasurements();
 #endif
-        const auto game_video = Eden::LoadGameSettings(eden_game_title_id(selected_game.c_str()));
+        // Reading the ID opens and parses the container. Reuse it for this launch.
+        game_title = eden_game_title_id(selected_game.c_str());
+        const auto game_video = Eden::LoadGameSettings(game_title);
         backend = SelectBackend(game_video.renderer);
 #if defined(EDEN_PS5_VULKAN) && !defined(EDEN_DEV_VULKAN)
         // The user-facing diagnostics option controls Eden logs, not synchronous
@@ -1336,7 +1332,7 @@ struct GameSession {
         if (!game) throw std::runtime_error("Selected ROM is no longer available");
         guest = selected_game.c_str();
         // The audio and the renderer read this game's own settings (Library > Game settings).
-        game_title = eden_game_title_id(guest);
+        if (!game_title) game_title = eden_game_title_id(guest);
         Eden::session_title.store(game_title);
         // The loading screen shows the game's cover: the one the launcher keeps of it, found by
         // the file's name in the game files folder (loading_art.h).
@@ -1510,7 +1506,7 @@ struct GameSession {
         Settings::values.use_gdbstub = false;
     }
 
-    void ConfigureLanguage() const {
+    void ConfigureLanguage(int choice) const {
         // Settings > Language: the system language games see, with its console region.
         static_assert(static_cast<int>(Settings::Language::EnglishBritish) == 12 &&
                       static_cast<int>(Settings::Language::ChineseTraditional) == 16 &&
@@ -1520,11 +1516,10 @@ struct GameSession {
         // Without them it hands the game the chosen language as it is, and a game that does not
         // know it (an older one given pt-BR) falls back to Japanese. So the game gets its own
         // closest language, the one the launcher shows for it (eden_game_language).
-        const int choice = Eden::PreferencesFor(game_title).language;
         int language = Eden::kLanguageSettings[choice];
 #ifdef PS5_NATIVE
         if (game && guest)
-            language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), eden_game_title_id(guest), language);
+            language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), game_title, language);
 #endif
         Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
         Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));
@@ -1534,7 +1529,7 @@ struct GameSession {
                                 Eden::kLanguageKeys[choice] + ")").c_str());
     }
 
-    std::unique_ptr<Eden::Pad> OpenControllers() const {
+    std::unique_ptr<Eden::Pad> OpenControllers(const Eden::Preferences& controls) const {
         if (!devices && !game) return {};
         Eden::BootTrace::Line("opening the controllers");
         auto pad = std::make_unique<Eden::Pad>();
@@ -1545,7 +1540,6 @@ struct GameSession {
         // default it was upstream's NullSink, which releases no samples (audio.cpp).
         Settings::values.audio_input_device_id = "ps5";
         // Settings > Controls, or the game's own (Library > Game settings > Controls).
-        const auto controls = Eden::PreferencesFor(game_title);
         Settings::values.vibration_enabled.SetValue(controls.vibration);
         pad->SetMapping(controls.mapping);
         Eden::Report("launch", (std::string("Controls: vibration ") +
@@ -1601,7 +1595,7 @@ struct GameSession {
         Settings::values.rng_seed_enabled.SetValue(false);
         Eden::code_seed = -1;
         if (game && guest) {
-            const auto game_settings = Eden::LoadGameSettings(eden_game_title_id(guest));
+            const auto game_settings = Eden::LoadGameSettings(game_title);
             if (game_settings.rng_seed >= 0) {
                 Eden::code_seed = game_settings.rng_seed;
                 Eden::Report("launch", ("RNG seed: " + std::to_string(game_settings.rng_seed)).c_str());
@@ -2411,14 +2405,17 @@ SessionResult GameSession::Run(const std::string& user_dir) {
 #endif
     ConfigureRenderer();
     SessionTuning tuning;
-    tuning.ResetForGame(guest);
+    tuning.ResetForGame(game_title);
+    const auto preferences = Eden::PreferencesFor(game_title);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-    session_speed_percent = tuning.ConfigureVideoAndPerformance(guest, backend);
+    ApplyVideoSettings(guest, preferences, backend);
+    session_speed_percent = tuning.ConfigurePerformance(game_title);
+    ConfigureModsAndCrashReport(guest, game_title, preferences, backend);
 #endif
     ConfigureSystem();
-    ConfigureLanguage();
+    ConfigureLanguage(preferences.language);
 
-    auto pad = OpenControllers();
+    auto pad = OpenControllers(preferences);
     SessionResult result = SessionResult::complete;
     // Destroy the core and its window before reporting memory usage and releasing the pad.
     {
