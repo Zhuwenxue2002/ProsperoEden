@@ -27,6 +27,8 @@ public:
         uint32_t height;
         uint32_t slots;
         VkFormat output_format;
+        uint32_t graphics_family;
+        bool timing;
     };
 
     MihawkGen();
@@ -42,24 +44,35 @@ public:
 
     bool IsReady() const;
 
-    void SubmitFrame(VkImage color_image, VkImageView color_view);
-
-    size_t GenerationCount() const;
-
-    // Records barriers + compute dispatches for one generated frame. The caller
-    // must NOT have transitioned the inputs or output — this method handles all
-    // layout transitions required by the framegen API.
-    void RecordGenerate(VkCommandBuffer cmd, uint32_t slot, float t,
-                        VkImage output_image, VkImageView output_view);
+    // Captured by value when queueing work. Only the private history survives presentation.
+    struct Picture {
+        VkImage image;
+        VkImageView view;
+    };
+    struct Work {
+        VkExtent2D extent;
+        Picture history;
+        Picture current;
+        Picture output; // Empty on the first frame, which only seeds history.
+        uint32_t slot;
+    };
+    void RecordFrame(VkCommandBuffer cmd, const Work& work);
 
 private:
+    void InitTiming(const Config& config);
+    void BeginTiming(VkCommandBuffer cmd, uint32_t slot);
+    struct Timing {
+        VkDevice device{};
+        VkQueryPool pool{};
+        uint64_t mask{};
+        double period_ns{};
+        uint32_t used_slots{};
+        uint32_t samples{};
+        double generate_ms{}, copy_ms{}, peak_ms{};
+    } timing_;
+
     fg_context* ctx_ = nullptr;
     bool network_loaded_ = false;
-    uint64_t frame_count_ = 0;
-    VkImage prev_image_ = VK_NULL_HANDLE;
-    VkImageView prev_color_ = VK_NULL_HANDLE;
-    VkImage curr_image_ = VK_NULL_HANDLE;
-    VkImageView curr_color_ = VK_NULL_HANDLE;
     std::vector<uint8_t> weights_data_;
 };
 

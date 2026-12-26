@@ -268,7 +268,9 @@ struct ListView
 
     void reset(int new_count, int new_selected);
     // Moves by one row (wrapping) or by a page (stopping at the ends); true when it moved.
-    bool move(int delta);
+    bool move(int delta, int disabled_tail = 0);
+    // Keep read-only rows below the selection visible without focusing them.
+    void reveal_below(int rows);
     bool page(int delta);
     // Puts the selection on a row (kept inside the list); true when it changed.
     bool select(int row);

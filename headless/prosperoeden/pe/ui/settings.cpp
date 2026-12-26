@@ -697,7 +697,8 @@ void Launcher::press_dialog(Key key)
     }
     if ((key == Key::up || key == Key::down) && OptionList::layout_for(dialogs_.active()).visible > 0)
     {
-        if (options_.rows.move(key == Key::down ? 1 : -1))
+        const bool fixed = dialogs_.active() == Modal::video && rows == kVideoRows && prefs_.frame_gen_method == 1;
+        if (options_.rows.move(key == Key::down ? 1 : -1, fixed ? 2 : 0))
         {
             options_.row = options_.rows.selected;
             message_.clear();
@@ -853,7 +854,11 @@ void Launcher::press_dialog(Key key)
                 if (method_available(m)) break;
             }
             prefs_.frame_gen_method = m;
+            if (m == 1)
+                options_.rows.reveal_below(2);
         }
+        else if (prefs_.frame_gen_method == 1 && options_.row >= video_frame_gen_target)
+            return;
         else if (options_.row >= video_frame_gen && options_.row != video_frame_gen_method &&
                  (prefs_.frame_gen_method == 0 ? services_.frame_gen_state() != 2
                                                : services_.mihawkgen_state() != 2))
@@ -1289,6 +1294,12 @@ void Launcher::draw_dialog(Canvas &c, float open)
                                                 baseline(options_.row_top(modal, row), row_h, th().size_small),
                                                 th().size_small, th().meta, 320.0f, Align::right);
                 label(row, tr(kNames[row]), shown);
+            }
+            else if (prefs_.frame_gen_method == 1 && row >= video_frame_gen_target)
+            {
+                list.push_opacity(0.38f);
+                label(row, tr(kNames[row]), choice(row, row == video_frame_gen_target ? tr("Off") : kFrameGenMultiplierNames[0]));
+                list.pop_opacity();
             }
             else if (row >= video_frame_gen && row != video_frame_gen_method && frame_gen_locked)
             {

@@ -1,54 +1,86 @@
-// MihawkGen neural frame generation: the Vulkan present path.
-// Included into the generated vulkan_renderer.cpp by prepare-vulkan-port.py, in the
-// same place as the LSFG block. Reads the bridge globals (mihawkgen_bridge.h) that
-// main.cpp set before the session's renderer started.
+// Included in RendererVulkan::Composite in place of the LSFG path.
 #ifdef HAS_MIHAWKGEN
-    if (Eden::MihawkGenBridge::active.load(std::memory_order_relaxed)) {
-        if (!mihawkgen_init_) {
-            mihawkgen_init_ = true;
-            Eden::Report("framegen", "MihawkGen: init begin");
+    if (Eden::MihawkGenBridge::active.load(std::memory_order_relaxed) &&
+        frame->storage_view && present_manager.MaxExtraFrames() > 0) {
+        const VkExtent2D extent{frame->width, frame->height};
+        const VkFormat format = swapchain.GetImageViewFormat();
+        if (mihawk_extent.width != extent.width || mihawk_extent.height != extent.height ||
+            mihawk_format != format) {
+            if (mihawk_format != VK_FORMAT_UNDEFINED) {
+                // Drain queued captures before replacing their context, view and image.
+                scheduler.Finish();
+                mihawkgen_.Destroy();
+                mihawk_history_view = vk::ImageView{};
+                mihawk_history = vk::Image{};
+            }
+            mihawk_extent = extent;
+            mihawk_format = format;
+            mihawk_warm = false;
             Eden::MihawkGen::Config cfg{};
             cfg.gipa = vkGetInstanceProcAddr;
             cfg.instance = *instance;
             cfg.device = *device.GetLogical();
             cfg.physical_device = device.GetPhysical();
-            cfg.width = frame->width;
-            cfg.height = frame->height;
-            cfg.slots = present_manager.MaxExtraFrames() + 1;
+            cfg.width = extent.width;
+            cfg.height = extent.height;
+            cfg.slots = static_cast<uint32_t>(present_manager.MaxExtraFrames() + 1);
             cfg.output_format = VK_FORMAT_R8G8B8A8_UNORM;
-            if (mihawkgen_.Create(cfg)) {
-                if (mihawkgen_.LoadWeightsFromFile(
-                        Eden::MihawkGenBridge::weights_path.c_str())) {
-                    Eden::Report("framegen", "MihawkGen: ready, generating frames");
-                } else {
-                    Eden::Report("framegen", "MihawkGen: failed to load weights");
+            cfg.graphics_family = device.GetGraphicsFamily();
+            cfg.timing = Eden::MihawkGenBridge::timing;
+            if (mihawkgen_.Create(cfg) &&
+                mihawkgen_.LoadWeightsFromFile(Eden::MihawkGenBridge::weights_path.c_str())) {
+                try {
+                    mihawk_history = memory_allocator.CreateImage({
+                        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                        .imageType = VK_IMAGE_TYPE_2D,
+                        .format = format,
+                        .extent = {extent.width, extent.height, 1},
+                        .mipLevels = 1,
+                        .arrayLayers = 1,
+                        .samples = VK_SAMPLE_COUNT_1_BIT,
+                        .tiling = VK_IMAGE_TILING_OPTIMAL,
+                        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    });
+                    mihawk_history_view = CreateWrappedImageView(device, mihawk_history, format);
+                    Eden::Report("framegen", "MihawkGen: ready, fixed 2x");
+                } catch (const vk::Exception& error) {
+                    if (error.GetResult() != VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+                        error.GetResult() != VK_ERROR_OUT_OF_HOST_MEMORY) {
+                        throw;
+                    }
+                    mihawk_history = vk::Image{};
+                    mihawkgen_.Destroy();
+                    Eden::Report("framegen", "MihawkGen: no memory for history, presenting original frames");
                 }
             } else {
-                Eden::Report("framegen", "MihawkGen: failed to create context");
+                mihawkgen_.Destroy();
+                Eden::Report("framegen", "MihawkGen: initialization failed, presenting original frames");
             }
         }
-        if (mihawkgen_.IsReady() && frame->image_view) {
-            mihawkgen_.SubmitFrame(*frame->image, *frame->image_view);
-            const size_t gen_count = mihawkgen_.GenerationCount();
-            for (size_t g = 0; g < gen_count; ++g) {
-                Frame* generated = present_manager.GetRenderFrame();
-                blit_swapchain.PrepareFrame(device, generated,
-                                            render_window.GetFramebufferLayout());
-                if (generated->storage_view) {
-                    const float t = 1.0f / static_cast<float>(gen_count + 1) *
-                                    static_cast<float>(g + 1);
-                    scheduler.RequestOutsideRenderPassOperationContext();
-                    scheduler.Record(
-                        [this, slot = generated->index, t,
-                         out_image = *generated->image,
-                         out_view = *generated->storage_view](vk::CommandBuffer cmdbuf) {
-                            mihawkgen_.RecordGenerate(*cmdbuf, slot, t,
-                                                      out_image, out_view);
-                        });
-                    scheduler.Flush(*generated->render_ready);
-                    present_manager.Present(generated);
-                    Eden::CountPresentedFrame();
-                }
+        if (mihawkgen_.IsReady()) {
+            Eden::MihawkGen::Work work{};
+            work.extent = extent;
+            work.history = {*mihawk_history, *mihawk_history_view};
+            work.current = {*frame->image, *frame->image_view};
+            Frame* generated = nullptr;
+            if (mihawk_warm) {
+                // All slots share the same storage capability. PrepareFrame requests a storage view.
+                generated = present_manager.GetRenderFrame();
+                blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
+                work.output = {*generated->image, *generated->storage_view};
+                work.slot = generated->index;
+            }
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record([this, work](vk::CommandBuffer cmdbuf) {
+                mihawkgen_.RecordFrame(*cmdbuf, work);
+            });
+            mihawk_warm = true;
+            if (generated) {
+                scheduler.Flush(*generated->render_ready);
+                present_manager.Present(generated);
+                Eden::CountPresentedFrame();
             }
         }
     }

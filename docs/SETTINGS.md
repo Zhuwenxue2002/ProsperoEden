@@ -145,13 +145,17 @@ Frame generation shows, between two pictures a game draws, one that is made up f
 
 **Frame gen method** chooses how the pictures are made: **MihawkGen**, a neural network that comes with the app and needs nothing else, or Lossless Scaling. A method that is not available on the console is skipped.
 
+MihawkGen always inserts one frame between two original frames (2x). In both Settings and a game's Video options, **Frame gen target** shows **Off** and **Frame gen multiplier** shows **2x**. The cursor skips both rows. Switching back to Lossless Scaling restores its saved choices.
+
+To measure MihawkGen on the next launch, turn on **Settings > Diagnostics > Detailed logging**. When GPU timestamps are available, look for `MihawkGen GPU` in `stderr.log`. Every 120 completed samples the log gives the average generation and history copy times and the slowest combined time in milliseconds. The first frame only fills the history and is excluded.
+
 Lossless Scaling's frame generation ([Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/)) cannot be included with ProsperoEden: for it you need your own copy of that program.
 
 1. On the PC where Lossless Scaling is installed, find `Lossless.dll` in its folder (with Steam: `steamapps/common/Lossless Scaling`).
 2. Copy it to the console as `/data/prosperoeden/user/lossless/Lossless.dll`.
 3. Set **Frame generation** to on in **Settings > Video**, or for one game: Triangle on the game in the Library, then **Video**. It applies the next time the game starts.
 
-Without the file, the three settings are greyed out and say **Unavailable**.
+With Lossless Scaling selected, the three settings below are greyed out and say **Unavailable** if the DLL is missing.
 
 | Setting | What it does |
 |---|---|

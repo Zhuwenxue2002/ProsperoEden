@@ -12,7 +12,6 @@ namespace Eden::MihawkGenBridge {
 
 inline std::atomic<bool> active{false};
 inline std::string weights_path;
-inline std::atomic<int> target_rate{0};
-inline std::atomic<int> multiplier{2};
+inline bool timing = false;
 
 } // namespace Eden::MihawkGenBridge
