@@ -360,6 +360,11 @@ The PS5 descriptor buffer preference stays enabled on supported devices.
 - Keep CRAM recovery and MihawkGen from develop. Compare guest frame times
   and GPU memory peaks with L7, especially when many CPU writes contend with draws.
 
+The separate driver commit moves PS5_Mesa from `75238ae4` to `25771336`.
+RADV now initializes all four GS fallback pointers itself. Keep the PS5 dropped
+draw guard without allocating another sink. PS5_Vulkan, its PayloadSDK pin,
+MihawkGen and pacbrew remain unchanged.
+
 Pending console checks include Silver Pines with its original save, Switch Sports
 intro and menus, MIO startup, A32 and A64 reads with reactive flushing on and off,
 repeated game changes, save loading and exit. Check both Vulkan and OpenGL.

@@ -1,37 +1,21 @@
 #!/usr/bin/env python3
 """RADV's geometry-shader-as-compute passes: no null pointer for a dropped draw.
 
-A draw the GPU-side setup drops (its counts do not fit) left the vertex output, index, count and
-output index buffers at 0, and the passes that still ran read and wrote through them: a GPU page
-fault (seen in a game's first battle). They now start at a 256-byte sink, and the setup
-points them at its read-only sink when it drops the draw. Applied to the driver checkout after
-patch-radv-wsi.py; running it again changes nothing.
+The pinned driver initializes the fallback pointers. Keep the PS5 setup guard
+for a dropped draw without reserving another upload block.
 """
 from radv_patches import invalidate_build, patch_source
 from vulkan_port import replace_exact
 
 src = patch_source(__file__)
 vulkan = src / 'src/amd/vulkan'
-changed = False
-
-cmd = vulkan / 'radv_cmd_buffer.c'
-text = cmd.read_text()
-anchor = '''   poly_vertex_params_init(vp, gsc->vs_outputs, wg_size);
-   poly_geometry_params_init(gp, mode, wg_size);
-'''
-sink = '''
-   /* ProsperoEden: pointers the GPU fills in only for a draw that fits start at the sink, not 0
-    * (a dropped draw read them as 0 and faulted the GPU in a game's battles). */
-   const uint64_t null_sink = radv_gs_compute_upload(cmd_buffer, 256, NULL, NULL);
-   vp->output_buffer = null_sink;
-   vp->index_buffer = null_sink;
-   gp->count_buffer = (uint64_t)null_sink;
-   gp->output_index_buffer = (uint64_t)null_sink;
-'''
-# Checked by its code, not its comment: a tree patched by an earlier wording counts as patched.
-if 'const uint64_t null_sink = radv_gs_compute_upload' not in text:
-    cmd.write_text(replace_exact(text, anchor, anchor + sink, 'radv_gs_compute_prepare changed'))
-    changed = True
+# Check upstream's protection before relying on it for the first dispatch.
+fallback = '''   vp->output_buffer = sink;
+   vp->index_buffer = sink;
+   gp->count_buffer = sink;
+   gp->output_index_buffer = sink;'''
+if (vulkan / 'radv_cmd_buffer.c').read_text().count(fallback) != 1:
+    raise RuntimeError('Review RADV GS fallback pointers before updating Mesa')
 
 cl = vulkan / 'cl/radv_gs_compute.cl'
 text = cl.read_text()
@@ -46,7 +30,5 @@ sink = '''      /* ProsperoEden: nothing must read through a null pointer when t
 '''
 if sink not in text:
     cl.write_text(replace_exact(text, anchor, anchor + sink, 'radv_gs_compute_setup changed'))
-    changed = True
-if changed:
     invalidate_build(src.parents[1] / 'native/radv-release')
 print('RADV geometry-shader compute: dropped draws use the sinks')
