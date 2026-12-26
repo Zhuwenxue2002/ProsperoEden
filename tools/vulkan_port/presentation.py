@@ -74,7 +74,14 @@ def renderer(port: Port):
          '#ifdef HAS_MIHAWKGEN\n#include "mihawkgen.h"\n#include "mihawkgen_bridge.h"\n#endif'),
         ('#ifdef HAS_LSFG\n    FrameGen frame_gen;\n#endif',
          '#ifdef HAS_LSFG\n    FrameGen frame_gen;\n#endif\n'
-         '#ifdef HAS_MIHAWKGEN\n    Eden::MihawkGen mihawkgen_;\n    bool mihawkgen_init_{};\n#endif'),
+         '''#ifdef HAS_MIHAWKGEN
+    vk::Image mihawk_history;
+    vk::ImageView mihawk_history_view;
+    Eden::MihawkGen mihawkgen_;
+    VkExtent2D mihawk_extent{};
+    VkFormat mihawk_format{VK_FORMAT_UNDEFINED};
+    bool mihawk_warm{};
+#endif'''),
     ])
     port.adapt('src/video_core/renderer_vulkan/renderer_vulkan.cpp', 'vulkan_renderer.cpp', [
         ('#include "video_core/renderer_vulkan/renderer_vulkan.h"',

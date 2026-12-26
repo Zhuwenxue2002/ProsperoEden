@@ -478,8 +478,7 @@ static void ApplyPostProcessing(const char* guest, const Eden::Preferences& vide
 
 static void ConfigureFrameGeneration(const Eden::Preferences& video) {
     // Frame generation: common setup for both methods (LSFG and MihawkGen).
-    // The target rate and multiplier control the pacer regardless of which method
-    // generates the frames. framegen.txt overrides them; Vulkan only.
+    // framegen.txt can enable either method. Only LSFG takes a custom target or multiplier.
     const auto choice = [](const auto& options, int index) {
         return options[std::clamp(index, 0, static_cast<int>(std::size(options)) - 1)];
     };
@@ -528,12 +527,14 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
     const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
     Eden::MihawkGenBridge::active.store(use_mihawkgen);
     if (use_mihawkgen) {
+        Eden::MihawkGenBridge::timing = video.detailed_logging;
         Eden::MihawkGenBridge::weights_path =
             Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")
                 ? Eden::UserDir() + "/mihawkgen/network.fgw"
                 : Eden::AppDir() + "/mihawkgen/network.fgw";
-        Eden::MihawkGenBridge::target_rate.store(target);
-        Eden::MihawkGenBridge::multiplier.store(multiplier);
+        // MihawkGen inserts one midpoint. Keep LSFG preferences and overrides out of its frame pool.
+        target = 0;
+        multiplier = 2;
         set_pacing(true);
     }
     Eden::Report("launch",

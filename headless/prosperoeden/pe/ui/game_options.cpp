@@ -165,6 +165,11 @@ struct Context
     SettingsService &services;
     std::string (*hertz)(int);
     bool frame_gen_locked = false;
+
+    bool mihawkgen() const
+    {
+        return (game.frame_gen_method < 0 ? prefs.frame_gen_method : game.frame_gen_method) == 1;
+    }
 };
 
 Choices indexed(std::string name, std::vector<std::string> values, int usual, bool locked = false)
@@ -324,8 +329,8 @@ Options visible_options(int category, Context &context)
         });
         return rows.first(static_cast<std::size_t>(first - rows.begin()));
     }
-    context.frame_gen_locked = context.prefs.frame_gen_method == 0 ? services.frame_gen_state() != 2
-                                                                  : services.mihawkgen_state() != 2;
+    context.frame_gen_locked = context.mihawkgen() ? services.mihawkgen_state() != 2
+                                                  : services.frame_gen_state() != 2;
     return rows;
 }
 
@@ -446,6 +451,9 @@ void Launcher::press_game_options(Key key)
             game_.seed_stop = true;
         return;
     }
+    Context context{game_.settings, prefs_, services_, hertz};
+    const bool fixed = game_.category == category_video && context.mihawkgen() &&
+                       game_.options.count == static_cast<int>(std::size(kVideo));
     switch (key)
     {
     case Key::circle:
@@ -457,7 +465,7 @@ void Launcher::press_game_options(Key key)
         return;
     case Key::up:
     case Key::down:
-        if (game_.options.move(key == Key::down ? 1 : -1))
+        if (game_.options.move(key == Key::down ? 1 : -1, fixed ? 2 : 0))
         {
             options_.row = game_.options.selected;
             message_.clear();
@@ -471,11 +479,12 @@ void Launcher::press_game_options(Key key)
     default:
         return;
     }
-    Context context{game_.settings, prefs_, services_, hertz};
     const Options rows = visible_options(game_.category, context);
     const int row = std::clamp(game_.options.selected, 0, static_cast<int>(rows.size()) - 1);
     const auto &option = rows[static_cast<std::size_t>(row)];
     const Field field = option.field;
+    if (fixed && (field.member == &GameSettings::frame_gen_target || field.member == &GameSettings::frame_gen_multiplier))
+        return;
     if (key == Key::cross)
     {
         switch (option_action())
@@ -488,7 +497,8 @@ void Launcher::press_game_options(Key key)
     const Choices choices = option.describe(context);
     if (choices.locked)
     {
-        say(tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
+        say(context.mihawkgen() ? tr("Frame generation needs MihawkGen weights (network.fgw).")
+                                : tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
         cue(Cue::error);
         return;
     }
@@ -497,6 +507,8 @@ void Launcher::press_game_options(Key key)
     const int step = key == Key::left ? -1 : 1;
     const int next = first + (field.value(game_.settings) - first + step + count) % count;
     const bool saved = game_.save(services_, library_.selected().title_id, field.changed(game_.settings, next, prefs_));
+    if (saved && field.member == &GameSettings::frame_gen_method && context.mihawkgen())
+        game_.options.reveal_below(2);
     // 120 Hz is a request: the display has the last word.
     const bool fast = saved && field.member == &GameSettings::refresh &&
                       (game_.settings.refresh >= 0 ? game_.settings.refresh : prefs_.refresh) == 1;
@@ -559,14 +571,17 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
     {
         const auto &definition = rows[static_cast<std::size_t>(row)];
         const Choices option = definition.describe(context);
-        const int selected = definition.field.value(game_.settings);
+        const bool target = definition.field.member == &GameSettings::frame_gen_target;
+        const bool fixed = context.mihawkgen() && (target || definition.field.member == &GameSettings::frame_gen_multiplier);
+        const int selected = fixed ? -1 : definition.field.value(game_.settings);
         const float top = row_top(row);
         const bool focused = active && row == game_.options.selected;
         list.push_opacity(active ? game_.options.row_alpha(row, height) : 1.0f);
         // The game's own choice, or "Default (what Settings has)".
-        const std::string value = option.locked ? std::string{tr("Unavailable")} :
+        const std::string value = fixed ? (target ? tr("Off") : kFrameGenMultiplierNames[0]) :
+            option.locked ? std::string{tr("Unavailable")} :
             selected >= 0 ? pick(option.values, selected) : fill(tr("Default ({0})"), {option.usual});
-        if (option.locked)
+        if (fixed || option.locked)
             list.push_opacity(0.38f);
         const float taken = chooser(c, value, pane.x + pane.w - 24.0f, baseline(top, height, t.size_text),
                                     focused ? 1.0f : 0.0f, selected >= 0 ? t.accent : t.meta);
@@ -576,7 +591,7 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
             list.circle(pane.x + 34.0f, top + height * 0.5f, 4.0f, t.accent);
         text_shrink(c, option.name, pane.x + 28.0f + lead, baseline(top, height, t.size_text), t.size_text,
                     focused ? t.title : t.value, pane.w - 28.0f - lead - 24.0f - taken - 28.0f);
-        if (option.locked)
+        if (fixed || option.locked)
             list.pop_opacity();
         list.pop_opacity();
     }

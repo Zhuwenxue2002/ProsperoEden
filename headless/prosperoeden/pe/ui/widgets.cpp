@@ -1066,19 +1066,27 @@ void ListView::reset(int new_count, int new_selected)
     cursor_.snap(cursor_.target);
 }
 
-bool ListView::move(int delta)
+void ListView::reveal_below(int rows)
 {
-    if (count <= 0)
+    const int last = std::min(count - 1, selected + rows);
+    top_ = std::max(top_, last - visible + 1);
+    follow();
+}
+
+bool ListView::move(int delta, int disabled_tail)
+{
+    const int selectable = count - disabled_tail;
+    if (selectable <= 0)
         return false;
     int next = selected + delta;
     if (wrap)
-        next = (next % count + count) % count;
+        next = (next % selectable + selectable) % selectable;
     else
-        next = std::clamp(next, 0, count - 1);
+        next = std::clamp(next, 0, selectable - 1);
     if (next == selected)
         return false;
     selected = next;
-    follow();
+    reveal_below(selected == selectable - 1 ? disabled_tail : 0);
     return true;
 }
 
