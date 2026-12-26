@@ -344,6 +344,26 @@ launch, save loading, motion input, multiplayer, HTTPS update check and exit.
 
 For PE module overrides and source transformations, see the [glue maintenance guide](GLUE_MODERNIZATION.md).
 
+## Layer 8 — Eden `fee2923f` → `db667899` (2026-12-26)
+
+The seven commits include lazy Vulkan readback, large storage buffer variants
+and viewport depth scaling. Keep FFmpeg at `946fcce07b` per Eden's cpmfile.
+The PS5 descriptor buffer preference stays enabled on supported devices.
+
+- The PS5 software page table tracks outstanding readbacks without calling
+  HostMemory::Protect on a missing arena. Patch 04 lets those reads through even
+  with reactive flushing disabled. An image lookup miss still checks buffers.
+- Eden now cancels readbacks for the exact bytes written. Retire the delayed
+  write queue and patch 07 because coalescing two writes could discard untouched
+  bytes between them. Follow Eden's texture, pipeline and buffer order.
+  Stop write-ahead at GPU-modified pages under the buffer lock.
+- Keep CRAM recovery and MihawkGen from develop. Compare guest frame times
+  and GPU memory peaks with L7, especially when many CPU writes contend with draws.
+
+Pending console checks include Silver Pines with its original save, Switch Sports
+intro and menus, MIO startup, A32 and A64 reads with reactive flushing on and off,
+repeated game changes, save loading and exit. Check both Vulkan and OpenGL.
+
 ## The pin sweep, so nothing is missed
 
 Update both Eden manifests together. `tools/deps.py` checks their agreement before fetching

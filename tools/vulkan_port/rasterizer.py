@@ -65,28 +65,17 @@ void RasterizerVulkan::DispatchCompute() {"""),
         # Guest threads take the cache locks here (tracked-page writes, flush-area reads).
         ('bool RasterizerVulkan::OnCPUWrite(DAddr addr, u64 size) {',
          'bool RasterizerVulkan::OnCPUWrite(DAddr addr, u64 size) {\n    ::Eden::Performance::Timer guest_write_timer(::Eden::Performance::guest_cpu_write);'),
-        ('VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {',
-         'VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {\n    ::Eden::Performance::Timer guest_read_timer(::Eden::Performance::guest_cpu_read);\n'
-         # A read of memory no image was ever registered in: the texture cache would find none and
-         # change nothing, so its lock (held by the GPU thread through every draw) is not taken
-         # (headless/image_pages.h).
-         '    if (::Eden::ImagePages::NeverHeld(addr, size)) {\n'
-         '        return VideoCore::RasterizerDownloadArea{\n'
-         '            .start_address = Common::AlignDown(addr, Core::DEVICE_PAGESIZE),\n'
-         '            .end_address = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE),\n'
-         '            .preemtive = true,\n'
-         '        };\n'
-         '    }'),
-        # ... and wait for those locks spinning briefly before sleeping (performance.h GuestCacheLock).
-        ('        std::scoped_lock lock{texture_cache.mutex};\n        auto area = texture_cache.GetFlushArea(addr, size);',
-         '        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);\n'
-         '        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};\n        auto area = texture_cache.GetFlushArea(addr, size);'),
-        ('        std::scoped_lock lock{buffer_cache.mutex};\n        if (buffer_cache.OnCPUWrite(addr, size)) {',
-         '        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);\n'
-         '        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};\n        if (buffer_cache.OnCPUWrite(addr, size)) {'),
-        ('        std::scoped_lock lock{texture_cache.mutex};\n        texture_cache.WriteMemory(addr, size);\n    }\n    pipeline_cache.InvalidateRegion(addr, size);',
-         '        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);\n'
-         '        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};\n        texture_cache.WriteMemory(addr, size);\n    }\n    pipeline_cache.InvalidateRegion(addr, size);'),
+        # An image miss only rules out texture downloads. Eden still checks lazy buffers.
+        ("""VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {
+    {
+        std::scoped_lock lock{texture_cache.mutex};
+        auto area = texture_cache.GetFlushArea(addr, size);""",
+         """VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {
+    ::Eden::Performance::Timer guest_read_timer(::Eden::Performance::guest_cpu_read);
+    if (!::Eden::ImagePages::NeverHeld(addr, size)) {
+        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
+        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
+        auto area = texture_cache.GetFlushArea(addr, size);"""),
         # The upstream code has an __ANDROID__ ifdef for DRAWS_TO_DISPATCH (512 vs 4096) and
         # CHECK_MASK (3 vs 7). Neither branch applies: replace the whole block. 512 draws per
         # command buffer submission: 4,096 exceeds the PS5 GPU watchdog timeout in shader-heavy
@@ -131,7 +120,7 @@ void RasterizerVulkan::DispatchCompute() {"""),
     if (!pipeline->Configure(is_indexed))
         return;
 
-    UpdateDynamicStates();
+    UpdateDynamicStates(pipeline->DepthRangeScale());
 
     query_cache.NotifySegment(true);
     HandleTransformFeedback();
@@ -164,7 +153,7 @@ void RasterizerVulkan::DispatchCompute() {"""),
         return;
     ::Eden::Performance::Mark(::Eden::Performance::draw_config, phase);
 
-    UpdateDynamicStates();
+    UpdateDynamicStates(pipeline->DepthRangeScale());
 
     query_cache.NotifySegment(true);
     HandleTransformFeedback();
@@ -172,94 +161,62 @@ void RasterizerVulkan::DispatchCompute() {"""),
     ::Eden::Performance::Mark(::Eden::Performance::draw_state, phase);
     draw_func();
     ::Eden::Performance::Mark(::Eden::Performance::draw_record, phase);'''),
-        # Development: where OnCPUWrite spends its time (performance.h CpuWriteDetail).
+        # L8 cancels pending readbacks for the precise bytes written. Keep the upstream
+        # texture -> pipeline -> buffer order and never replay a widened write later.
         ("""    DEBUG_ASSERT(addr != 0 || size != 0);
     {
-        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
-        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-        if (buffer_cache.OnCPUWrite(addr, size)) {
-            return true;
-        }
-    }
-    {
-        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
+        std::scoped_lock lock{texture_cache.mutex};
         texture_cache.WriteMemory(addr, size);
     }
     pipeline_cache.InvalidateRegion(addr, size);
-    return false;
-""",
+    // Avoid waiting on other caches between marking the buffer dirty and the CPU store.
+    std::scoped_lock lock{buffer_cache.mutex};
+    return buffer_cache.OnCPUWrite(addr, size);""",
          """    DEBUG_ASSERT(addr != 0 || size != 0);
-    // A write to the page this core's last queued write covers joins it (performance.h DeferWrite).
-    if (::Eden::Performance::cpu_write_defer.load(std::memory_order_relaxed) &&
-        ::Eden::Performance::ExtendDeferredWrite(addr, size, ::Eden::Performance::cpu_write_core)) {
-        return false;
-    }
-    // Under the buffer cache lock: mark the buffer pages after this write CPU-modified as their own
-    // first writes would (performance.h cpu_write_ahead), up to a page no buffer covers or one the
-    // GPU modified.
-    const auto write_ahead = [this](DAddr written, u64 written_size) {
-        const unsigned pages = ::Eden::Performance::cpu_write_ahead.load(std::memory_order_relaxed);
-        unsigned marked = 0;
-        DAddr page = Common::AlignDown(written + written_size - 1, Core::DEVICE_PAGESIZE) + Core::DEVICE_PAGESIZE;
-        for (; marked < pages; ++marked, page += Core::DEVICE_PAGESIZE)
-            if (!buffer_cache.IsRegionRegistered(page, Core::DEVICE_PAGESIZE) ||
-                buffer_cache.OnCPUWrite(page, Core::DEVICE_PAGESIZE))
-                break;
-        return marked;
+    using Detail = ::Eden::Performance::CpuWriteDetail;
+    const bool detail = ::Eden::Performance::cpu_write_detail.load(std::memory_order_relaxed);
+    Detail& stats = ::Eden::Performance::cpu_write_stats[::Eden::Performance::cpu_write_core & 3];
+    long long mark = detail ? ::Eden::Performance::NowNs() : 0;
+    const auto lap = [&](std::atomic<unsigned long long>& total) {
+        if (!detail) return;
+        const long long now = ::Eden::Performance::NowNs();
+        total.fetch_add(static_cast<unsigned long long>(now - mark), std::memory_order_relaxed);
+        mark = now;
     };
-    if (::Eden::Performance::cpu_write_detail.load(std::memory_order_relaxed)) [[unlikely]] {
-        using Detail = ::Eden::Performance::CpuWriteDetail;
-        Detail& stats = ::Eden::Performance::cpu_write_stats[::Eden::Performance::cpu_write_core & 3];
-        long long mark = ::Eden::Performance::NowNs();
-        const auto lap = [&](std::atomic<unsigned long long> Detail::*total) {
-            const long long now = ::Eden::Performance::NowNs();
-            (stats.*total).fetch_add(static_cast<unsigned long long>(now - mark), std::memory_order_relaxed);
-            mark = now;
-        };
-        {
-            ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
-            std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-            lap(&Detail::buffer_wait_ns);
-            const bool registered = buffer_cache.IsRegionRegistered(addr, size);
-            const bool gpu_modified = buffer_cache.OnCPUWrite(addr, size);
-            lap(&Detail::buffer_ns);
-            (!registered ? stats.unregistered : gpu_modified ? stats.gpu_modified : stats.cpu_modified)
-                .fetch_add(1, std::memory_order_relaxed);
-            if (gpu_modified) {
-                return true;
-            }
-            if (registered)
-                stats.ahead_pages.fetch_add(write_ahead(addr, size), std::memory_order_relaxed);
-            lap(&Detail::buffer_ns);
-        }
-        {
-            ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-            std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-            lap(&Detail::texture_wait_ns);
-            texture_cache.WriteMemory(addr, size);
-            lap(&Detail::texture_ns);
-        }
-        pipeline_cache.InvalidateRegion(addr, size);
-        lap(&Detail::shader_ns);
-        return false;
-    }
-    {
-        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
-        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-        if (buffer_cache.OnCPUWrite(addr, size)) {
-            return true;
-        }
-        write_ahead(addr, size);
-    }
     {
         ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
         std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
+        lap(stats.texture_wait_ns);
         texture_cache.WriteMemory(addr, size);
+        lap(stats.texture_ns);
     }
     pipeline_cache.InvalidateRegion(addr, size);
-    return false;
-"""),
+    lap(stats.shader_ns);
+    ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
+    std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
+    lap(stats.buffer_wait_ns);
+    if (detail) {
+        const bool registered = buffer_cache.IsRegionRegistered(addr, size);
+        const bool modified = registered && buffer_cache.IsRegionGpuModified(addr, size);
+        (!registered ? stats.unregistered : modified ? stats.gpu_modified : stats.cpu_modified)
+            .fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool collect = buffer_cache.OnCPUWrite(addr, size);
+    // Vulkan OnCPUWrite no longer reports GPU ownership. Probe before touching a
+    // speculative page, under the same lock as the real write.
+    const unsigned pages = ::Eden::Performance::cpu_write_ahead.load(std::memory_order_relaxed);
+    DAddr page = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
+    unsigned marked = 0;
+    for (; !collect && marked < pages; ++marked, page += Core::DEVICE_PAGESIZE) {
+        if (!buffer_cache.IsRegionRegistered(page, Core::DEVICE_PAGESIZE) ||
+            buffer_cache.IsRegionGpuModified(page, Core::DEVICE_PAGESIZE))
+            break;
+        buffer_cache.WriteMemory(page, Core::DEVICE_PAGESIZE);
+    }
+    if (detail)
+        stats.ahead_pages.fetch_add(marked, std::memory_order_relaxed);
+    lap(stats.buffer_ns);
+    return collect;"""),
         # A forced release blocks the GPU thread until the fence thread has retired
         # every older fence. Time only that producer-side drain.
         ('    fence_manager.WaitPendingFences(force);',
@@ -332,81 +289,6 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {'''),
         ('    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline()};\n    if (!pipeline) {\n        return;\n    }',
          '    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline()};\n    if (!pipeline) {\n        return;\n    }\n'
          '    SCOPE_EXIT { SyncProbe(scheduler, "dispatch", pipeline); };'),
-        # Guest writes while the GPU thread holds a cache lock are queued instead of waiting
-        # (performance.h cpu_write_defer); the GPU thread runs them before its next draw.
-        ('''    {
-        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
-        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-        if (buffer_cache.OnCPUWrite(addr, size)) {
-            return true;
-        }
-        write_ahead(addr, size);
-    }
-    {
-        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-        texture_cache.WriteMemory(addr, size);
-    }
-''',
-         '''    {
-        if (!::Eden::Performance::GuestCacheLockOrDefer(buffer_cache.mutex)) {
-            ::Eden::Performance::DeferWrite(addr, size, ::Eden::Performance::cpu_write_core);
-            return false;
-        }
-        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-        if (buffer_cache.OnCPUWrite(addr, size)) {
-            return true;
-        }
-        write_ahead(addr, size);
-    }
-    {
-        if (!::Eden::Performance::GuestCacheLockOrDefer(texture_cache.mutex)) {
-            ::Eden::Performance::DeferWrite(addr, size, ::Eden::Performance::cpu_write_core);
-            return false;
-        }
-        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-        texture_cache.WriteMemory(addr, size);
-    }
-'''),
-        ('''            ::Eden::Performance::GuestCacheLock(buffer_cache.mutex);
-            std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-            lap(&Detail::buffer_wait_ns);
-''',
-         '''            if (!::Eden::Performance::GuestCacheLockOrDefer(buffer_cache.mutex)) {
-                lap(&Detail::buffer_wait_ns);
-                ::Eden::Performance::DeferWrite(addr, size, ::Eden::Performance::cpu_write_core);
-                return false;
-            }
-            std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
-            lap(&Detail::buffer_wait_ns);
-'''),
-        ('''            ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-            std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-            lap(&Detail::texture_wait_ns);
-''',
-         '''            if (!::Eden::Performance::GuestCacheLockOrDefer(texture_cache.mutex)) {
-                lap(&Detail::texture_wait_ns);
-                ::Eden::Performance::DeferWrite(addr, size, ::Eden::Performance::cpu_write_core);
-                return false;
-            }
-            std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-            lap(&Detail::texture_wait_ns);
-'''),
-        # Guest reads may skip the download check while the texture cache lock is held (cpu_read_skip).
-        ('''        ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-        auto area = texture_cache.GetFlushArea(addr, size);''',
-         '''        if (::Eden::Performance::cpu_read_skip.load(std::memory_order_relaxed)) {
-            if (!texture_cache.mutex.try_lock()) {
-                ::Eden::Performance::cpu_read_skipped.fetch_add(1, std::memory_order_relaxed);
-                // Empty: HandleRasterizerDownload does not remember it, so the next read checks again.
-                return VideoCore::RasterizerDownloadArea{.start_address = addr, .end_address = addr, .preemtive = true};
-            }
-        } else {
-            ::Eden::Performance::GuestCacheLock(texture_cache.mutex);
-        }
-        std::lock_guard lock{texture_cache.mutex, std::adopt_lock};
-        auto area = texture_cache.GetFlushArea(addr, size);'''),
         ('        if (hold_start != 0) ::Eden::Performance::AddSince(::Eden::Performance::draw_cache_hold, hold_start);\n',
          '        if (hold_start != 0) ::Eden::Performance::AddHold(hold_start);\n'),
         # Dynamic vertex input: a stream with instancing on and frequency 0 advances per vertex, as the

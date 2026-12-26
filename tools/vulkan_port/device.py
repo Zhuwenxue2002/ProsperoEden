@@ -37,9 +37,6 @@ def features(port: Port):
          '        const u64 free_bytes = static_cast<u64>(static_cast<double>(free_memory()) * scale);\n'
          '        return device_access_memory > free_bytes ? device_access_memory - free_bytes : 0;\n'
          '    }\n'),
-        ('    extensions.descriptor_buffer = features.descriptor_buffer.descriptorBuffer;',
-         '    extensions.descriptor_buffer = features.descriptor_buffer.descriptorBuffer &&\n'
-         '        !::Eden::DevVulkan::disable_descriptor_buffer;'),
         ('    features.robustness2.robustBufferAccess2 = VK_FALSE;\n'
          '    features.robustness2.robustImageAccess2 = VK_FALSE;\n'
          '    extensions.robustness_2 = features.robustness2.nullDescriptor;',
