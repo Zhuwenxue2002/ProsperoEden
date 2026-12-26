@@ -2,17 +2,17 @@
 
 ## 上游基座状态
 
-> 核对日期：2026-12-21 · 升级层：L7· 版本来源：`tools/deps.json`、`UPSTREAM.json`
+> 核对日期：2026-12-26 · 升级层：L8 · 版本来源：`tools/deps.json`、`UPSTREAM.json`
 
 | 基座 | 当前版本/提交 | 状态 | 说明 |
 |---|---|---|---|
-| Eden | `fee2923f`（2026-12-20） | 候选 | 待 Release 构建和真机验收 |
-| PS5_Mesa | `75238ae4`（2026-11-17） | 最新 | RADV 驱动 |
+| Eden | `db667899`（2026-12-25） | 候选 | 待 Release 构建和真机验收 |
+| PS5_Mesa | `25771336`（2026-12-19） | 候选 | RADV 驱动，待构建和真机验收 |
 | PS5_Vulkan | `7f492b4c`（2026-11-10） | 最新 | RADV 构建配方 |
 | PS5_PayloadSDK | `b83202be`（2026-09-28） | 保持旧版 | 被 PS5_Vulkan 配方按名称钉住 |
 | PS5_MihawkGen | `c57232a9`（2026-10-14） | 最新 | 神经帧生成 |
 | ps5-opengl | v1.0.2 | 最新 | OpenGL 4.6 SDK |
-| ShadowMountPlus | 1.7beta12 | 最新 release | 存储挂载，必需 |
+| ShadowMountPlus | 1.7beta12 | 保持原版 | 外部挂载工具，上游已发布 1.17beta13b |
 | ps5-native-app-boilerplate | `dd44bbdc`（2026-09-29） | 固定 | 内含 Payload SDK v0.42 |
 | ps5-homebrew-ui | `aed286b8` | 固定 | 仅取主题、字体和音频文件 |
 | HarfBuzz | 15.2.0 | 最新 | 启动器非拉丁文字整形 |

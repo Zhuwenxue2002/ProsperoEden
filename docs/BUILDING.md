@@ -48,7 +48,7 @@ Downloads are cached in `~/.cache/prosperoeden-deps` (`PROSPEROEDEN_DEPS_CACHE`)
 
 Inside this repository, in `.deps/`:
 
-- **Eden** at commit `fee2923fab92e79547a3e7a0eeca8516b44ba0a7` (GitHub mirror archive), with
+- **Eden** at commit `db6678994b3e10eba37c7d7b39601c7224f966c1` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. `tools/deps.py` checks the
   commit, saved archive, extracted path and digest against `UPSTREAM.json`. See the
   [glue maintenance guide](GLUE_MODERNIZATION.md) for the upgrade checklist. The PS5 frontend in
