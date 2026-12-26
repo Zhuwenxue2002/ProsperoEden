@@ -415,26 +415,26 @@ bool HandleGuestWriteFault(void* fault) noexcept {
     }
     SparseRange* const range = WriteRangeOf(address);
     if (range == nullptr) return false;
-    // The same address faulting again and again is not a slot to promote but a real fault.
-    static thread_local std::uintptr_t last = 0;
-    static thread_local unsigned repeats = 0;
-    repeats = address == last ? repeats + 1 : 1;
-    last = address;
-    if (repeats > 16) {
-        repeats = 0;
-        return false;
-    }
     counters.faults.fetch_add(1, std::memory_order_relaxed);
     const std::size_t slot = (address - range->begin.load(std::memory_order_relaxed)) / SparseSlot;
     const bool waited = LockSlot(*range, slot, true);
     const std::uint8_t state = SlotState(*range, slot);
-    if (waited) {
-        // Someone changed the slot meanwhile (or is mapping it again): the access may now succeed,
-        // and a read must never make a Fine slot whole. It faults again if it was a write.
+    // A reclaimed slot can legitimately fault at the same address on every reuse.
+    // Bound only retries where this handler leaves the mapping unchanged.
+    static thread_local std::uintptr_t last = 0;
+    static thread_local unsigned retries = 0;
+    if (waited || state == SlotOwn) {
+        // After contention retry first: a read must never make a Fine slot whole.
         UnlockSlot(*range, slot, state);
+        retries = address == last ? retries + 1 : 1;
+        last = address;
+        if (retries > 16) {
+            retries = 0;
+            return false;
+        }
         return true;
     }
-    bool ok = true;
+    bool ok = false;
     if (state == SlotFine) {
         ok = PromoteFine(*range, slot);
     } else if (state == SlotZero) {
@@ -444,6 +444,7 @@ bool HandleGuestWriteFault(void* fault) noexcept {
         ok = PromoteShared(*range, slot);
     }
     UnlockSlot(*range, slot, ok ? SlotOwn : state);
+    retries = 0;
     if (!ok) {
         counters.failures.fetch_add(1, std::memory_order_relaxed);
         Note("EDEN_CRAM out of memory: a written slot of the guest's memory found no block\n");
