@@ -197,6 +197,17 @@ def fetch_git(item):
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=staging, text=True).strip()
         if head != item['commit']:
             fail(f'{item["name"]}: fetched {head}, pinned {item["commit"]}')
+        # Both native setup scripts verify their cached archive before unpacking.
+        # Seed fresh checkouts from the official release because the zlib.net
+        # fossils URL returned different bytes on GitHub Actions.
+        if item.get('cache_native_zlib'):
+            zlib = MANIFEST['native_zlib']
+            name = zlib['url'].rsplit('/', 1)[-1]
+            algorithm, expected = pinned_hash(zlib)
+            archive = download(zlib['url'], algorithm, expected, name)
+            target = staging / '.deps/native/zlib' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive, target)
         staging.rename(path)
     if 'setup' in item and not (path / item['setup_creates']).exists():
         print(f'deps: setting up {item["name"]}: {" ".join(item["setup"])}', flush=True)
