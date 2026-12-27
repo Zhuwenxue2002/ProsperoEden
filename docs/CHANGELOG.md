@@ -2,6 +2,15 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.009
+
+Beta 8 updates the Eden core to `db667899` (L8) and PS5_Mesa to `25771336`. PS5 hardware validation is pending.
+
+- **LSFG 4 (PE)** is available alongside **LSFG (Eden)** and **MihawkGen** under **Settings > Video > Frame generation** and in per-game settings. Existing selections are preserved. The new method uses fixed 2× generation. For a first test, try a steady 30 FPS game on a 60 Hz display.
+- LSFG 4 (PE) requires your own `Lossless.dll` from Lossless Scaling 3.3 (file version `3.3.0.0`) at `/data/prosperoeden/user/lossless/Lossless.dll`. Both LSFG methods use this path. Back up your existing DLL before replacing it with the game closed.
+- Fixed MihawkGen frame history and Vulkan synchronization. Both fixed 2× methods report GPU timings when detailed logging and GPU timestamps are available.
+- Limited repeated CRAM fault retries when the handler leaves the memory mapping unchanged.
+
 ## v1.005.008
 
 Beta 7 updates the Eden core to `fee2923f` (L7). PS5 hardware validation is pending.

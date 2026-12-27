@@ -12,7 +12,7 @@
 
 **ProsperoEden is an unofficial PlayStation 5 port of [Eden](https://github.com/eden-emulator/mirror)** - an accurate, high-performance emulator. All credit for the emulator core belongs to the Eden project and its contributors. ProsperoEden is not affiliated with or endorsed by the Eden team or Sony.
 
-The current test release is **v1.005.008 (Beta 7)** for PS5 testing of the L7 rebuild. The current stable release is **v1.005.001**. Compatibility and performance vary by game. See the [changelog](docs/CHANGELOG.md#v1005008).
+The current test release is **v1.005.009 (Beta 8)** for PS5 testing of the L8 update and LSFG 4 (PE) frame generation. The current stable release is **v1.005.001**. Compatibility and performance vary by game. See the [changelog](docs/CHANGELOG.md#v1005009).
 
 ## Source code
 
