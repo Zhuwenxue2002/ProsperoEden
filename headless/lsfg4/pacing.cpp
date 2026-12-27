@@ -73,10 +73,36 @@ bool Lsfg4Pacer::Cooling(Clock::time_point now) {
     return true;
 }
 
+void Lsfg4Pacer::TraceFrame(bool storage, bool room, bool presented) {
+    auto& t = trace_;
+    const auto now = Clock::now();
+    if (!t.frames) t.start = now;
+    ++t.frames;
+    t.no_storage += !storage;
+    t.no_room += !room;
+    t.presented += presented;
+    const double elapsed = std::chrono::duration<double>(now - t.start).count();
+    if (elapsed < 5.0) return;
+    char line[640];
+    std::snprintf(line, sizeof(line),
+        "LSFG 4 diag %.2fs: inputs=%u no_storage=%u no_extra_slot=%u samples=%u "
+        "capture=%u generated_presents=%u window=%u/8 tick=%llu delta=%llu "
+        "display=%.2fHz guest=%.2fHz max_gap=%.1fms resets=%u "
+        "output_change=%u guest_change=%u skip_change=%u invalid_rate=%u "
+        "zero_ticks=%u jump_ticks=%u long_gap=%u",
+        elapsed, t.frames, t.no_storage, t.no_room, t.samples, t.captures, t.presented,
+        count_, static_cast<unsigned long long>(tick_), static_cast<unsigned long long>(t.delta),
+        output_ / 1000.0, game_ / 1000.0, t.longest_ms, t.resets,
+        t.output_change, t.game_change, t.skips, t.invalid, t.zero, t.jump, t.gap);
+    Report("framegen", line);
+    t = {};
+}
+
 bool Lsfg4Pacer::Capture() {
     // Wall time only detects pauses. Measure cadence in guest VI ticks so
     // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
     const auto now = Clock::now();
+    const bool first = last_ == Clock::time_point{};
     const double seconds = std::chrono::duration<double>(now - last_).count();
     last_ = now;
     const int output = Display::output_millihertz.load(std::memory_order_relaxed);
@@ -84,10 +110,23 @@ bool Lsfg4Pacer::Capture() {
     const auto ticks = tick - tick_;
     tick_ = tick;
     const auto skipped = Display::skipped_frames.load(std::memory_order_relaxed);
+    ++trace_.samples;
+    trace_.delta = ticks;
+    if (!first) trace_.longest_ms = std::max(trace_.longest_ms, seconds * 1000.0);
     if (output != output_ || game != game_ || skipped != skipped_ || output <= 0 ||
         game <= 0 || ticks == 0 || ticks > 8 || seconds > 8.0 / 60.0) {
         Select(Mode::Warming, 0);
+        auto trace = trace_;
+        ++trace.resets;
+        trace.output_change += output != output_;
+        trace.game_change += game != game_;
+        trace.skips += skipped != skipped_;
+        trace.invalid += output <= 0 || game <= 0;
+        trace.zero += ticks == 0;
+        trace.jump += ticks > 8;
+        trace.gap += !first && seconds > 8.0 / 60.0;
         *this = {};
+        trace_ = trace;
         last_ = now;
         tick_ = tick;
         output_ = output;
@@ -120,6 +159,7 @@ bool Lsfg4Pacer::Capture() {
     if (steady < (active ? 6 : 7) || ticks != sorted[4])
         return Select(Mode::Unsteady, refreshes);
     generated_ |= active; // the first eligible input only seeds history
+    ++trace_.captures;
     return Select(Mode::Active, refreshes);
 }
 

@@ -46,6 +46,9 @@ public:
     void Destroy();
 
     bool ShouldCapture();
+    void TraceLsfg4(bool storage, bool room, bool presented) {
+        pacer_.TraceFrame(storage, room, presented);
+    }
 
     // Captured by value when queueing work. Only the private history survives presentation.
     struct Picture {
