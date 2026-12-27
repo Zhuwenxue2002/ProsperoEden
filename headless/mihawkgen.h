@@ -45,7 +45,7 @@ public:
     bool LoadWeightsFromFile(const char* path);
     void Destroy();
 
-    bool ShouldCapture();
+    bool ShouldCapture(Display::CompositeStamp stamp);
     void TraceLsfg4(bool storage, bool room, bool presented) {
         pacer_.TraceFrame(storage, room, presented);
     }

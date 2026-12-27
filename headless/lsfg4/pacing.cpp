@@ -89,16 +89,17 @@ void Lsfg4Pacer::TraceFrame(bool storage, bool room, bool presented) {
         "capture=%u generated_presents=%u window=%u/8 tick=%llu delta=%llu "
         "display=%.2fHz guest=%.2fHz max_gap=%.1fms resets=%u "
         "output_change=%u guest_change=%u skip_change=%u invalid_rate=%u "
-        "zero_ticks=%u jump_ticks=%u long_gap=%u",
+        "zero_ticks=%u jump_ticks=%u long_gap=%u vi_now=%llu",
         elapsed, t.frames, t.no_storage, t.no_room, t.samples, t.captures, t.presented,
         count_, static_cast<unsigned long long>(tick_), static_cast<unsigned long long>(t.delta),
         output_ / 1000.0, game_ / 1000.0, t.longest_ms, t.resets,
-        t.output_change, t.game_change, t.skips, t.invalid, t.zero, t.jump, t.gap);
+        t.output_change, t.game_change, t.skips, t.invalid, t.zero, t.jump, t.gap,
+        static_cast<unsigned long long>(Display::vi_tick.load(std::memory_order_relaxed)));
     Report("framegen", line);
     t = {};
 }
 
-bool Lsfg4Pacer::Capture() {
+bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
     // Wall time only detects pauses. Measure cadence in guest VI ticks so
     // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
     const auto now = Clock::now();
@@ -106,7 +107,7 @@ bool Lsfg4Pacer::Capture() {
     const double seconds = std::chrono::duration<double>(now - last_).count();
     last_ = now;
     const int output = Display::output_millihertz.load(std::memory_order_relaxed);
-    const auto [tick, game] = Display::composite_stamp;
+    const auto [tick, game] = stamp;
     const auto ticks = tick - tick_;
     tick_ = tick;
     const auto skipped = Display::skipped_frames.load(std::memory_order_relaxed);

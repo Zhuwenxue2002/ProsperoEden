@@ -39,7 +39,7 @@
         }
         // No history allocation while the compiler is running, after a failed
         // build, or until the display can fit a second present.
-        bool capture = mihawkgen_.ShouldCapture();
+        bool capture = mihawkgen_.ShouldCapture(Eden::Display::CurrentCompositeStamp());
         if (capture && !mihawk_history_view) {
             try {
                 mihawk_history = memory_allocator.CreateImage({
