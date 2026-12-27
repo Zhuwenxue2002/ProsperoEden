@@ -75,6 +75,7 @@
             work.extent = extent;
             work.history = {*mihawk_history, *mihawk_history_view};
             work.current = {*frame->image, *frame->image_view};
+            work.raw_current = *frame->storage_view;
             Frame* generated = nullptr;
             if (mihawk_warm) {
                 // All slots share the same storage capability. PrepareFrame requests a storage view.

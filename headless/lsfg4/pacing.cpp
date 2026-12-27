@@ -89,20 +89,22 @@ void Lsfg4Pacer::TraceFrame(bool storage, bool room, bool presented) {
         "capture=%u generated_presents=%u window=%u/8 tick=%llu delta=%llu "
         "display=%.2fHz guest=%.2fHz max_gap=%.1fms resets=%u "
         "output_change=%u guest_change=%u skip_change=%u invalid_rate=%u "
-        "zero_ticks=%u jump_ticks=%u long_gap=%u vi_now=%llu",
+        "zero_ticks=%u jump_ticks=%u long_gap=%u vi_now=%llu cadence_breaks=%u held_inputs=%u",
         elapsed, t.frames, t.no_storage, t.no_room, t.samples, t.captures, t.presented,
         count_, static_cast<unsigned long long>(tick_), static_cast<unsigned long long>(t.delta),
         output_ / 1000.0, game_ / 1000.0, t.longest_ms, t.resets,
         t.output_change, t.game_change, t.skips, t.invalid, t.zero, t.jump, t.gap,
-        static_cast<unsigned long long>(Display::vi_tick.load(std::memory_order_relaxed)));
+        static_cast<unsigned long long>(Display::vi_tick.load(std::memory_order_relaxed)),
+        t.breaks, t.holds);
     Report("framegen", line);
     t = {};
 }
 
 bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
-    // Wall time only detects pauses. Measure cadence in guest VI ticks so
+    // Wall time only vetoes interpolation. Measure cadence in guest VI ticks so
     // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
     const auto now = Clock::now();
+    constexpr auto recovery = std::chrono::seconds(2);
     const bool first = last_ == Clock::time_point{};
     const double seconds = std::chrono::duration<double>(now - last_).count();
     last_ = now;
@@ -128,6 +130,7 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
         trace.gap += !first && seconds > 8.0 / 60.0;
         *this = {};
         trace_ = trace;
+        stable_after_ = now + recovery;
         last_ = now;
         tick_ = tick;
         output_ = output;
@@ -137,29 +140,29 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
         return false;
     }
     if (Cooling(now)) {
-        count_ = cursor_ = 0;
+        count_ = 0;
+        stable_after_ = now + recovery;
         return Select(Mode::Cooling, 0);
     }
 
-    intervals_[cursor_] = static_cast<unsigned>(ticks);
-    cursor_ = (cursor_ + 1) % intervals_.size();
-    if (count_ < intervals_.size()) ++count_;
-    if (count_ < intervals_.size()) return false;
-
-    auto sorted = intervals_;
-    std::sort(sorted.begin(), sorted.end());
-    const double median = (sorted[3] + sorted[4]) * 0.5;
-    const double ratio = static_cast<double>(output) / game;
-    const double refreshes = median * ratio;
-    const bool active = mode_ == Mode::Active;
-    // Like PS5SXP, allow rounding for 59.94/119.88 Hz and never spend two
-    // refreshes on a single short interval, even if the median still fits.
-    if (refreshes < (active ? 1.6 : 1.97) || ticks * ratio < 1.97)
+    // A missed VI or a stall invalidates the frame pair immediately. Do not
+    // bounce back to 2x after a handful of good frames in a loading sequence.
+    const double expected = 1000.0 * ticks / game;
+    if ((count_ && ticks != interval_) || seconds > expected * 1.65) {
+        ++trace_.breaks;
+        stable_after_ = now + recovery;
+        count_ = 0;
+        return Select(Mode::Unsteady, ticks * static_cast<double>(output) / game);
+    }
+    if (now < stable_after_) ++trace_.holds;
+    interval_ = static_cast<unsigned>(ticks);
+    if (count_ < 8) ++count_;
+    if (count_ < 8 || now < stable_after_) return false;
+    const double refreshes = ticks * static_cast<double>(output) / game;
+    // Allow rounding for 59.94/119.88 Hz.
+    if (refreshes < 1.97)
         return Select(Mode::NoRoom, refreshes);
-    const auto steady = std::count(sorted.begin(), sorted.end(), sorted[4]);
-    if (steady < (active ? 6 : 7) || ticks != sorted[4])
-        return Select(Mode::Unsteady, refreshes);
-    generated_ |= active; // the first eligible input only seeds history
+    generated_ |= mode_ == Mode::Active; // first eligible input seeds history
     ++trace_.captures;
     return Select(Mode::Active, refreshes);
 }

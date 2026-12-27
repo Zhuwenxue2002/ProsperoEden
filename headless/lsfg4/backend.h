@@ -20,7 +20,7 @@ public:
     bool Ready() const { return state_ != nullptr; }
     void ResetHistory();
     void Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
-                VkImageView current, VkImageView output);
+                VkImageView current, VkImageView output, VkImageView raw_current);
 
 private:
     struct State;

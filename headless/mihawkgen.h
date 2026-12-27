@@ -59,6 +59,7 @@ public:
         VkExtent2D extent;
         Picture history;
         Picture current;
+        VkImageView raw_current;
         Picture output; // Empty on the first frame, which only seeds history.
         VkRect2D overlay; // Restore the launcher's own text from the real frame.
         uint32_t slot;

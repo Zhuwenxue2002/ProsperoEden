@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+layout(local_size_x=16, local_size_y=8) in;
+layout(binding=100) uniform sampler edge;
+layout(binding=200) uniform texture2D decision;
+layout(binding=201) uniform texture2D realFrame;
+layout(binding=300) uniform writeonly image2D madeFrame;
+
+void main() {
+    if (texelFetch(sampler2D(decision, edge), ivec2(0), 0).r < 0.5) return;
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, textureSize(sampler2D(realFrame, edge), 0)))) return;
+    imageStore(madeFrame, p, texelFetch(sampler2D(realFrame, edge), p, 0));
+}

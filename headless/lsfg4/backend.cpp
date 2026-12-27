@@ -5,6 +5,7 @@
 #include "diagnostics.h"
 #include "dxbc_spirv.h"
 #include "lsfg4_chain.h"
+#include "lsfg4_guard.h"
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +38,8 @@ constexpr auto transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
 constexpr auto general = VK_IMAGE_LAYOUT_GENERAL;
 constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 constexpr auto unlimited = std::numeric_limits<int>::max();
+constexpr size_t check_pair = std::size(lsfg4::kShapes);
+constexpr size_t repeat_real = check_pair + 1;
 
 struct Program {
     VkDescriptorSetLayout bindings{};
@@ -91,7 +94,7 @@ struct Lsfg4::State {
     VkDeviceSize stride{};
     VkSampler black{}, edge{};
     VkDescriptorPool pool{};
-    Program programs[std::size(lsfg4::kShapes)]{};
+    Program programs[repeat_real + 1]{};
     lsfg4::Chain chain;
     std::vector<Pass> passes;
     std::vector<Image> images;
@@ -105,6 +108,7 @@ struct Lsfg4::State {
 
     ~State();
     bool makePrograms(const Lsfg4Resources& resources, const std::atomic<bool>& stop);
+    bool buildPipeline(Program& p, const uint32_t* words, size_t bytes);
     bool schedule();
     bool allocate(VkDeviceSize bytes, uint32_t types, VkDeviceMemory& out);
     bool makeImages();
@@ -113,7 +117,7 @@ struct Lsfg4::State {
                   VkImageView previous, VkImageView current, VkImageView output);
     void initialize(VkCommandBuffer cmd);
     void dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
-                  VkImageView current, VkImageView output, bool features_only);
+                  VkImageView current, VkImageView output, bool features_only, VkImageView raw_current);
 };
 
 Lsfg4::State::~State() {
@@ -144,7 +148,7 @@ bool Lsfg4::State::makePrograms(const Lsfg4Resources& resources, const std::atom
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (!createHandle(edge, vkCreateSampler, device, sampler)) return false;
 
-    for (size_t i = 0; i < std::size(programs); ++i) {
+    for (size_t i = 0; i < std::size(lsfg4::kShapes); ++i) {
         if (stop.load(std::memory_order_relaxed)) return false;
         auto& p = programs[i];
         const auto& shape = lsfg4::kShapes[i];
@@ -169,35 +173,49 @@ bool Lsfg4::State::makePrograms(const Lsfg4Resources& resources, const std::atom
             p.entries.push_back({200 + n, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stage, nullptr});
         for (auto n : info.uavs)
             p.entries.push_back({300 + n, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stage, nullptr});
-        if (p.entries.size() > max_bindings) return false;
-        VkDescriptorSetLayoutCreateInfo bindings{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        bindings.bindingCount = static_cast<uint32_t>(p.entries.size());
-        bindings.pBindings = p.entries.data();
-        if (!createHandle(p.bindings, vkCreateDescriptorSetLayout, device, bindings)) return false;
-        VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layout.setLayoutCount = 1;
-        layout.pSetLayouts = &p.bindings;
-        if (!createHandle(p.layout, vkCreatePipelineLayout, device, layout)) return false;
-        VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        shader.pCode = code.data();
-        shader.codeSize = code.size() * sizeof(uint32_t);
-        VkShaderModule module{};
-        if (!createHandle(module, vkCreateShaderModule, device, shader)) return false;
-        VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipeline.layout = p.layout;
-        pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        pipeline.stage.stage = stage;
-        pipeline.stage.module = module;
-        pipeline.stage.pName = "main";
-        VkPipeline created{};
-        const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &created);
-        vkDestroyShaderModule(device, module, nullptr);
-        if (result != VK_SUCCESS) {
+        if (!buildPipeline(p, code.data(), code.size() * sizeof(uint32_t))) {
             Report("framegen", ("LSFG 4: pipeline failed at " + std::to_string(shape.id)).c_str());
             return false;
         }
-        p.pipeline = created;
     }
+    for (size_t i : {check_pair, repeat_real}) {
+        auto& p = programs[i];
+        constexpr auto stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        p.entries.push_back({100, VK_DESCRIPTOR_TYPE_SAMPLER, 1, stage, &edge});
+        for (uint32_t n = 0; n < (i == check_pair ? 3u : 2u); ++n)
+            p.entries.push_back({200 + n, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stage, nullptr});
+        p.entries.push_back({300, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stage, nullptr});
+    }
+    return buildPipeline(programs[check_pair], PE_CHECK_PAIR_SPV, sizeof(PE_CHECK_PAIR_SPV)) &&
+           buildPipeline(programs[repeat_real], PE_REPEAT_REAL_SPV, sizeof(PE_REPEAT_REAL_SPV));
+}
+
+bool Lsfg4::State::buildPipeline(Program& p, const uint32_t* words, size_t bytes) {
+    if (p.entries.size() > max_bindings) return false;
+    VkDescriptorSetLayoutCreateInfo bindings{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    bindings.bindingCount = static_cast<uint32_t>(p.entries.size());
+    bindings.pBindings = p.entries.data();
+    if (!createHandle(p.bindings, vkCreateDescriptorSetLayout, device, bindings)) return false;
+    VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &p.bindings;
+    if (!createHandle(p.layout, vkCreatePipelineLayout, device, layout)) return false;
+    VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    shader.pCode = words;
+    shader.codeSize = bytes;
+    VkShaderModule module{};
+    if (!createHandle(module, vkCreateShaderModule, device, shader)) return false;
+    VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    pipeline.layout = p.layout;
+    pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipeline.stage.module = module;
+    pipeline.stage.pName = "main";
+    VkPipeline created{};
+    const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &created);
+    vkDestroyShaderModule(device, module, nullptr);
+    if (result != VK_SUCCESS) return false;
+    p.pipeline = created;
     return true;
 }
 
@@ -228,8 +246,8 @@ bool Lsfg4::State::schedule() {
         for (const auto& input : step.in)
             if (input.picture >= 0) until[input.picture] = std::max(until[input.picture], groups[index]);
         size_t program = 0;
-        while (program < std::size(programs) && lsfg4::kShapes[program].id != step.shader) ++program;
-        if (program == std::size(programs)) return false;
+        while (program < std::size(lsfg4::kShapes) && lsfg4::kShapes[program].id != step.shader) ++program;
+        if (program == std::size(lsfg4::kShapes)) return false;
         const auto& shape = lsfg4::kShapes[program];
         if (step.in.size() != shape.reads || step.out.size() != shape.writes ||
             bool(step.constants) != bool(shape.constants)) return false;
@@ -258,6 +276,18 @@ bool Lsfg4::State::schedule() {
         if (it == images.end()) images.push_back({pic, until[index]});
         else it->until = until[index];
     }
+    // A private one-texel decision, never aliased with scratch or recurrent
+    // features. Separate groups order the generated write, check and fallback.
+    const int decision = static_cast<int>(chain.pictures.size());
+    chain.pictures.emplace_back();
+    slots.push_back(images.size());
+    images.push_back({chain.pictures.back(), unlimited});
+    const int group = passes.back().group;
+    chain.steps.push_back({0, 0, {{lsfg4::kBefore}, {lsfg4::kNow}, {lsfg4::kMade}}, {decision}});
+    passes.push_back({check_pair, group + 1, true, {}});
+    chain.steps.push_back({0, 0, {{decision}, {lsfg4::kNow}}, {lsfg4::kMade},
+                           {(chain.width + 15) / 16, (chain.height + 7) / 8}});
+    passes.push_back({repeat_real, group + 2, true, {}});
     return true;
 }
 
@@ -424,7 +454,7 @@ void Lsfg4::State::writeSet(size_t index, VkDescriptorSet set, uint32_t current_
 }
 
 void Lsfg4::State::dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
-                           VkImageView current, VkImageView output, bool features_only) {
+                           VkImageView current, VkImageView output, bool features_only, VkImageView raw_current) {
     int group = -1;
     VkPipeline bound{};
     for (size_t i = 0; i < passes.size(); ++i) {
@@ -438,7 +468,10 @@ void Lsfg4::State::dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView prev
         const auto& program = programs[pass.program];
         const auto set = pass.external ? pass.sets[2 * slot + unsigned(features_only)]
                                        : pass.sets[parity];
-        if (pass.external) writeSet(i, set, parity, previous, current, output);
+        // Copy through matching storage formats even if the display view
+        // swaps R and B. Use the normal sampled views for motion estimation.
+        if (pass.external)
+            writeSet(i, set, parity, previous, pass.program == repeat_real ? raw_current : current, output);
         if (program.pipeline != bound) {
             bound = program.pipeline;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bound);
@@ -471,7 +504,7 @@ struct Lsfg4::Builder {
                     std::chrono::steady_clock::now() - start).count();
                 char line[192];
                 std::snprintf(line, sizeof(line),
-                    "LSFG 4: setup %lld ms, %zu passes, %zu images, %.1f MiB scratch and features",
+                    "LSFG 4: setup %lld ms, scene guard on, %zu passes, %zu images, %.1f MiB scratch and features",
                     static_cast<long long>(ms), job.result->passes.size(), job.result->images.size(),
                     job.result->image_bytes / 1048576.0);
                 Report("framegen", line);
@@ -574,7 +607,7 @@ void Lsfg4::ResetHistory() {
 }
 
 void Lsfg4::Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
-                   VkImageView current, VkImageView output) {
+                   VkImageView current, VkImageView output, VkImageView raw_current) {
     if (state_->first) {
         // The shared presenter's first frame only seeds history. On the first
         // generated frame compute both feature sets, with separate descriptors.
@@ -582,10 +615,10 @@ void Lsfg4::Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
         state_->first = false;
     }
     if (state_->seed) {
-        state_->dispatch(cmd, slot, previous, previous, output, true);
+        state_->dispatch(cmd, slot, previous, previous, output, true, raw_current);
         state_->seed = false;
     }
-    state_->dispatch(cmd, slot, previous, current, output, false);
+    state_->dispatch(cmd, slot, previous, current, output, false, raw_current);
 }
 
 } // namespace Eden
