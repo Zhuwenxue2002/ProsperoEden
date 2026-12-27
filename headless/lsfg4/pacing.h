@@ -3,7 +3,6 @@
 
 #include "../display_refresh.h"
 
-#include <array>
 #include <chrono>
 #include <cstdint>
 
@@ -22,14 +21,14 @@ private:
 
     bool Cooling(Clock::time_point now);
     Clock::time_point last_{}, resume_{}, floor_until_{};
+    Clock::time_point stable_after_{};
     unsigned speed_sample_{}, slow_{}, pause_seconds_{10};
     double floor_{95}, slow_sum_{}, paused_sum_{};
     unsigned paused_samples_{};
     bool generated_{};
 
     std::uint64_t tick_{};
-    std::array<unsigned, 8> intervals_{};
-    unsigned count_{}, cursor_{}, skipped_{};
+    unsigned interval_{}, count_{}, skipped_{};
     int output_{}, game_{};
     Mode mode_ = Mode::Warming;
 
@@ -38,6 +37,7 @@ private:
         Clock::time_point start{};
         unsigned frames{}, no_storage{}, no_room{}, samples{}, resets{}, captures{}, presented{};
         unsigned output_change{}, game_change{}, skips{}, invalid{}, zero{}, jump{}, gap{};
+        unsigned holds{}, breaks{};
         std::uint64_t delta{};
         double longest_ms{};
     } trace_;

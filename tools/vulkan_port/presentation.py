@@ -186,17 +186,24 @@ void PresentVulkanLoading(VideoCore::RendererBase& renderer) {
 
 
 def hud_shaders(port: Port):
+    compile_shaders(port, [('vulkan_hud.vert', 'EDEN_HUD_VERT'), ('vulkan_hud.frag', 'EDEN_HUD_FRAG')],
+                    'vulkan_hud_shaders.h')
+    compile_shaders(port, [('lsfg4/check_pair.comp', 'PE_CHECK_PAIR'),
+                           ('lsfg4/repeat_real.comp', 'PE_REPEAT_REAL')], 'lsfg4_guard.h')
+
+
+def compile_shaders(port: Port, sources, header):
     shader_header = '#pragma once\n#include <cstdint>\n'
-    for stage in ('vert', 'frag'):
-        binary = port.output / f'vulkan_hud.{stage}.spv'
+    for source, name in sources:
+        binary = port.output / (source.split('/')[-1] + '.spv')
         subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.0',
-                        '-o', str(binary), str(port.headless / f'vulkan_hud.{stage}')], check=True)
+                        '-o', str(binary), str(port.headless / source)], check=True)
         subprocess.run(['spirv-val', '--target-env', 'vulkan1.0', str(binary)], check=True)
         data = binary.read_bytes()
         words = struct.unpack('<' + 'I' * (len(data) // 4), data)
-        shader_header += f'inline constexpr uint32_t EDEN_HUD_{stage.upper()}_SPV[] = {{\n'
+        shader_header += f'inline constexpr uint32_t {name}_SPV[] = {{\n'
         shader_header += ','.join(hex(word) for word in words) + '\n};\n'
-    port.write('vulkan_hud_shaders.h', shader_header)
+    port.write(header, shader_header)
 
 
 def frame_generation(port: Port):
