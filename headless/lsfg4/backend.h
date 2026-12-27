@@ -7,21 +7,25 @@
 
 namespace Eden {
 
-// Called from the fixed 2x presenter after volk has loaded the logical device.
-// Input views are sampled, the output is a storage view in GENERAL.
+// Start after volk has loaded the logical device. Only the renderer polls the
+// builder. The scheduler sees the finished state until Finish() and Destroy().
 class Lsfg4 {
 public:
     Lsfg4();
     ~Lsfg4();
-    bool Create(VkPhysicalDevice physical, VkDevice device, VkExtent2D extent, uint32_t slots,
-                const Lsfg4Resources& resources);
+    bool Start(VkPhysicalDevice physical, VkDevice device, VkExtent2D extent, uint32_t slots,
+               std::shared_ptr<const Lsfg4Resources> resources);
     void Destroy();
+    bool Poll();
     bool Ready() const { return state_ != nullptr; }
+    void ResetHistory();
     void Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
                 VkImageView current, VkImageView output);
 
 private:
     struct State;
+    struct Builder;
+    std::unique_ptr<Builder> builder_;
     std::unique_ptr<State> state_;
 };
 

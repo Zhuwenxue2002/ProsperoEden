@@ -6,13 +6,15 @@
 
 #include "lsfg4/resources.h"
 #include <atomic>
+#include <memory>
 #include <string>
 
 namespace Eden::MihawkGenBridge {
 
-inline std::atomic<bool> active{false};
-inline bool lsfg4 = false;
-inline Lsfg4Resources resources;
+// Keep a failed PE selection out of Eden's eager DLL loader.
+enum class Route { EdenLsfg, Fixed, Off };
+inline std::atomic<Route> route{Route::Off};
+inline std::shared_ptr<const Lsfg4Resources> resources;
 inline std::string weights_path;
 inline bool timing = false;
 

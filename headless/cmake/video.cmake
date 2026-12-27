@@ -330,6 +330,20 @@ ${dma_count_word}
             gpu_source "${gpu_source}")
     endif()
 endif()
+if(PS5_NATIVE AND EDEN_PS5_VULKAN)
+    # Carry the source clock through both RequestComposite paths. Sampling it
+    # at presentation would include VI periods elapsed waiting on guest fences.
+    string(PREPEND gpu_source "#include \"${EDEN_PORT_DIR}/display_refresh.h\"\n")
+    eden_replace_exact(gpu_source gpu.cpp 1
+        "composite_fences = std::move(fences)] {"
+        "composite_fences = std::move(fences), pe_stamp = ::Eden::Display::StampComposite()] {")
+    eden_replace_exact(gpu_source gpu.cpp 1
+        "[this, current_request_counter, composite_layers]() {"
+        "[this, current_request_counter, composite_layers, pe_stamp]() {")
+    eden_replace_exact(gpu_source gpu.cpp 2
+        "                    renderer->Composite(composite_layers);"
+        "                    ::Eden::Display::composite_stamp = pe_stamp;\n                    renderer->Composite(composite_layers);")
+endif()
 write_derived("${PORT_BUILD_DIR}/gpu.cpp" "${gpu_source}")
 eden_source_override(video_core gpu.cpp "${PORT_BUILD_DIR}/gpu.cpp")
 if(EDEN_DEV_PROFILE)

@@ -5,58 +5,30 @@
 #include "diagnostics.h"
 #include "dxbc_spirv.h"
 #include "lsfg4_chain.h"
-#include "update_check/self_update_sha256.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <exception>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <numeric>
+#include <pthread.h>
 #include <string>
 
 namespace Eden {
 namespace {
 
-// PS5SXP LsfgShaders.cpp, Copyright (C) 2026 swordpdf, GPL-3.0-or-later.
-// SHA-256 of each supported DXBC resource in Lossless.dll 3.3.0.0.
-// Check before translating. The absence of a separate HUD omits 427..431.
-constexpr const char* digests[] = {
-    "55b499cf673031430f53e05bffc54c0b6cff47bc14161e47b4c86c3f2f509652", // 401
-    "c90e8da0ce7053c306785358638134d5e7d9b89d334c8c95af72fc547eb169e3", // 402
-    "36a7649a3d8f87a1f2cb3165b0336a775e7fdf24a393400783196b9cf517d366", // 403
-    "8e3c2b03bacc9722ea049108154b733b44746ba1e158da4c6a0109df8b05d8a9", // 404
-    "5eab20e7940fef0ad155acae7f61c23b6d0939a1571caefe65ed620a2fb352a6", // 405
-    "0ac7f43b1cd6aa2e532af807a52cfadd6011a34a751d507a9f8396fabecca008", // 406
-    "43b332d4043c1de360d61e76b10a03ca72f05723bd4e88c9a19113eeff9bdc3d", // 407
-    "4c37e80a4927a9208f680c5ed94bd227da60102f9bebb639e9db44ef2cb2b07f", // 408
-    "8514573c6508c315828ba72289fbcc3b0edc5e345355e5aea8ac07224e8cf7ee", // 409
-    "36568964532d1c0cffd7354a028da87231796d06810150a750774987a0e739c2", // 410
-    "046743052faaeba710454eb96ef9d7363367be32ff3cefcb3aad34e626b24580", // 411
-    "45762e02c08be969aeb5a5a048ead157ccfaf85e905baa03b2c60a09b101dc00", // 412
-    "148c26b6c321df77fadb4543cc14f99a3134f5066445d60cef689e2a7bdc19e0", // 413
-    "4c59e1d5b277ce2049822dcd0b924e7b4d93ba83b3208a5e63305145f61b7945", // 414
-    "06db879865f2bdb3cfaeb8e3aef797d7d8893e53590a3ce936b20cd53d5d3cf2", // 415
-    "56c419a4055a3b8a36ebaf1b69fa4c37f61e72b80ee777139d172e465ab55b5f", // 416
-    "56dc4b1552f346a3406afbbd141ba4c88350815d018530cb81deab933f6c78b4", // 417
-    "3a9861757d338780bf4df9dc34badaa97370912d0d1a59d50317975d18259503", // 418
-    "23a88e8614d5efa6bf359fcd4fd2a9a105b725764b343e54efd65517af729dfe", // 419
-    "331faac2d47a74afd856ac4dd6afde7f0633593945dbcd0f33096bb3a2bab979", // 420
-    "f2ded4dba82c87cc76e2698fe47ab079ed90e6ca8af67f4af939262bdeadd646", // 421
-    "b45a6b1ddfa890d7b78900ef3c055004594545fa7a9ed3945c4834bb8bd6ac7b", // 422
-    "cdd78184a6f044f36d4b5913e3d1582c11b0e3512743d160d5f63fb5df8287ee", // 423
-    "401832893d714e64aba5ed6256c8cb911645502f9cd996c85a11c9b5b8acb509", // 424
-    "0e8738ec99232ec70f62fab47151d301a7908a23ac83ae388972f76d2ec5fce4", // 425
-    "379b4b8db80ec031a6abb1c5d003f62df7a66b1869851b203495eb0ba9d6c6c6", // 426
-    "d4853d387c370dee2b3069bf4b9165f1054799dc5167323ab744b81c67a9e735", // 432
-};
-static_assert(std::size(digests) == std::size(lsfg4::kShapes));
-
-bool matches(const std::vector<uint8_t>& bytes, size_t index) {
-    self_update_sha256 hash{};
-    unsigned char digest[32];
-    self_update_sha256_start(&hash);
-    self_update_sha256_add(&hash, bytes.data(), bytes.size());
-    self_update_sha256_finish(&hash, digest);
-    return self_update_sha256_matches(digest, digests[index]);
+// Vulkan leaves most creation outputs undefined on failure. Only transfer a
+// successful handle into State, whose destructor also runs after partial setup.
+template <class Handle, class Function, class Info>
+bool createHandle(Handle& target, Function create, VkDevice device, const Info& info) {
+    Handle handle{};
+    if (create(device, &info, nullptr, &handle) != VK_SUCCESS) return false;
+    target = handle;
+    return true;
 }
 
 constexpr uint32_t max_bindings = 17;
@@ -123,13 +95,16 @@ struct Lsfg4::State {
     lsfg4::Chain chain;
     std::vector<Pass> passes;
     std::vector<Image> images;
+    std::vector<VkImageMemoryBarrier> barriers;
     std::vector<size_t> slots;
     float scale{};
     bool first = true;
+    bool seed = true;
+    VkDeviceSize image_bytes{};
     uint32_t parity{};
 
     ~State();
-    bool makePrograms(const Lsfg4Resources& resources);
+    bool makePrograms(const Lsfg4Resources& resources, const std::atomic<bool>& stop);
     bool schedule();
     bool allocate(VkDeviceSize bytes, uint32_t types, VkDeviceMemory& out);
     bool makeImages();
@@ -159,26 +134,18 @@ Lsfg4::State::~State() {
     vkFreeMemory(device, image_memory, nullptr);
 }
 
-bool Lsfg4::State::makePrograms(const Lsfg4Resources& resources) {
-    for (size_t i = 0; i < std::size(programs); ++i) {
-        const auto id = lsfg4::kShapes[i].id;
-        const auto it = resources.find(id);
-        if (it == resources.end() || !matches(it->second, i)) {
-            Report("framegen", ("LSFG 4: expected Lossless.dll 3.3.0.0, mismatch at " +
-                                std::to_string(id)).c_str());
-            return false;
-        }
-    }
+bool Lsfg4::State::makePrograms(const Lsfg4Resources& resources, const std::atomic<bool>& stop) {
     VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
     sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     sampler.maxLod = VK_LOD_CLAMP_NONE;
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-    if (vkCreateSampler(device, &sampler, nullptr, &black) != VK_SUCCESS) return false;
+    if (!createHandle(black, vkCreateSampler, device, sampler)) return false;
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &sampler, nullptr, &edge) != VK_SUCCESS) return false;
+    if (!createHandle(edge, vkCreateSampler, device, sampler)) return false;
 
     for (size_t i = 0; i < std::size(programs); ++i) {
+        if (stop.load(std::memory_order_relaxed)) return false;
         auto& p = programs[i];
         const auto& shape = lsfg4::kShapes[i];
         const auto& bytes = resources.at(shape.id);
@@ -206,28 +173,30 @@ bool Lsfg4::State::makePrograms(const Lsfg4Resources& resources) {
         VkDescriptorSetLayoutCreateInfo bindings{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings.bindingCount = static_cast<uint32_t>(p.entries.size());
         bindings.pBindings = p.entries.data();
-        if (vkCreateDescriptorSetLayout(device, &bindings, nullptr, &p.bindings) != VK_SUCCESS) return false;
+        if (!createHandle(p.bindings, vkCreateDescriptorSetLayout, device, bindings)) return false;
         VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layout.setLayoutCount = 1;
         layout.pSetLayouts = &p.bindings;
-        if (vkCreatePipelineLayout(device, &layout, nullptr, &p.layout) != VK_SUCCESS) return false;
+        if (!createHandle(p.layout, vkCreatePipelineLayout, device, layout)) return false;
         VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         shader.pCode = code.data();
         shader.codeSize = code.size() * sizeof(uint32_t);
         VkShaderModule module{};
-        if (vkCreateShaderModule(device, &shader, nullptr, &module) != VK_SUCCESS) return false;
+        if (!createHandle(module, vkCreateShaderModule, device, shader)) return false;
         VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         pipeline.layout = p.layout;
         pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         pipeline.stage.stage = stage;
         pipeline.stage.module = module;
         pipeline.stage.pName = "main";
-        const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &p.pipeline);
+        VkPipeline created{};
+        const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &created);
         vkDestroyShaderModule(device, module, nullptr);
         if (result != VK_SUCCESS) {
             Report("framegen", ("LSFG 4: pipeline failed at " + std::to_string(shape.id)).c_str());
             return false;
         }
+        p.pipeline = created;
     }
     return true;
 }
@@ -299,7 +268,7 @@ bool Lsfg4::State::allocate(VkDeviceSize bytes, uint32_t types, VkDeviceMemory& 
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = bytes;
         allocation.memoryTypeIndex = i;
-        return vkAllocateMemory(device, &allocation, nullptr, &out) == VK_SUCCESS;
+        return createHandle(out, vkAllocateMemory, device, allocation);
     }
     return false;
 }
@@ -316,13 +285,14 @@ bool Lsfg4::State::makeImages() {
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
         if (&i == &images.front()) image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateImage(device, &image, nullptr, &i.image) != VK_SUCCESS) return false;
+        if (!createHandle(i.image, vkCreateImage, device, image)) return false;
         VkMemoryRequirements req{};
         vkGetImageMemoryRequirements(device, i.image, &req);
         i.offset = (size + req.alignment - 1) & ~(req.alignment - 1);
         size = i.offset + req.size;
         types &= req.memoryTypeBits;
     }
+    image_bytes = size;
     if (!allocate(size, types, image_memory)) return false;
     for (auto& i : images) {
         if (vkBindImageMemory(device, i.image, image_memory, i.offset) != VK_SUCCESS) return false;
@@ -331,20 +301,10 @@ bool Lsfg4::State::makeImages() {
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = format(i.spec.format);
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(device, &view, nullptr, &i.view) != VK_SUCCESS) return false;
+        if (!createHandle(i.view, vkCreateImageView, device, view)) return false;
     }
-    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    buffer.size = stride * 2;
-    buffer.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if (vkCreateBuffer(device, &buffer, nullptr, &constants) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(device, constants, &req);
-    return allocate(req.size, req.memoryTypeBits, constants_memory) &&
-           vkBindBufferMemory(device, constants, constants_memory, 0) == VK_SUCCESS;
-}
-
-void Lsfg4::State::initialize(VkCommandBuffer cmd) {
-    std::vector<VkImageMemoryBarrier> barriers;
+    // Prepare transitions on the builder thread, outside command recording.
+    barriers.reserve(images.size());
     for (const auto& i : images) {
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -355,6 +315,17 @@ void Lsfg4::State::initialize(VkCommandBuffer cmd) {
         b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         barriers.push_back(b);
     }
+    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    buffer.size = stride * 2;
+    buffer.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!createHandle(constants, vkCreateBuffer, device, buffer)) return false;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device, constants, &req);
+    return allocate(req.size, req.memoryTypeBits, constants_memory) &&
+           vkBindBufferMemory(device, constants, constants_memory, 0) == VK_SUCCESS;
+}
+
+void Lsfg4::State::initialize(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute | transfer, 0,
                          0, nullptr, 0, nullptr, static_cast<uint32_t>(barriers.size()), barriers.data());
     const VkClearColorValue zero{};
@@ -371,14 +342,14 @@ void Lsfg4::State::initialize(VkCommandBuffer cmd) {
 }
 
 // Only shaders 401 and 404 touch frames from the presentation pool. Give them
-// one set per fenced output slot, plus a separate set for the first history read.
+// one set per fenced output slot, plus its own history set for restart after a gap.
 // All other sets are immutable, alternating with the two feature copies.
 bool Lsfg4::State::makeDescriptors(uint32_t count) {
     std::map<VkDescriptorType, uint32_t> totals;
     std::vector<VkDescriptorSetLayout> layouts;
     for (auto& pass : passes) {
         const auto& p = programs[pass.program];
-        const uint32_t copies = pass.external ? count + 1 : 2;
+        const uint32_t copies = pass.external ? count * 2 : 2;
         pass.sets.resize(copies);
         layouts.insert(layouts.end(), copies, p.bindings);
         for (const auto& entry : p.entries) totals[entry.descriptorType] += copies;
@@ -389,7 +360,7 @@ bool Lsfg4::State::makeDescriptors(uint32_t count) {
     pool_info.maxSets = static_cast<uint32_t>(layouts.size());
     pool_info.poolSizeCount = static_cast<uint32_t>(sizes.size());
     pool_info.pPoolSizes = sizes.data();
-    if (vkCreateDescriptorPool(device, &pool_info, nullptr, &pool) != VK_SUCCESS) return false;
+    if (!createHandle(pool, vkCreateDescriptorPool, device, pool_info)) return false;
     std::vector<VkDescriptorSet> sets(layouts.size());
     VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc.descriptorPool = pool;
@@ -465,7 +436,7 @@ void Lsfg4::State::dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView prev
             group = pass.group;
         }
         const auto& program = programs[pass.program];
-        const auto set = pass.external ? (features_only ? pass.sets.back() : pass.sets[slot])
+        const auto set = pass.external ? pass.sets[2 * slot + unsigned(features_only)]
                                        : pass.sets[parity];
         if (pass.external) writeSet(i, set, parity, previous, current, output);
         if (program.pipeline != bound) {
@@ -478,13 +449,47 @@ void Lsfg4::State::dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView prev
     parity ^= 1u;
 }
 
-Lsfg4::Lsfg4() = default;
-Lsfg4::~Lsfg4() = default;
-void Lsfg4::Destroy() { state_.reset(); }
+// PS5SXP gives the shader compiler a dedicated 8 MiB stack. As in Longshot,
+// continue presenting real frames until the entire chain has been published.
+struct Lsfg4::Builder {
+    pthread_t thread{};
+    VkPhysicalDevice physical{};
+    VkDevice device{};
+    VkExtent2D extent{};
+    uint32_t slots{};
+    std::shared_ptr<const Lsfg4Resources> resources;
+    std::atomic<bool> stop{}, done{};
+    std::unique_ptr<State> result;
 
-bool Lsfg4::Create(VkPhysicalDevice physical, VkDevice device, VkExtent2D extent, uint32_t slots,
-                   const Lsfg4Resources& resources) {
-    Destroy();
+    bool build();
+    static void* run(void* opaque) noexcept {
+        auto& job = *static_cast<Builder*>(opaque);
+        const auto start = std::chrono::steady_clock::now();
+        try {
+            if (job.build()) {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count();
+                char line[192];
+                std::snprintf(line, sizeof(line),
+                    "LSFG 4: setup %lld ms, %zu passes, %zu images, %.1f MiB scratch and features",
+                    static_cast<long long>(ms), job.result->passes.size(), job.result->images.size(),
+                    job.result->image_bytes / 1048576.0);
+                Report("framegen", line);
+            }
+        } catch (...) {
+            Report("framegen", "LSFG 4: setup exception, presenting original frames");
+        }
+        job.done.store(true, std::memory_order_release);
+        return nullptr;
+    }
+
+    void join() {
+        // A live builder still owns device resources. Never detach it on teardown.
+        if (pthread_join(thread, nullptr) != 0) std::terminate();
+    }
+};
+
+bool Lsfg4::Builder::build() {
     auto state = std::make_unique<State>();
     state->device = device;
     VkPhysicalDeviceProperties properties{};
@@ -506,16 +511,66 @@ bool Lsfg4::Create(VkPhysicalDevice physical, VkDevice device, VkExtent2D extent
         Report("framegen", "LSFG 4: cannot schedule passes at this resolution");
         return false;
     }
-    if (!state->makePrograms(resources)) {
+    if (!state->makePrograms(*resources, stop)) {
+        if (stop.load(std::memory_order_relaxed)) return false;
         Report("framegen", "LSFG 4: shader setup failed");
         return false;
     }
-    if (!state->makeImages() || !state->makeDescriptors(slots)) {
+    if (stop.load(std::memory_order_relaxed)) return false;
+    if (!state->makeImages() || stop.load(std::memory_order_relaxed) || !state->makeDescriptors(slots)) {
+        if (stop.load(std::memory_order_relaxed)) return false;
         Report("framegen", "LSFG 4: GPU resource allocation failed");
         return false;
     }
-    state_ = std::move(state);
+    result = std::move(state);
     return true;
+}
+
+Lsfg4::Lsfg4() = default;
+Lsfg4::~Lsfg4() { Destroy(); }
+
+bool Lsfg4::Start(VkPhysicalDevice physical, VkDevice device, VkExtent2D extent, uint32_t slots,
+                  std::shared_ptr<const Lsfg4Resources> resources) {
+    Destroy();
+    std::unique_ptr<Builder> job{new (std::nothrow) Builder{}};
+    if (!job) return false;
+    job->physical = physical;
+    job->device = device;
+    job->extent = extent;
+    job->slots = slots;
+    job->resources = std::move(resources);
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return false;
+    const bool started = pthread_attr_setstacksize(&attr, 8 * 1024 * 1024) == 0 &&
+                         pthread_create(&job->thread, &attr, Builder::run, job.get()) == 0;
+    pthread_attr_destroy(&attr);
+    if (!started) return false;
+    builder_ = std::move(job);
+    Report("framegen", "LSFG 4: preparing in background, presenting original frames");
+    return true;
+}
+
+bool Lsfg4::Poll() {
+    if (!builder_ || !builder_->done.load(std::memory_order_acquire)) return Ready();
+    builder_->join();
+    state_ = std::move(builder_->result);
+    builder_.reset();
+    Report("framegen", Ready() ? "LSFG 4 (PE): ready, fixed 2x"
+                               : "LSFG 4: setup failed, presenting original frames");
+    return Ready();
+}
+
+void Lsfg4::Destroy() {
+    if (builder_) {
+        builder_->stop.store(true, std::memory_order_relaxed);
+        builder_->join();
+        builder_.reset();
+    }
+    state_.reset();
+}
+
+void Lsfg4::ResetHistory() {
+    state_->seed = true;
 }
 
 void Lsfg4::Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
@@ -524,8 +579,11 @@ void Lsfg4::Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
         // The shared presenter's first frame only seeds history. On the first
         // generated frame compute both feature sets, with separate descriptors.
         state_->initialize(cmd);
-        state_->dispatch(cmd, slot, previous, previous, output, true);
         state_->first = false;
+    }
+    if (state_->seed) {
+        state_->dispatch(cmd, slot, previous, previous, output, true);
+        state_->seed = false;
     }
     state_->dispatch(cmd, slot, previous, current, output, false);
 }

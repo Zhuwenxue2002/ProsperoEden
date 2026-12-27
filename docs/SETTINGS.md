@@ -151,7 +151,11 @@ Choose **Frame gen method** in **Settings > Video** or in a game's **Video** opt
 | **MihawkGen** | Bundled neural network | Fixed 2x |
 | **LSFG 4 (PE)** | Your `Lossless.dll` from Lossless Scaling 3.3 (file version 3.3.0.0) | Fixed 2x |
 
-LSFG 4 is the fourth generation of the algorithm. At 2x it inserts one frame between consecutive game frames. Start with a steady 30 FPS game and 60 Hz output. PE works from the complete picture, including the game's HUD. Watch for artifacts around text and during camera cuts.
+**LSFG 4 (PE)** inserts one frame between consecutive originals when the display can show both. Start with a steady 30 FPS game on a 60 Hz display. A 60 FPS game needs an actual 120 Hz output. The first pictures appear while the shaders compile in the background.
+
+PE checks the last eight game frame intervals using the emulated display clock. It shows original frames alone when there is no room, the intervals are uneven, or playback resumes after a gap. Once the input settles, it starts a fresh history. If emulation slows for three consecutive samples, PE pauses interpolation for ten seconds to compare speeds. Repeated slowdowns caused by interpolation extend this pause, up to 160 seconds.
+
+PE copies its own FPS overlay from the current real frame. In-game text and menus remain part of the interpolated picture. Fast camera cuts, subtitles and health bars can still show artifacts.
 
 For both fixed methods, **Frame gen target** shows **Off** and **Frame gen multiplier** shows **2x**. The cursor skips both rows. Switching back to **LSFG (Eden)** restores the saved values. Existing settings keep their original method. The new settings file value is `"frame_gen_method": "lsfg4"`.
 
@@ -163,7 +167,9 @@ Lossless Scaling's frame generation ([Lossless Scaling](https://store.steampower
 2. Copy it to the console as `/data/prosperoeden/user/lossless/Lossless.dll`.
 3. Set **Frame generation** to on in **Settings > Video**, or for one game: Triangle on the game in the Library, then **Video**. It applies the next time the game starts.
 
-Both LSFG methods read the same file. Selecting a method does not switch DLLs. Close the game before replacing the file. A missing DLL disables the LSFG toggle. With **LSFG 4 (PE)**, check for `LSFG 4 (PE): ready, fixed 2x` in the log. If the required resources are missing, fail validation or cannot be initialized, PE presents the original frames. It does not change your selected method.
+Both LSFG methods read the same file. Selecting a method does not switch DLLs. Close the game before replacing the file. A missing DLL disables the LSFG toggle. An incompatible file shows **Unavailable (Lossless.dll 3.3.0.0)** on the PE toggle. PE checks the shader contents again at game launch. Missing or unsupported resources and initialization failures leave the game on original frames without changing your saved selection.
+
+In `stderr.log`, `LSFG 4 (PE): ready, fixed 2x` confirms setup. Look for `LSFG 4: generating` when the input has settled. The log also reports insufficient refresh headroom, unstable timing and slowdown pauses.
 
 The following target and multiplier controls apply to **LSFG (Eden)**.
 

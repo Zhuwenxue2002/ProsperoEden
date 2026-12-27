@@ -12,7 +12,10 @@ builds on the following projects, each under its own license.
   from `vk_lossless.cpp` to its own Vulkan presentation queue.
 - [PS5SXP](https://github.com/Swordpdf/PS5SXP/blob/e200bd99db44e865edd054afbfb14b0ca2081e48/overlay/Common/GPU/Vulkan/FrameGen/LsfgShaders.cpp),
   Copyright © 2026 swordpdf, GPL-3.0-or-later. The supported shader SHA-256
-  digests in `headless/lsfg4/backend.cpp` come from its `KNOWN` table.
+  digests in `headless/lsfg4/validation.cpp` come from its `KNOWN` table.
+  The background setup follows `LsfgEngine.cpp` and `SXFrameGen.cpp`.
+  PE adapts [PS5SXP's pacing and slowdown checks](https://github.com/Swordpdf/PS5SXP/blob/e200bd99db44e865edd054afbfb14b0ca2081e48/overlay/Common/GPU/Vulkan/FrameGen/ps5_framegen_pacing.h)
+  to the Switch VI clock and PE's existing speed samples.
 - Users supply Lossless Scaling separately. This project includes neither
   `Lossless.dll` nor its shaders.
 

@@ -41,8 +41,8 @@ bool MihawkGen::Create(const Config& config) {
     Eden::Report("framegen", "Fixed 2x: volk ready");
 
     if (config.lsfg4) {
-        if (!lsfg4_.Create(config.physical_device, config.device, {config.width, config.height},
-                           config.slots, *config.lsfg4))
+        if (!lsfg4_.Start(config.physical_device, config.device, {config.width, config.height},
+                           config.slots, config.lsfg4))
             return false;
         if (config.timing || DevVulkan::gpu_time)
             InitTiming(config);
@@ -124,6 +124,7 @@ void MihawkGen::Destroy() {
         vkDestroyQueryPool(timing_.device, timing_.pool, nullptr);
     timing_ = {};
     lsfg4_.Destroy();
+    pacer_ = {};
     if (ctx_) {
         fg_context_destroy(ctx_);
         ctx_ = nullptr;
@@ -132,8 +133,9 @@ void MihawkGen::Destroy() {
     weights_data_.clear();
 }
 
-bool MihawkGen::IsReady() const {
-    return lsfg4_.Ready() || (ctx_ && network_loaded_);
+bool MihawkGen::ShouldCapture() {
+    if (ctx_) return network_loaded_;
+    return lsfg4_.Poll() && pacer_.Capture();
 }
 
 // Three timestamps per output slot. GetRenderFrame already waited for its present fence,
@@ -231,6 +233,11 @@ void MihawkGen::RecordFrame(VkCommandBuffer cmd, const Work& work) {
     constexpr auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     constexpr auto dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     const bool generate = work.output.image != VK_NULL_HANDLE;
+    constexpr VkImageSubresourceLayers layer{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+
+    // Queued in order with all feature dispatches. A new history sample
+    // invalidates both copies of the prior sequence, without reallocating.
+    if (!generate && lsfg4_.Ready()) lsfg4_.ResetHistory();
 
     // WindowAdaptPass stores the real frame in GENERAL. Preserve it for both readers.
     RecordBarrier(cmd, work.current.image, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -253,18 +260,29 @@ void MihawkGen::RecordFrame(VkCommandBuffer cmd, const Work& work) {
         if (timing_.pool)
             vkCmdWriteTimestamp(cmd, compute, timing_.pool, work.slot * kStamps + 1);
 
-        // PresentManager transitions both frames from GENERAL to TRANSFER_SRC itself.
-        RecordBarrier(cmd, work.output.image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                      general, general, compute, transfer);
         RecordBarrier(cmd, work.current.image, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                       sampled, src, compute, transfer);
+        // Both images support transfers. Restore only PE's known text rectangle;
+        // the emulator has no separate guest HUD or depth layer.
+        const auto& box = work.overlay;
+        if (box.extent.width && box.extent.height) {
+            RecordBarrier(cmd, work.output.image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          general, dst, compute, transfer);
+            const VkOffset3D offset{box.offset.x, box.offset.y, 0};
+            const VkImageCopy region{layer, offset, layer, offset, {box.extent.width, box.extent.height, 1}};
+            vkCmdCopyImage(cmd, work.current.image, src, work.output.image, dst, 1, &region);
+            RecordBarrier(cmd, work.output.image, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_ACCESS_TRANSFER_READ_BIT, dst, general, compute | transfer, transfer);
+        } else {
+            RecordBarrier(cmd, work.output.image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                          general, general, compute, transfer);
+        }
     }
 
     // The same queue reads history before replacing it. Never retain a presented pool slot.
-    RecordBarrier(cmd, work.history.image, generate ? VK_ACCESS_SHADER_READ_BIT : 0,
+    RecordBarrier(cmd, work.history.image, generate ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
                   VK_ACCESS_TRANSFER_WRITE_BIT, generate ? sampled : VK_IMAGE_LAYOUT_UNDEFINED,
-                  dst, generate ? compute : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer);
-    constexpr VkImageSubresourceLayers layer{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                  dst, generate ? compute : (compute | transfer), transfer);
     const VkImageCopy copy{layer, {}, layer, {}, {work.extent.width, work.extent.height, 1}};
     vkCmdCopyImage(cmd, work.current.image, src, work.history.image, dst, 1, &copy);
     RecordBarrier(cmd, work.history.image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,

@@ -93,6 +93,15 @@ def renderer(port: Port):
         ('void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {',
          'void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {\n'
          + (port.headless / 'vulkan_guest_resolution.inc').read_text()),
+        # Fixed presenters queue callbacks that retain the renderer. Finish
+        # submitting them before the device wait and member destruction.
+        ('RendererVulkan::~RendererVulkan() {', """RendererVulkan::~RendererVulkan() {
+#ifdef HAS_MIHAWKGEN
+    if (mihawk_format != VK_FORMAT_UNDEFINED) {
+        scheduler.WaitWorker();
+        present_manager.WaitPresent();
+    }
+#endif"""),
         # The HUD counted the guest rate only: OnFrameDisplayed() runs once per Composite(), while the
         # frames frame generation adds are presented through PresentManager::Present() (hud.h). Count
         # every frame handed to the present manager.
@@ -129,7 +138,7 @@ def renderer(port: Port):
          '#ifndef HAS_MIHAWKGEN\n'
          '#define EDEN_LSFG_GATE true\n'
          '#else\n'
-         '#define EDEN_LSFG_GATE (!Eden::MihawkGenBridge::active.load(std::memory_order_relaxed))\n'
+         '#define EDEN_LSFG_GATE (Eden::MihawkGenBridge::route.load() == Eden::MihawkGenBridge::Route::EdenLsfg)\n'
          '#endif\n'
          '    if (EDEN_LSFG_GATE) {\n'
          '    void(frame_gen.WantedGenerations'),
@@ -198,26 +207,23 @@ def frame_generation(port: Port):
          '\n                                              ResourceSpans& out_resources, bool lsfg4 = false) {'),
         ('if (!HasNativeShaders(out_resources)) {',
          'if (!lsfg4 && !HasNativeShaders(out_resources)) {'),
-        ('LosslessStatus GetInstalledLosslessStatus() {', """LosslessStatus ReadLsfg4Resources(ShaderResources& resources) {
-    resources.clear();
+        ('#include "video_core/frame_gen/lossless_dll.h"',
+         '#include "video_core/frame_gen/lossless_dll.h"\n#ifdef HAS_MIHAWKGEN\n#include "lsfg4/resources.h"\n#endif'),
+        ('std::vector<u8>& out_image) {', 'std::vector<u8>& out_image, size_t limit = 0) {'),
+        ('    out_image.resize(static_cast<size_t>(file.GetSize()));',
+         """    const auto bytes = file.GetSize();
+    if (limit && bytes > limit) return LosslessStatus::UnreadableFile;
+    out_image.resize(static_cast<size_t>(bytes));"""),
+        ('LosslessStatus GetInstalledLosslessStatus() {', """#ifdef HAS_MIHAWKGEN
+bool ReadLsfg4Resources(const std::filesystem::path& path, Eden::Lsfg4Resources* out) {
+    if (out) out->clear();
     std::vector<u8> image;
-    const auto status = ReadImageFile(GetLosslessDllPath(), image);
-    if (status != LosslessStatus::Ok) return status;
+    if (ReadImageFile(path, image, 64u << 20) != LosslessStatus::Ok) return false;
     ResourceSpans spans;
-    const auto parsed = ParseShaderSpans(image, spans, true);
-    if (parsed != LosslessStatus::Ok) return parsed;
-    for (u32 id = 401; id <= 432; ++id) {
-        if (id > 426 && id < 432) continue; // No separate UI mask on PE.
-        const auto it = spans.find(id);
-        if (it == spans.end() || it->second.size() < 32 ||
-            std::memcmp(it->second.data(), "DXBC", 4) != 0) {
-            resources.clear();
-            return LosslessStatus::MissingShaders;
-        }
-        resources.emplace(id, std::vector<u8>(it->second.begin(), it->second.end()));
-    }
-    return LosslessStatus::Ok;
+    return ParseShaderSpans(image, spans, true) == LosslessStatus::Ok &&
+           Eden::ValidateLsfg4(spans, out);
 }
+#endif
 
 LosslessStatus GetInstalledLosslessStatus() {"""),
     ])

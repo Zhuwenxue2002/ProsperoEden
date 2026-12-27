@@ -172,6 +172,8 @@ if(EDEN_PS5_MIHAWKGEN AND EXISTS "${MIHAWKGEN_ROOT}/framegen/include/framegen.h"
         "${EDEN_PORT_DIR}/mihawkgen.cpp")
     add_library(mihawkgen STATIC
         ${MIHAWKGEN_VOLK_SOURCES}
+        "${EDEN_PORT_DIR}/lsfg4/validation.cpp"
+        "${EDEN_PORT_DIR}/lsfg4/pacing.cpp"
         "${PORT_ROOT}/third_party/longshot-oberon/dxbc_spirv.cpp")
     # With the launcher this is already provided by update-check.o.
     if(NOT EDEN_PS5_OPENGL)

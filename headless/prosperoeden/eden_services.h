@@ -55,7 +55,7 @@ public:
     const std::vector<std::string>& post_processing_labels() override;
     int post_processing_shared() override;
     int frame_gen_state() override;
-    bool has_lsfg4() const override;
+    int lsfg4_state() override;
     int mihawkgen_state() override;
     const std::vector<std::string>& language_labels() override;
     std::string language_region(int language) override;

@@ -32,9 +32,14 @@ inline bool frame_gen_available(SettingsService &services, int method)
     {
     case 0: return services.frame_gen_state() == 2;
     case 1: return services.mihawkgen_state() == 2;
-    case 2: return services.has_lsfg4() && services.frame_gen_state() == 2;
+    case 2: return services.lsfg4_state() == 2;
     default: return false;
     }
+}
+
+inline std::string frame_gen_unavailable(int method)
+{
+    return method == 2 ? tr("Unavailable") + " (Lossless.dll 3.3.0.0)" : tr("Unavailable");
 }
 
 // The order is also used by GameSettings::performance and the switch animations.

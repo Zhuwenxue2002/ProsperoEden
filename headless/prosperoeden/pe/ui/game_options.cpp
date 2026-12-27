@@ -233,7 +233,7 @@ constexpr GameOption kVideo[] = {
         return toggle(tr("Frame generation"), c.prefs.frame_gen, c.frame_gen_locked);
     }},
     {&GameSettings::frame_gen_method, [](const Context &c) {
-        const auto end = std::end(kFrameGenMethodNames) - (c.services.has_lsfg4() ? 0 : 1);
+        const auto end = std::end(kFrameGenMethodNames) - (c.services.lsfg4_state() != 0 ? 0 : 1);
         return indexed(tr("Frame gen method"), {std::begin(kFrameGenMethodNames), end},
                        c.prefs.frame_gen_method);
     }},
@@ -497,8 +497,11 @@ void Launcher::press_game_options(Key key)
     const Choices choices = option.describe(context);
     if (choices.locked)
     {
-        say(context.frame_gen_method() == 1 ? tr("Frame generation needs MihawkGen weights (network.fgw).")
-                                : tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
+        if (context.frame_gen_method() == 2)
+            say(frame_gen_unavailable(2), true);
+        else
+            say(context.frame_gen_method() == 1 ? tr("Frame generation needs MihawkGen weights (network.fgw).")
+                : tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
         cue(Cue::error);
         return;
     }
@@ -580,7 +583,7 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
         list.push_opacity(active ? game_.options.row_alpha(row, height) : 1.0f);
         // The game's own choice, or "Default (what Settings has)".
         const std::string value = fixed ? (target ? tr("Off") : kFrameGenMultiplierNames[0]) :
-            option.locked ? std::string{tr("Unavailable")} :
+            option.locked ? frame_gen_unavailable(context.frame_gen_method()) :
             selected >= 0 ? pick(option.values, selected) : fill(tr("Default ({0})"), {option.usual});
         if (fixed || option.locked)
             list.push_opacity(0.38f);

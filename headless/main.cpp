@@ -130,9 +130,6 @@ extern "C" unsigned long long eden_dmb_dropped, eden_checkbit_fused;
 #include "video_core/gpu.h"
 #ifdef EDEN_PS5_FRAMEGEN
 #include "video_core/frame_gen/lossless_dll.h"
-namespace VideoCore::FrameGen {
-LosslessStatus ReadLsfg4Resources(ShaderResources& resources);
-}
 #include "video_core/post_processing/fx_effect.h"
 #include "video_core/post_processing/fx_preset.h"
 #include "reshade_folder.h"
@@ -528,17 +525,18 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
 #endif
 #ifdef EDEN_PS5_MIHAWKGEN
     const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
-    Eden::MihawkGenBridge::resources.clear();
+    Eden::MihawkGenBridge::resources.reset();
     bool use_lsfg4 = false;
 #ifdef EDEN_PS5_FRAMEGEN
     if (wants_framegen && video.frame_gen_method == 2) {
-        const auto status = VideoCore::FrameGen::ReadLsfg4Resources(Eden::MihawkGenBridge::resources);
-        use_lsfg4 = status == VideoCore::FrameGen::LosslessStatus::Ok;
-        Eden::Report("launch", use_lsfg4 ? "LSFG 4 (PE): DXBC resources found, fixed 2x"
+        auto resources = std::make_shared<Eden::Lsfg4Resources>();
+        use_lsfg4 = VideoCore::FrameGen::ReadLsfg4Resources(
+            VideoCore::FrameGen::GetLosslessDllPath(), resources.get());
+        if (use_lsfg4) Eden::MihawkGenBridge::resources = std::move(resources);
+        Eden::Report("launch", use_lsfg4 ? "LSFG 4 (PE): DXBC resources verified, fixed 2x"
                                          : "LSFG 4 (PE): need Lossless.dll 3.3.0.0, presenting original frames");
     }
 #endif
-    Eden::MihawkGenBridge::lsfg4 = use_lsfg4;
     Eden::MihawkGenBridge::timing = video.detailed_logging;
     if (use_mihawkgen) {
         Eden::MihawkGenBridge::weights_path =
@@ -553,7 +551,9 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
         multiplier = 2;
         set_pacing(true);
     }
-    Eden::MihawkGenBridge::active.store(use_mihawkgen || use_lsfg4);
+    using Route = Eden::MihawkGenBridge::Route;
+    Eden::MihawkGenBridge::route.store(use_mihawkgen || use_lsfg4 ? Route::Fixed :
+                                      video.frame_gen_method == 0 ? Route::EdenLsfg : Route::Off);
 #endif
 }
 

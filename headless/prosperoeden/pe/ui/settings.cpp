@@ -847,7 +847,9 @@ void Launcher::press_dialog(Key key)
             int m = std::clamp(prefs_.frame_gen_method, 0, kFrameGenMethods - 1);
             for (int i = 0; i < kFrameGenMethods; ++i) {
                 m = (m + step + kFrameGenMethods) % kFrameGenMethods;
-                if (frame_gen_available(services_, m)) break;
+                // Leave an incompatible LSFG 4 file selectable so the user
+                // sees the required version instead of silently skipping it.
+                if (m == 2 ? services_.lsfg4_state() >= 2 : frame_gen_available(services_, m)) break;
             }
             prefs_.frame_gen_method = m;
             if (fixed_frame_gen(m))
@@ -858,7 +860,9 @@ void Launcher::press_dialog(Key key)
         else if (options_.row >= video_frame_gen && options_.row != video_frame_gen_method &&
                  !frame_gen_available(services_, prefs_.frame_gen_method))
         {
-            if (prefs_.frame_gen_method != 1)
+            if (prefs_.frame_gen_method == 2)
+                say(frame_gen_unavailable(2), true);
+            else if (prefs_.frame_gen_method == 0)
                 say(tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
             else
                 say(tr("Frame generation needs MihawkGen weights (network.fgw)."), true);
@@ -1297,7 +1301,7 @@ void Launcher::draw_dialog(Canvas &c, float open)
             {
                 // Greyed out: the selected method's requirement is not met.
                 list.push_opacity(0.38f);
-                label(row, tr(kNames[row]), choice(row, tr("Unavailable")));
+                label(row, tr(kNames[row]), choice(row, frame_gen_unavailable(prefs_.frame_gen_method)));
                 list.pop_opacity();
             }
             else
