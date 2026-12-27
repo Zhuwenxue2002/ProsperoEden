@@ -16,6 +16,11 @@ cache=$(command -v ccache)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 bash tools/build-core-fixture.sh
+# A C++ module importer can have unchanged source and flags after Eden changes
+# a type layout. Keep native objects from other pins or patches out of lookups,
+# including objects restored from a shared Actions cache or release snapshot.
+eden_inputs=$(sha256sum UPSTREAM.json tools/apply-eden-patches.sh tools/eden-patches/*.diff | sha256sum)
+export CCACHE_NAMESPACE="pe-eden-${eden_inputs%% *}"
 scratch=$(cat .local/headless-cache)
 [[ "$scratch" == "${XDG_CACHE_HOME:-$HOME/.cache}"/ps5-eden-headless.* && "$(cat "$scratch/owner")" == "$root" ]]
 eden_archive=$(cat "$scratch/source/.unpacked-from" 2>/dev/null || true)
