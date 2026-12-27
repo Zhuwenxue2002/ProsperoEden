@@ -2,9 +2,15 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.010
+
+Beta 9 replaces the withdrawn Beta 8. It retains the L8 and LSFG 4 updates and isolates compiled objects by Eden revision and patch set to address the crash when starting a game. PS5 hardware validation is pending.
+
+- If you installed Beta 8, update to this build. No changes to your saves or mods are required.
+
 ## v1.005.009
 
-Beta 8 updates the Eden core to `db667899` (L8) and PS5_Mesa to `25771336`. PS5 hardware validation is pending.
+Beta 8 was withdrawn after reports of crashes when launching games. It updates the Eden core to `db667899` (L8) and PS5_Mesa to `25771336`. PS5 hardware validation is pending.
 
 - **LSFG 4 (PE)** is available alongside **LSFG (Eden)** and **MihawkGen** under **Settings > Video > Frame generation** and in per-game settings. Existing selections are preserved. The new method uses fixed 2× generation. For a first test, try a steady 30 FPS game on a 60 Hz display.
 - LSFG 4 (PE) requires your own `Lossless.dll` from Lossless Scaling 3.3 (file version `3.3.0.0`) at `/data/prosperoeden/user/lossless/Lossless.dll`. Both LSFG methods use this path. Back up your existing DLL before replacing it with the game closed.
