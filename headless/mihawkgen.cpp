@@ -133,9 +133,9 @@ void MihawkGen::Destroy() {
     weights_data_.clear();
 }
 
-bool MihawkGen::ShouldCapture() {
+bool MihawkGen::ShouldCapture(Display::CompositeStamp stamp) {
     if (ctx_) return network_loaded_;
-    return lsfg4_.Poll() && pacer_.Capture();
+    return lsfg4_.Poll() && pacer_.Capture(stamp);
 }
 
 // Three timestamps per output slot. GetRenderFrame already waited for its present fence,

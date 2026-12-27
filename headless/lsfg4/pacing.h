@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../display_refresh.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -10,7 +12,7 @@ namespace Eden {
 // Renderer-thread only. Sample real composites, never intermediate presents.
 class Lsfg4Pacer {
 public:
-    bool Capture();
+    bool Capture(Display::CompositeStamp stamp);
     void TraceFrame(bool storage, bool room, bool presented);
 
 private:

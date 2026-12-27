@@ -333,7 +333,17 @@ endif()
 if(PS5_NATIVE AND EDEN_PS5_VULKAN)
     # Carry the source clock through both RequestComposite paths. Sampling it
     # at presentation would include VI periods elapsed waiting on guest fences.
-    string(PREPEND gpu_source "#include \"${EDEN_PORT_DIR}/display_refresh.h\"\n")
+    # Keep emulated TLS private to gpu.cpp. Each callback already owns the
+    # submission stamp by value, so concurrent requests cannot overwrite it.
+    string(PREPEND gpu_source "#include \"${EDEN_PORT_DIR}/display_refresh.h\"\n" [=[
+
+namespace Eden::Display {
+namespace {
+thread_local CompositeStamp dispatch_stamp{};
+}
+CompositeStamp CurrentCompositeStamp() { return dispatch_stamp; }
+} // namespace Eden::Display
+]=])
     eden_replace_exact(gpu_source gpu.cpp 1
         "composite_fences = std::move(fences)] {"
         "composite_fences = std::move(fences), pe_stamp = ::Eden::Display::StampComposite()] {")
@@ -342,7 +352,7 @@ if(PS5_NATIVE AND EDEN_PS5_VULKAN)
         "[this, current_request_counter, composite_layers, pe_stamp]() {")
     eden_replace_exact(gpu_source gpu.cpp 2
         "                    renderer->Composite(composite_layers);"
-        "                    ::Eden::Display::composite_stamp = pe_stamp;\n                    renderer->Composite(composite_layers);")
+        "                    ::Eden::Display::dispatch_stamp = pe_stamp;\n                    renderer->Composite(composite_layers);")
 endif()
 write_derived("${PORT_BUILD_DIR}/gpu.cpp" "${gpu_source}")
 eden_source_override(video_core gpu.cpp "${PORT_BUILD_DIR}/gpu.cpp")
