@@ -39,7 +39,10 @@ inline bool frame_gen_available(SettingsService &services, int method)
 
 inline std::string frame_gen_unavailable(int method)
 {
-    return method == 2 ? tr("Unavailable") + " (Lossless.dll 3.3.0.0)" : tr("Unavailable");
+    std::string message = tr("Unavailable");
+    if (method == 2)
+        message += " (Lossless.dll 3.3.0.0)";
+    return message;
 }
 
 // The order is also used by GameSettings::performance and the switch animations.
