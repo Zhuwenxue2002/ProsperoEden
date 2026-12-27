@@ -753,10 +753,6 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
         {"jit_table=off", Common::PageTable::direct_tables_requested, false},
         // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
         {"cpu_write_detail=on", Eden::Performance::cpu_write_detail, true},
-        // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
-        {"cpu_write_defer=off", Eden::Performance::cpu_write_defer, false},
-        // Guest reads skip the download check while the GPU thread holds the texture cache lock.
-        {"cpu_read_skip=on", Eden::Performance::cpu_read_skip, true},
         // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
         {"gc_dirty=upstream", Eden::Performance::gc_keep_dirty, false},
         // Whole-image uploads after every guest write, as upstream (texture_partial.h).
@@ -1159,6 +1155,10 @@ struct SessionTuning {
                                                        : Settings::ConsoleMode::Handheld);
         Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
 #endif
+#endif
+#if defined(PS5_NATIVE) && defined(EDEN_PS5_VULKAN)
+        // Preserve PE's descriptor path. Eden still checks support and buffer device address.
+        Settings::values.enable_descriptor_buffer.SetValue(!Eden::DevVulkan::disable_descriptor_buffer);
 #endif
         // The guest's memory as a service, before the session takes it (dev-settings cram=off ...).
         Common::SetGuestMemoryService(dev_cram_on, dev_cram_scan, dev_cram_dedup);

@@ -103,10 +103,9 @@ def shader_cache(port: Port):
          '        }\n'
          '    }\n'
          '    return BuiltPipeline(current_pipeline);\n}'),
-        ('    if (!is_new) {\n        return pipeline.get();\n    }\n    pipeline = CreateComputePipeline(key, shader);\n    return pipeline.get();\n}',
-         '    if (is_new) {\n'
-         '        pipeline = CreateComputePipeline(key, shader);\n'
-         '    }\n'
+        # Keep Eden's large-storage variant selection after tracing the base pipeline.
+        ('        pipeline = CreateComputePipeline(key, shader);\n    }\n',
+         '        pipeline = CreateComputePipeline(key, shader);\n    }\n'
          '    if (::Eden::DevVulkan::trace_pipelines && pipeline) {\n'
          '        static std::unordered_set<const void*> traced;\n'
          '        if (traced.insert(pipeline.get()).second) {\n'
@@ -118,8 +117,7 @@ def shader_cache(port: Port):
          '            ::Eden::Report("pipeline", text);\n'
          '            LOG_INFO(Render_Vulkan, "EDEN_PIPELINE_FIRST_USE {}", text);\n'
          '        }\n'
-         '    }\n'
-         '    return pipeline.get();\n}'),
+         '    }\n'),
         ('std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {',
          'std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {\n    auto timer = Eden::Performance::VulkanTimer(17);'),
         ('    const ComputePipelineCacheKey& key, const ShaderInfo* shader) {',
@@ -236,10 +234,12 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {"""),
     # reading guest state on another thread. These intervals overlap shader_prepare.
     shader_source = (port.source / 'src/video_core/renderer_vulkan/vk_pipeline_cache.cpp').read_text()
     for expression, index, count in (
-        ('main_pools.ReleaseContents()', 19, 2),
-        ('TranslateProgram(pools.inst, pools.block, env, cfg, host_info)', 21, 3),
-        ('EmitSPIRV(profile, runtime_info, program, binding)', 22, 1),
-        ('EmitSPIRV(profile, program)', 22, 1),
+        ('main_pools.ReleaseContents()', 19, 4),
+        ('TranslateProgram(pools.inst, pools.block, env, cfg, graphics_host_info)', 21, 2),
+        ('TranslateProgram(pools.inst, pools.block, env, cfg, host_info)', 21, 1),
+        ('EmitSPIRV(large_storage ? large_profile : profile, runtime_info,\n'
+         '                                              program, binding)', 22, 1),
+        ('EmitSPIRV(large_storage ? large_profile : profile, program)', 22, 1),
         ('BuildShader(device, code)', 23, 2),
     ):
         shader_source = replace_exact(shader_source, expression,

@@ -251,15 +251,6 @@ void RasterizerOpenGL::DrawIndirect()]=]
             "        while (!synced && system.IsPoweredOn())\n            sync_cv.wait_for(lk, std::chrono::milliseconds(10));\n        if (!system.IsPoweredOn()) return false;" command_source "${command_source}")
         string(REPLACE "    while (word != value) {" "    while (word != value && dma_pusher.system.IsPoweredOn()) {" command_source "${command_source}")
         if(unit STREQUAL "dma_pusher")
-            # Guest writes queued while a cache lock was held (performance.h cpu_write_defer) reach the
-            # caches before the GPU thread runs work submitted after them (FlushCaching runs the queue).
-            set(dispatch_old "void DmaPusher::DispatchCalls() {\n")
-            eden_patch(command_source "${dispatch_old}" [=[void DmaPusher::DispatchCalls() {
-    if (::Eden::Performance::gpu_dirty_pending.load(std::memory_order_relaxed)) {
-        memory_manager.FlushCaching();
-    }
-]=]
-                "Pinned DmaPusher::DispatchCalls changed")
             # Incrementing runs of store-only registers go to the engine's method sink in one pass
             # (performance.h dma_batch); the first word that starts engine work, the puller's
             # methods, increase-once writes and engines missing from the subchannel stay per word.
@@ -341,36 +332,6 @@ ${dma_count_word}
 endif()
 write_derived("${PORT_BUILD_DIR}/gpu.cpp" "${gpu_source}")
 eden_source_override(video_core gpu.cpp "${PORT_BUILD_DIR}/gpu.cpp")
-# Guest writes queued while a cache lock was held (performance.h cpu_write_defer) run before the next
-# draw, clear, dispatch or engine copy: the GPU thread calls FlushCaching first in each, so the caches
-# see them no later than had the guest waited for the lock.
-file(READ "${PROJECT_SOURCE_DIR}/src/video_core/memory_manager.cpp" gpu_memory_source)
-set(flush_caching_old "void MemoryManager::FlushCaching() {\n")
-eden_require(gpu_memory_source "${flush_caching_old}" "Pinned MemoryManager::FlushCaching changed")
-string(REPLACE "#include \"memory_manager.h\"\n" "" gpu_memory_source "${gpu_memory_source}")
-string(REPLACE "${flush_caching_old}" [=[void MemoryManager::FlushCaching() {
-    if (::Eden::Performance::gpu_dirty_pending.load(std::memory_order_relaxed) &&
-        ::Eden::Performance::gpu_dirty_pending.exchange(false, std::memory_order_acq_rel)) {
-        ::Eden::Performance::gpu_dirty_replays.fetch_add(1, std::memory_order_relaxed);
-        for (unsigned core = 0; core < 4; ++core) {
-            for (const auto& write : ::Eden::Performance::TakeDeferredWrites(core)) {
-                if (rasterizer->OnCPUWrite(write.address, write.end - write.address)) {
-                    // Collect represents 32 x 64-byte blocks, not an entire device page.
-                    constexpr u64 region_size = 1ULL << (Core::DEVICE_PAGEBITS - 1);
-                    for (u64 address = write.address; address < write.end;) {
-                        const u64 size = std::min<u64>(write.end - address,
-                                                  region_size - (address & (region_size - 1)));
-                        system.MarkGPUDirtyMemory(core, address, size);
-                        address += size;
-                    }
-                }
-            }
-        }
-    }
-]=] gpu_memory_source "${gpu_memory_source}")
-write_derived("${PORT_BUILD_DIR}/memory_manager.cpp"
-    "#include <atomic>\n#include \"${EDEN_PORT_DIR}/performance.h\"\n${gpu_memory_source}")
-eden_source_override(video_core memory_manager.cpp "${PORT_BUILD_DIR}/memory_manager.cpp")
 if(EDEN_DEV_PROFILE)
     # Render-enable evaluations per mode and result (EDEN_DEV_GUEST cond=), to tell GPU
     # render conditions apart from the game's own LOD choices (LOD swaps).
