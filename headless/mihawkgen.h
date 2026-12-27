@@ -7,6 +7,8 @@
 
 #ifdef HAS_MIHAWKGEN
 
+#include "lsfg4/backend.h"
+#include "lsfg4/pacing.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -29,6 +31,7 @@ public:
         VkFormat output_format;
         uint32_t graphics_family;
         bool timing;
+        std::shared_ptr<const Lsfg4Resources> lsfg4;
     };
 
     MihawkGen();
@@ -42,7 +45,7 @@ public:
     bool LoadWeightsFromFile(const char* path);
     void Destroy();
 
-    bool IsReady() const;
+    bool ShouldCapture();
 
     // Captured by value when queueing work. Only the private history survives presentation.
     struct Picture {
@@ -54,6 +57,7 @@ public:
         Picture history;
         Picture current;
         Picture output; // Empty on the first frame, which only seeds history.
+        VkRect2D overlay; // Restore the launcher's own text from the real frame.
         uint32_t slot;
     };
     void RecordFrame(VkCommandBuffer cmd, const Work& work);
@@ -71,6 +75,8 @@ private:
         double generate_ms{}, copy_ms{}, peak_ms{};
     } timing_;
 
+    Lsfg4 lsfg4_;
+    Lsfg4Pacer pacer_;
     fg_context* ctx_ = nullptr;
     bool network_loaded_ = false;
     std::vector<uint8_t> weights_data_;

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted from PS5SXP ps5_framegen_pacing.h, Copyright (C) 2026 swordpdf.
+#include "pacing.h"
+#include "diagnostics.h"
+#include "display_refresh.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace Eden {
+
+bool Lsfg4Pacer::Select(Mode next, double refreshes) {
+    if (mode_ != next) {
+        mode_ = next;
+        const char* status = next == Mode::Active ? "generating" :
+                             next == Mode::NoRoom ? "no room for 2x" :
+                             next == Mode::Cooling ? "slowdown, holding original frames" :
+                             next == Mode::Unsteady ? "unstable cadence" : "reset";
+        char line[160];
+        std::snprintf(line, sizeof(line), "LSFG 4: %s, display %.2f Hz, %.2f refreshes per input",
+                      status, output_ / 1000.0, refreshes);
+        Report("framegen", line);
+    }
+    return next == Mode::Active;
+}
+
+// Adapt PS5SXP's speed check to PE's once-per-second emulation sample.
+// After three slow seconds compare with real frames alone. A game that is
+// slow on its own should not repeatedly lose interpolation for that reason.
+bool Lsfg4Pacer::Cooling(Clock::time_point now) {
+    using namespace std::chrono_literals;
+    const auto sample = Display::speed_sample.load(std::memory_order_acquire);
+    if (sample == speed_sample_ && (resume_ == Clock::time_point{} || now < resume_))
+        return resume_ != Clock::time_point{};
+    speed_sample_ = sample;
+    const double speed = Display::speed_percent.load(std::memory_order_relaxed);
+    const bool generated = generated_;
+    generated_ = false;
+    if (resume_ != Clock::time_point{}) {
+        if (now < resume_ && speed > 0 && now >= resume_ - std::chrono::seconds(pause_seconds_) + 2s) {
+            paused_sum_ += speed;
+            ++paused_samples_;
+        }
+        if (now < resume_) return true;
+        const double normal = paused_samples_ ? paused_sum_ / paused_samples_ : speed;
+        if (normal >= 97 && normal >= slow_sum_ / 3 + 3) {
+            pause_seconds_ = std::min(160u, pause_seconds_ * 2);
+            floor_ = 95;
+        } else {
+            floor_ = std::clamp(normal - 3, 0.0, 95.0);
+            pause_seconds_ = 10;
+        }
+        char line[160];
+        std::snprintf(line, sizeof(line), "LSFG 4: speed with 2x %.1f%%, original %.1f%%, next pause %us",
+                      slow_sum_ / 3, normal, pause_seconds_);
+        Report("framegen", line);
+        floor_until_ = now + 60s;
+        resume_ = {};
+        slow_ = paused_samples_ = 0;
+        slow_sum_ = paused_sum_ = 0;
+        return false;
+    }
+    if (now >= floor_until_) floor_ = 95;
+    if (now >= floor_until_ + 240s) pause_seconds_ = 10;
+    if (!generated || !(speed > 0 && speed < floor_)) {
+        slow_ = 0;
+        slow_sum_ = 0;
+        return false;
+    }
+    slow_sum_ += speed;
+    if (++slow_ < 3) return false;
+    resume_ = now + std::chrono::seconds(pause_seconds_);
+    return true;
+}
+
+bool Lsfg4Pacer::Capture() {
+    // Wall time only detects pauses. Measure cadence in guest VI ticks so
+    // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
+    const auto now = Clock::now();
+    const double seconds = std::chrono::duration<double>(now - last_).count();
+    last_ = now;
+    const int output = Display::output_millihertz.load(std::memory_order_relaxed);
+    const auto [tick, game] = Display::composite_stamp;
+    const auto ticks = tick - tick_;
+    tick_ = tick;
+    const auto skipped = Display::skipped_frames.load(std::memory_order_relaxed);
+    if (output != output_ || game != game_ || skipped != skipped_ || output <= 0 ||
+        game <= 0 || ticks == 0 || ticks > 8 || seconds > 8.0 / 60.0) {
+        Select(Mode::Warming, 0);
+        *this = {};
+        last_ = now;
+        tick_ = tick;
+        output_ = output;
+        game_ = game;
+        skipped_ = skipped;
+        speed_sample_ = Display::speed_sample.load(std::memory_order_acquire);
+        return false;
+    }
+    if (Cooling(now)) {
+        count_ = cursor_ = 0;
+        return Select(Mode::Cooling, 0);
+    }
+
+    intervals_[cursor_] = static_cast<unsigned>(ticks);
+    cursor_ = (cursor_ + 1) % intervals_.size();
+    if (count_ < intervals_.size()) ++count_;
+    if (count_ < intervals_.size()) return false;
+
+    auto sorted = intervals_;
+    std::sort(sorted.begin(), sorted.end());
+    const double median = (sorted[3] + sorted[4]) * 0.5;
+    const double ratio = static_cast<double>(output) / game;
+    const double refreshes = median * ratio;
+    const bool active = mode_ == Mode::Active;
+    // Like PS5SXP, allow rounding for 59.94/119.88 Hz and never spend two
+    // refreshes on a single short interval, even if the median still fits.
+    if (refreshes < (active ? 1.6 : 1.97) || ticks * ratio < 1.97)
+        return Select(Mode::NoRoom, refreshes);
+    const auto steady = std::count(sorted.begin(), sorted.end(), sorted[4]);
+    if (steady < (active ? 6 : 7) || ticks != sorted[4])
+        return Select(Mode::Unsteady, refreshes);
+    generated_ |= active; // the first eligible input only seeds history
+    return Select(Mode::Active, refreshes);
+}
+
+} // namespace Eden

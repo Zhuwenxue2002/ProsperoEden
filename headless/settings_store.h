@@ -54,8 +54,8 @@ inline constexpr int kRefreshHz[] = {60, 120};
 // The target's limits are Eden's own: 0 to 240 Hz.
 // Frame generation method: which generator to use (Vulkan only). LSFG needs the user's own
 // Lossless.dll; MihawkGen uses its own neural network weights shipped in the build.
-inline constexpr const char* kFrameGenMethodKeys[] = {"lsfg", "mihawkgen"};
-inline constexpr const char* kFrameGenMethodLabels[] = {"Lossless Scaling", "MihawkGen"};
+inline constexpr const char* kFrameGenMethodKeys[] = {"lsfg", "mihawkgen", "lsfg4"};
+inline constexpr const char* kFrameGenMethodLabels[] = {"LSFG (Eden)", "MihawkGen", "LSFG 4 (PE)"};
 static_assert(std::size(kFrameGenMethodKeys) == std::size(kFrameGenMethodLabels));
 inline constexpr const char* kFrameGenTargetKeys[] = {"auto", "60", "90", "120", "144", "240"};
 inline constexpr int kFrameGenTargetHz[] = {0, 60, 90, 120, 144, 240};

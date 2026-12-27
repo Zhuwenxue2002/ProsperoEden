@@ -477,8 +477,8 @@ static void ApplyPostProcessing(const char* guest, const Eden::Preferences& vide
 }
 
 static void ConfigureFrameGeneration(const Eden::Preferences& video) {
-    // Frame generation: common setup for both methods (LSFG and MihawkGen).
-    // framegen.txt can enable either method. Only LSFG takes a custom target or multiplier.
+    // Frame generation: common setup for all methods.
+    // framegen.txt can enable any method. Only Eden LSFG takes a custom target or multiplier.
     const auto choice = [](const auto& options, int index) {
         return options[std::clamp(index, 0, static_cast<int>(std::size(options)) - 1)];
     };
@@ -525,24 +525,35 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
 #endif
 #ifdef EDEN_PS5_MIHAWKGEN
     const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
-    Eden::MihawkGenBridge::active.store(use_mihawkgen);
+    Eden::MihawkGenBridge::resources.reset();
+    bool use_lsfg4 = false;
+#ifdef EDEN_PS5_FRAMEGEN
+    if (wants_framegen && video.frame_gen_method == 2) {
+        auto resources = std::make_shared<Eden::Lsfg4Resources>();
+        use_lsfg4 = VideoCore::FrameGen::ReadLsfg4Resources(
+            VideoCore::FrameGen::GetLosslessDllPath(), resources.get());
+        if (use_lsfg4) Eden::MihawkGenBridge::resources = std::move(resources);
+        Eden::Report("launch", use_lsfg4 ? "LSFG 4 (PE): DXBC resources verified, fixed 2x"
+                                         : "LSFG 4 (PE): need Lossless.dll 3.3.0.0, presenting original frames");
+    }
+#endif
+    Eden::MihawkGenBridge::timing = video.detailed_logging;
     if (use_mihawkgen) {
-        Eden::MihawkGenBridge::timing = video.detailed_logging;
         Eden::MihawkGenBridge::weights_path =
             Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")
                 ? Eden::UserDir() + "/mihawkgen/network.fgw"
                 : Eden::AppDir() + "/mihawkgen/network.fgw";
-        // MihawkGen inserts one midpoint. Keep LSFG preferences and overrides out of its frame pool.
+        Eden::Report("launch", ("MihawkGen weights: " + Eden::MihawkGenBridge::weights_path).c_str());
+    }
+    // Neither fixed 2x method consumes the Eden target or multiplier overrides.
+    if (use_mihawkgen || use_lsfg4) {
         target = 0;
         multiplier = 2;
         set_pacing(true);
     }
-    Eden::Report("launch",
-                 (std::string("MihawkGen frame generation: ") +
-                  (use_mihawkgen ? "active" : "inactive") + "; weights " +
-                  (Eden::FileExists(Eden::MihawkGenBridge::weights_path)
-                       ? "found" : "not found") +
-                  " at " + Eden::MihawkGenBridge::weights_path).c_str());
+    using Route = Eden::MihawkGenBridge::Route;
+    Eden::MihawkGenBridge::route.store(use_mihawkgen || use_lsfg4 ? Route::Fixed :
+                                      video.frame_gen_method == 0 ? Route::EdenLsfg : Route::Off);
 #endif
 }
 

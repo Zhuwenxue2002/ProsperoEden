@@ -3,6 +3,11 @@
 # published for the renderer: frames a display has no refresh for are not presented
 # (headless/display_refresh.h).
 file(READ "${PROJECT_SOURCE_DIR}/src/core/hle/service/vi/conductor.cpp" conductor_source)
+if(PS5_NATIVE AND EDEN_PS5_VULKAN)
+    # Count the guest VI periods, including periods with no new framebuffer.
+    eden_replace_exact(conductor_source conductor.cpp 1 "void Conductor::ProcessVsync() {"
+        "void Conductor::ProcessVsync() {\n    ++::Eden::Display::vi_tick;")
+endif()
 # Vsync composition delay (every build, multicore; performance.h compose_delay_us): signal the
 # guest vsync first and compose later, so a frame the game queues in response to the vsync is
 # latched at that same vsync.

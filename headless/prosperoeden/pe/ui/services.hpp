@@ -95,6 +95,8 @@ struct SettingsService
     // Frame generation: 0 this build has none (its settings are not shown), 1 the user's
     // Lossless.dll is missing (they are shown greyed out), 2 ready.
     virtual int frame_gen_state() { return 0; }
+    // Same states as frame_gen_state, plus 3 for an incompatible DLL.
+    virtual int lsfg4_state() { return 0; }
     // MihawkGen neural frame generation: 0 not compiled, 1 weights missing, 2 ready.
     virtual int mihawkgen_state() { return 0; }
     virtual const std::vector<std::string> &language_labels() = 0;

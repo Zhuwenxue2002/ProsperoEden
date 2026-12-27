@@ -93,6 +93,15 @@ def renderer(port: Port):
         ('void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {',
          'void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {\n'
          + (port.headless / 'vulkan_guest_resolution.inc').read_text()),
+        # Fixed presenters queue callbacks that retain the renderer. Finish
+        # submitting them before the device wait and member destruction.
+        ('RendererVulkan::~RendererVulkan() {', """RendererVulkan::~RendererVulkan() {
+#ifdef HAS_MIHAWKGEN
+    if (mihawk_format != VK_FORMAT_UNDEFINED) {
+        scheduler.WaitWorker();
+        present_manager.WaitPresent();
+    }
+#endif"""),
         # The HUD counted the guest rate only: OnFrameDisplayed() runs once per Composite(), while the
         # frames frame generation adds are presented through PresentManager::Present() (hud.h). Count
         # every frame handed to the present manager.
@@ -122,14 +131,14 @@ def renderer(port: Port):
         ('    present_manager.Present(frame);\n#ifdef HAS_LSFG\n    scheduler.DispatchWork();\n#endif',
          '    present_manager.Present(frame);\n    Eden::CountPresentedFrame();\n'
          '    scheduler.DispatchWork();'),
-        # MihawkGen neural frame generation: skip the LSFG block when MihawkGen is active,
-        # and run MihawkGen's own present path instead (headless/vulkan_mihawkgen.inc).
+        # Skip Eden LSFG for both fixed 2x methods (MihawkGen and PE LSFG 4),
+        # and run their shared present path instead (headless/vulkan_mihawkgen.inc).
         ('#ifdef HAS_LSFG\n    void(frame_gen.WantedGenerations',
          '#ifdef HAS_LSFG\n'
          '#ifndef HAS_MIHAWKGEN\n'
          '#define EDEN_LSFG_GATE true\n'
          '#else\n'
-         '#define EDEN_LSFG_GATE (!Eden::MihawkGenBridge::active.load(std::memory_order_relaxed))\n'
+         '#define EDEN_LSFG_GATE (Eden::MihawkGenBridge::route.load() == Eden::MihawkGenBridge::Route::EdenLsfg)\n'
          '#endif\n'
          '    if (EDEN_LSFG_GATE) {\n'
          '    void(frame_gen.WantedGenerations'),
@@ -191,6 +200,34 @@ def hud_shaders(port: Port):
 
 
 def frame_generation(port: Port):
+    # Reuse Eden's PE reader, keeping its native resource and cache checks for
+    # the Eden method. Only the explicit LSFG 4 entry reads DXBC resources.
+    port.adapt('src/video_core/frame_gen/lossless_dll.cpp', 'vulkan_lossless_dll.cpp', [
+        ('\n                                              ResourceSpans& out_resources) {',
+         '\n                                              ResourceSpans& out_resources, bool lsfg4 = false) {'),
+        ('if (!HasNativeShaders(out_resources)) {',
+         'if (!lsfg4 && !HasNativeShaders(out_resources)) {'),
+        ('#include "video_core/frame_gen/lossless_dll.h"',
+         '#include "video_core/frame_gen/lossless_dll.h"\n#ifdef HAS_MIHAWKGEN\n#include "lsfg4/resources.h"\n#endif'),
+        ('std::vector<u8>& out_image) {', 'std::vector<u8>& out_image, size_t limit = 0) {'),
+        ('    out_image.resize(static_cast<size_t>(file.GetSize()));',
+         """    const auto bytes = file.GetSize();
+    if (limit && bytes > limit) return LosslessStatus::UnreadableFile;
+    out_image.resize(static_cast<size_t>(bytes));"""),
+        ('LosslessStatus GetInstalledLosslessStatus() {', """#ifdef HAS_MIHAWKGEN
+bool ReadLsfg4Resources(const std::filesystem::path& path, Eden::Lsfg4Resources* out) {
+    if (out) out->clear();
+    std::vector<u8> image;
+    if (ReadImageFile(path, image, 64u << 20) != LosslessStatus::Ok) return false;
+    ResourceSpans spans;
+    return ParseShaderSpans(image, spans, true) == LosslessStatus::Ok &&
+           Eden::ValidateLsfg4(spans, out);
+}
+#endif
+
+LosslessStatus GetInstalledLosslessStatus() {"""),
+    ])
+
     # Eden loads these shaders when the renderer starts, whether frames are to be generated or not:
     # the reasons are only written when the setting is on, or every session without the user's
     # Lossless.dll would say so.
