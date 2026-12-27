@@ -11,6 +11,7 @@ namespace Eden {
 class Lsfg4Pacer {
 public:
     bool Capture();
+    void TraceFrame(bool storage, bool room, bool presented);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -29,6 +30,15 @@ private:
     unsigned count_{}, cursor_{}, skipped_{};
     int output_{}, game_{};
     Mode mode_ = Mode::Warming;
+
+    // Preserve the observation window across repeated warm-up resets.
+    struct Trace {
+        Clock::time_point start{};
+        unsigned frames{}, no_storage{}, no_room{}, samples{}, resets{}, captures{}, presented{};
+        unsigned output_change{}, game_change{}, skips{}, invalid{}, zero{}, jump{}, gap{};
+        std::uint64_t delta{};
+        double longest_ms{};
+    } trace_;
 };
 
 } // namespace Eden

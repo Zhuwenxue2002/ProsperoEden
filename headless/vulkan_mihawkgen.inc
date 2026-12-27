@@ -1,5 +1,6 @@
 // Included in RendererVulkan::Composite for MihawkGen and PE LSFG 4.
 #ifdef HAS_MIHAWKGEN
+    bool pe_generated_present = false;
     if (Eden::MihawkGenBridge::route.load() == Eden::MihawkGenBridge::Route::Fixed &&
         frame->storage_view && present_manager.MaxExtraFrames() > 0) {
         const VkExtent2D extent{frame->width, frame->height};
@@ -103,10 +104,15 @@
             if (generated) {
                 scheduler.Flush(*generated->render_ready);
                 present_manager.Present(generated);
+                pe_generated_present = true;
                 Eden::CountPresentedFrame();
             }
         }
     } else {
         mihawk_warm = false;
+    }
+    if (Eden::MihawkGenBridge::resources) {
+        mihawkgen_.TraceLsfg4(!!frame->storage_view, present_manager.MaxExtraFrames() > 0,
+                              pe_generated_present);
     }
 #endif
