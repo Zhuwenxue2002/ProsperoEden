@@ -2,17 +2,17 @@
 
 ## 上游基座状态
 
-> 核对日期：2026-12-21 · 当前分支：`beta`（L7）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
+> 核对日期：2026-12-26 · 当前分支：`beta`（L8）· 版本来源：`tools/deps.json`、`UPSTREAM.json`
 
 | 基座 | 当前版本/提交 | 状态 | 说明 |
 |---|---|---|---|
-| Eden | `fee2923f`（2026-12-20） | 候选 | 待 Release 构建和真机验收 |
-| PS5_Mesa | `75238ae4`（2026-11-17） | 最新 | RADV 驱动 |
+| Eden | `db667899`（2026-12-25） | 候选 | 待 Release 构建和真机验收 |
+| PS5_Mesa | `25771336`（2026-12-19） | 候选 | RADV 驱动，待构建和真机验收 |
 | PS5_Vulkan | `7f492b4c`（2026-11-10） | 最新 | RADV 构建配方 |
 | PS5_PayloadSDK | `b83202be`（2026-09-28） | 保持旧版 | 被 PS5_Vulkan 配方按名称钉住 |
 | PS5_MihawkGen | `c57232a9`（2026-10-14） | 最新 | 神经帧生成 |
 | ps5-opengl | v1.0.2 | 最新 | OpenGL 4.6 SDK |
-| ShadowMountPlus | 1.7beta12 | 最新 release | 存储挂载，必需 |
+| ShadowMountPlus | 1.7beta12 | 保持原版 | 外部挂载工具，上游已发布 1.17beta13b |
 | ps5-native-app-boilerplate | `dd44bbdc`（2026-09-29） | 固定 | 内含 Payload SDK v0.42 |
 | ps5-homebrew-ui | `aed286b8` | 固定 | 仅取主题、字体和音频文件 |
 | HarfBuzz | 15.2.0 | 最新 | 启动器非拉丁文字整形 |
@@ -72,7 +72,7 @@ Local-wireless multiplayer through Eden rooms is new in v1.000.110 and experimen
 - **Output resolution** - the picture is made at 1080p, 1440p or 2160p: **Output resolution** in **Settings > Video**. The menu is drawn at that size too, and the PS5 scales it to your TV.
 - **A steadier frame rate in heavy scenes** - some games time their own frames and drop to a lower frame rate (30 to 20, or 60 to 30) as soon as a frame takes a little too long. ProsperoEden lets the game's clock give by up to 15% in those moments, so the game keeps its frame rate and runs a few percent slower instead of losing a third of its frames.
 - **120 Hz output** - on a display that shows 120 Hz, games can run on a 120 Hz output: **Refresh rate** in **Settings > Video**, or in one game's settings. A frame that is a little late is then shown 8 ms later instead of 17 ms, and patches for more than 60 FPS need it. The menu stays at 60 Hz.
-- **Frame generation** - between two of a game's own pictures ProsperoEden can show one made up from them, so a 30 FPS game looks like 60: **Frame generation** in **Settings > Video**, or in one game's settings. Two methods: **MihawkGen**, which comes with the app, or Lossless Scaling with your own copy of it; see [Frame generation](docs/SETTINGS.md#frame-generation).
+- **Frame generation** - between two of a game's own pictures ProsperoEden can show one made up from them, so a 30 FPS game looks like 60: **Frame generation** in **Settings > Video**, or in one game's settings. Choose **MihawkGen** (included), **LSFG (Eden)** or **LSFG 4 (PE)** (both require your own matching Lossless Scaling DLL). See [Frame generation](docs/SETTINGS.md#frame-generation).
 - **Post-processing (ReShade FX)** - a look drawn over the game's picture: **Post-processing** in **Settings > Video**, or in one game's settings, with the Vulkan renderer. Six presets come with the app (Anime, Cinematic, Clean, Dreamy, Retro, Vivid). Presets of your own (`.fxp`) go in `/data/prosperoeden/user/post_presets/` and the ReShade FX effects they use (`.fx`, with any `.fxh` they include) in `/data/prosperoeden/user/post_shaders/`; a game's own presets and effects go in its game folder's `reshade/`, and are offered for that game only. They are listed after a restart. See [Post-processing](docs/SETTINGS.md#post-processing).
 - **Game files anywhere** - keys, firmware, and games can live in any folder the PS5 can read: internal storage, an M.2 or external drive, or a USB device.
 - **Folder browser** - pick the game files folder in **Settings > Game files**. It shows how many keys, firmware files, and games each folder holds. Hold L1/R1 to page quickly.

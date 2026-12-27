@@ -772,6 +772,8 @@ void GraphicsWindow::OnFrameDisplayed() {
         vulkan_hud_clock.Present(now);
         if (system && now - vulkan_hud_stats_time >= 1.0) {
             vulkan_hud_speed = system->GetAndResetPerfStats().emulation_speed * 100.0;
+            Display::speed_percent.store(vulkan_hud_speed, std::memory_order_relaxed);
+            Display::speed_sample.fetch_add(1, std::memory_order_release);
             vulkan_hud_stats_time = now;
         }
         const std::string message = CurrentHudMessage();

@@ -338,7 +338,7 @@ struct Preferences
     // Lossless Scaling frame generation (Vulkan only): between a game's own frames, show
     // frames generated from them, up to the output's rate.
     bool frame_gen = false;
-    int frame_gen_method = 0;      // 0 Lossless Scaling, 1 MihawkGen
+    int frame_gen_method = 0;      // 0 Lossless Scaling, 1 MihawkGen, 2 LSFG 4 (PE)
     int frame_gen_target = 0;      // index into kFrameGenTargetKeys: 0 auto, then 60/90/120/144/240
     int frame_gen_multiplier = 0;  // index into kFrameGenMultiplierKeys: 2x, 3x, 4x
     int post_processing = 0;       // index into Services::post_processing_labels: 0 off, then a preset
@@ -403,7 +403,7 @@ struct GameSettings
     int hud_size = -1;   // the overlay's chip: 0 regular, 1 large
     int hud_corner = -1; // 0 top left, 1 top right, 2 bottom left, 3 bottom right
     int frame_gen = -1;  // Lossless Scaling frame generation (Vulkan only)
-    int frame_gen_method = -1;      // 0 Lossless Scaling, 1 MihawkGen
+    int frame_gen_method = -1;      // 0 Lossless Scaling, 1 MihawkGen, 2 LSFG 4 (PE)
     int frame_gen_target = -1;      // index into kFrameGenTargetKeys
     int frame_gen_multiplier = -1;  // index into kFrameGenMultiplierKeys
     int post_processing = -1;       // index into Services::post_processing_labels (0 off)

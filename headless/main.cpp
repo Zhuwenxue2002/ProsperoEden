@@ -477,9 +477,8 @@ static void ApplyPostProcessing(const char* guest, const Eden::Preferences& vide
 }
 
 static void ConfigureFrameGeneration(const Eden::Preferences& video) {
-    // Frame generation: common setup for both methods (LSFG and MihawkGen).
-    // The target rate and multiplier control the pacer regardless of which method
-    // generates the frames. framegen.txt overrides them; Vulkan only.
+    // Frame generation: common setup for all methods.
+    // framegen.txt can enable any method. Only Eden LSFG takes a custom target or multiplier.
     const auto choice = [](const auto& options, int index) {
         return options[std::clamp(index, 0, static_cast<int>(std::size(options)) - 1)];
     };
@@ -526,22 +525,35 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
 #endif
 #ifdef EDEN_PS5_MIHAWKGEN
     const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
-    Eden::MihawkGenBridge::active.store(use_mihawkgen);
+    Eden::MihawkGenBridge::resources.reset();
+    bool use_lsfg4 = false;
+#ifdef EDEN_PS5_FRAMEGEN
+    if (wants_framegen && video.frame_gen_method == 2) {
+        auto resources = std::make_shared<Eden::Lsfg4Resources>();
+        use_lsfg4 = VideoCore::FrameGen::ReadLsfg4Resources(
+            VideoCore::FrameGen::GetLosslessDllPath(), resources.get());
+        if (use_lsfg4) Eden::MihawkGenBridge::resources = std::move(resources);
+        Eden::Report("launch", use_lsfg4 ? "LSFG 4 (PE): DXBC resources verified, fixed 2x"
+                                         : "LSFG 4 (PE): need Lossless.dll 3.3.0.0, presenting original frames");
+    }
+#endif
+    Eden::MihawkGenBridge::timing = video.detailed_logging;
     if (use_mihawkgen) {
         Eden::MihawkGenBridge::weights_path =
             Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")
                 ? Eden::UserDir() + "/mihawkgen/network.fgw"
                 : Eden::AppDir() + "/mihawkgen/network.fgw";
-        Eden::MihawkGenBridge::target_rate.store(target);
-        Eden::MihawkGenBridge::multiplier.store(multiplier);
+        Eden::Report("launch", ("MihawkGen weights: " + Eden::MihawkGenBridge::weights_path).c_str());
+    }
+    // Neither fixed 2x method consumes the Eden target or multiplier overrides.
+    if (use_mihawkgen || use_lsfg4) {
+        target = 0;
+        multiplier = 2;
         set_pacing(true);
     }
-    Eden::Report("launch",
-                 (std::string("MihawkGen frame generation: ") +
-                  (use_mihawkgen ? "active" : "inactive") + "; weights " +
-                  (Eden::FileExists(Eden::MihawkGenBridge::weights_path)
-                       ? "found" : "not found") +
-                  " at " + Eden::MihawkGenBridge::weights_path).c_str());
+    using Route = Eden::MihawkGenBridge::Route;
+    Eden::MihawkGenBridge::route.store(use_mihawkgen || use_lsfg4 ? Route::Fixed :
+                                      video.frame_gen_method == 0 ? Route::EdenLsfg : Route::Off);
 #endif
 }
 
@@ -752,10 +764,6 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
         {"jit_table=off", Common::PageTable::direct_tables_requested, false},
         // EDEN_DEV_CPUWRITE: guest writes to GPU-tracked pages broken down per core.
         {"cpu_write_detail=on", Eden::Performance::cpu_write_detail, true},
-        // Guest writes wait for a GPU cache lock the GPU thread holds, as upstream (performance.h).
-        {"cpu_write_defer=off", Eden::Performance::cpu_write_defer, false},
-        // Guest reads skip the download check while the GPU thread holds the texture cache lock.
-        {"cpu_read_skip=on", Eden::Performance::cpu_read_skip, true},
         // Eden's rule: evict GPU-written textures from the "expected" memory mark on.
         {"gc_dirty=upstream", Eden::Performance::gc_keep_dirty, false},
         // Whole-image uploads after every guest write, as upstream (texture_partial.h).
@@ -1158,6 +1166,10 @@ struct SessionTuning {
                                                        : Settings::ConsoleMode::Handheld);
         Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
 #endif
+#endif
+#if defined(PS5_NATIVE) && defined(EDEN_PS5_VULKAN)
+        // Preserve PE's descriptor path. Eden still checks support and buffer device address.
+        Settings::values.enable_descriptor_buffer.SetValue(!Eden::DevVulkan::disable_descriptor_buffer);
 #endif
         // The guest's memory as a service, before the session takes it (dev-settings cram=off ...).
         Common::SetGuestMemoryService(dev_cram_on, dev_cram_scan, dev_cram_dedup);

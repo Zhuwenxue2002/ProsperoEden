@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+
+namespace Eden {
+
+// Renderer-thread only. Sample real composites, never intermediate presents.
+class Lsfg4Pacer {
+public:
+    bool Capture();
+
+private:
+    using Clock = std::chrono::steady_clock;
+    enum class Mode { Warming, NoRoom, Unsteady, Cooling, Active };
+    bool Select(Mode next, double refreshes);
+
+    bool Cooling(Clock::time_point now);
+    Clock::time_point last_{}, resume_{}, floor_until_{};
+    unsigned speed_sample_{}, slow_{}, pause_seconds_{10};
+    double floor_{95}, slow_sum_{}, paused_sum_{};
+    unsigned paused_samples_{};
+    bool generated_{};
+
+    std::uint64_t tick_{};
+    std::array<unsigned, 8> intervals_{};
+    unsigned count_{}, cursor_{}, skipped_{};
+    int output_{}, game_{};
+    Mode mode_ = Mode::Warming;
+};
+
+} // namespace Eden

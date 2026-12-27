@@ -143,7 +143,23 @@ Restart ProsperoEden after adding files: the list is read when the menu opens. A
 
 Frame generation shows, between two pictures a game draws, one that is made up from them. A game that runs at 30 FPS then looks like 60. It does not make the game itself faster, it adds a little delay between a button and its effect, and fast motion can show faults in the made-up pictures. It works with the Vulkan renderer.
 
-**Frame gen method** chooses how the pictures are made: **MihawkGen**, a neural network that comes with the app and needs nothing else, or Lossless Scaling. A method that is not available on the console is skipped.
+Choose **Frame gen method** in **Settings > Video** or in a game's **Video** options.
+
+| Method | Input | Output |
+|---|---|---|
+| **LSFG (Eden)** | Your existing Eden-compatible `Lossless.dll` | Saved target rate or multiplier |
+| **MihawkGen** | Bundled neural network | Fixed 2x |
+| **LSFG 4 (PE)** | Your `Lossless.dll` from Lossless Scaling 3.3 (file version 3.3.0.0) | Fixed 2x |
+
+**LSFG 4 (PE)** inserts one frame between consecutive originals when the display can show both. Start with a steady 30 FPS game on a 60 Hz display. A 60 FPS game needs an actual 120 Hz output. The first pictures appear while the shaders compile in the background.
+
+PE checks the last eight game frame intervals using the emulated display clock. It shows original frames alone when there is no room, the intervals are uneven, or playback resumes after a gap. Once the input settles, it starts a fresh history. If emulation slows for three consecutive samples, PE pauses interpolation for ten seconds to compare speeds. Repeated slowdowns caused by interpolation extend this pause, up to 160 seconds.
+
+PE copies its own FPS overlay from the current real frame. In-game text and menus remain part of the interpolated picture. Fast camera cuts, subtitles and health bars can still show artifacts.
+
+For both fixed methods, **Frame gen target** shows **Off** and **Frame gen multiplier** shows **2x**. The cursor skips both rows. Switching back to **LSFG (Eden)** restores the saved values. Existing settings keep their original method. The new settings file value is `"frame_gen_method": "lsfg4"`.
+
+With **Settings > Diagnostics > Detailed logging** on, look for `MihawkGen GPU` or `LSFG 4 GPU` in `stderr.log`. When GPU timestamps are available, every 120 completed samples the log gives the average generation and history copy times and the slowest combined time in milliseconds. The first frame only fills the history and is excluded.
 
 Lossless Scaling's frame generation ([Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/)) cannot be included with ProsperoEden: for it you need your own copy of that program.
 
@@ -151,7 +167,11 @@ Lossless Scaling's frame generation ([Lossless Scaling](https://store.steampower
 2. Copy it to the console as `/data/prosperoeden/user/lossless/Lossless.dll`.
 3. Set **Frame generation** to on in **Settings > Video**, or for one game: Triangle on the game in the Library, then **Video**. It applies the next time the game starts.
 
-Without the file, the three settings are greyed out and say **Unavailable**.
+Both LSFG methods read the same file. Selecting a method does not switch DLLs. Close the game before replacing the file. A missing DLL disables the LSFG toggle. An incompatible file shows **Unavailable (Lossless.dll 3.3.0.0)** on the PE toggle. PE checks the shader contents again at game launch. Missing or unsupported resources and initialization failures leave the game on original frames without changing your saved selection.
+
+In `stderr.log`, `LSFG 4 (PE): ready, fixed 2x` confirms setup. Look for `LSFG 4: generating` when the input has settled. The log also reports insufficient refresh headroom, unstable timing and slowdown pauses.
+
+The following target and multiplier controls apply to **LSFG (Eden)**.
 
 | Setting | What it does |
 |---|---|

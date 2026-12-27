@@ -125,7 +125,7 @@ endif()
 if(EDEN_PS5_FRAMEGEN)
     get_target_property(video_sources video_core SOURCES)
     list(APPEND video_sources
-        frame_gen/lossless_dll.cpp
+        "${PORT_BUILD_DIR}/vulkan_lossless_dll.cpp"
         frame_gen/lsfg_translate.cpp
         # The port's copies: prepare-vulkan-port.py adds the frame generation diagnostics to
         # these two (tools/prepare-vulkan-port.py), so the generated files replace the originals.
@@ -168,13 +168,22 @@ if(EDEN_PS5_MIHAWKGEN AND EXISTS "${MIHAWKGEN_ROOT}/framegen/include/framegen.h"
         "${MIHAWKGEN_ROOT}/framegen/src/fg_splat.cpp"
         "${MIHAWKGEN_ROOT}/framegen/src/fg_vulkan.cpp"
         "${MIHAWKGEN_VOLK_DIR}/volk.c"
+        "${EDEN_PORT_DIR}/lsfg4/backend.cpp"
         "${EDEN_PORT_DIR}/mihawkgen.cpp")
     add_library(mihawkgen STATIC
-        ${MIHAWKGEN_VOLK_SOURCES})
+        ${MIHAWKGEN_VOLK_SOURCES}
+        "${EDEN_PORT_DIR}/lsfg4/validation.cpp"
+        "${EDEN_PORT_DIR}/lsfg4/pacing.cpp"
+        "${PORT_ROOT}/third_party/longshot-oberon/dxbc_spirv.cpp")
+    # With the launcher this is already provided by update-check.o.
+    if(NOT EDEN_PS5_OPENGL)
+        target_sources(mihawkgen PRIVATE "${EDEN_PORT_DIR}/update_check/self_update_sha256.c")
+    endif()
     set_source_files_properties(${MIHAWKGEN_VOLK_SOURCES}
         TARGET_DIRECTORY mihawkgen PROPERTIES COMPILE_FLAGS
         "-include ${MIHAWKGEN_VOLK_DIR}/volk.h")
     target_include_directories(mihawkgen PRIVATE
+        "${PORT_ROOT}/third_party/longshot-oberon"
         "${MIHAWKGEN_ROOT}/framegen/include"
         "${MIHAWKGEN_ROOT}/framegen/src"
         "${MIHAWKGEN_VOLK_DIR}"

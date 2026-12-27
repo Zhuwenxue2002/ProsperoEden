@@ -3,6 +3,7 @@
 
 #include "assets_dir.h"
 #include "diagnostics.h"
+#include "lsfg4/resources.h"
 #include "multiplayer_logging.h"
 #include "pe/core/strings.hpp"
 #include "pe/ui/menu_languages.hpp"
@@ -207,6 +208,34 @@ const std::vector<std::string>& EdenServices::resolution_keys() {
 int EdenServices::frame_gen_state() {
 #ifdef EDEN_PS5_FRAMEGEN
     return Eden::FileExists(Eden::UserDir() + "/lossless/Lossless.dll") ? 2 : 1;
+#else
+    return 0;
+#endif
+}
+
+int EdenServices::lsfg4_state() {
+#if defined(EDEN_PS5_FRAMEGEN) && defined(EDEN_PS5_MIHAWKGEN)
+    // Drawing the menu calls this every frame. Re-probe on file replacement,
+    // and always revalidate the actual bytes independently at game launch.
+    struct Probe {
+        std::string path;
+        struct stat metadata{};
+        int state{};
+    };
+    static thread_local Probe probe;
+    const auto path = Eden::UserDir() + "/lossless/Lossless.dll";
+    struct stat info{};
+    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+        probe = {};
+        return 1;
+    }
+    if (probe.path != path || probe.metadata.st_ino != info.st_ino ||
+        probe.metadata.st_size != info.st_size || probe.metadata.st_mtime != info.st_mtime ||
+        probe.metadata.st_ctime != info.st_ctime) {
+        const bool ok = VideoCore::FrameGen::ReadLsfg4Resources(path, nullptr);
+        probe = {path, info, ok ? 2 : 3};
+    }
+    return probe.state;
 #else
     return 0;
 #endif

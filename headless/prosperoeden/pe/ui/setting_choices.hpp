@@ -17,9 +17,30 @@ namespace pe::ui
 {
 
 inline constexpr const char *kOutputs[] = {"1080p", "1440p", "2160p"};
-inline constexpr const char *kFrameGenMethodNames[] = {"Lossless Scaling", "MihawkGen"};
+inline constexpr const char *kFrameGenMethodNames[] = {"LSFG (Eden)", "MihawkGen", "LSFG 4 (PE)"};
 inline constexpr const char *kFrameGenTargetNames[] = {"", "60", "90", "120", "144", "240"};
 inline constexpr const char *kFrameGenMultiplierNames[] = {"2x", "3x", "4x"};
+
+inline bool fixed_frame_gen(int method)
+{
+    return method == 1 || method == 2;
+}
+
+inline bool frame_gen_available(SettingsService &services, int method)
+{
+    switch (method)
+    {
+    case 0: return services.frame_gen_state() == 2;
+    case 1: return services.mihawkgen_state() == 2;
+    case 2: return services.lsfg4_state() == 2;
+    default: return false;
+    }
+}
+
+inline std::string frame_gen_unavailable(int method)
+{
+    return method == 2 ? tr("Unavailable") + " (Lossless.dll 3.3.0.0)" : tr("Unavailable");
+}
 
 // The order is also used by GameSettings::performance and the switch animations.
 inline constexpr bool Preferences::*kPerformanceFields[] = {

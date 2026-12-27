@@ -697,7 +697,8 @@ void Launcher::press_dialog(Key key)
     }
     if ((key == Key::up || key == Key::down) && OptionList::layout_for(dialogs_.active()).visible > 0)
     {
-        if (options_.rows.move(key == Key::down ? 1 : -1))
+        const bool fixed = dialogs_.active() == Modal::video && rows == kVideoRows && fixed_frame_gen(prefs_.frame_gen_method);
+        if (options_.rows.move(key == Key::down ? 1 : -1, fixed ? 2 : 0))
         {
             options_.row = options_.rows.selected;
             message_.clear();
@@ -843,22 +844,25 @@ void Launcher::press_dialog(Key key)
             return;
         }
         else if (options_.row == video_frame_gen_method) {
-            auto method_available = [&](int m) {
-                return m == 0 ? services_.frame_gen_state() == 2
-                              : services_.mihawkgen_state() == 2;
-            };
             int m = std::clamp(prefs_.frame_gen_method, 0, kFrameGenMethods - 1);
             for (int i = 0; i < kFrameGenMethods; ++i) {
                 m = (m + step + kFrameGenMethods) % kFrameGenMethods;
-                if (method_available(m)) break;
+                // Leave an incompatible LSFG 4 file selectable so the user
+                // sees the required version instead of silently skipping it.
+                if (m == 2 ? services_.lsfg4_state() >= 2 : frame_gen_available(services_, m)) break;
             }
             prefs_.frame_gen_method = m;
+            if (fixed_frame_gen(m))
+                options_.rows.reveal_below(2);
         }
+        else if (fixed_frame_gen(prefs_.frame_gen_method) && options_.row >= video_frame_gen_target)
+            return;
         else if (options_.row >= video_frame_gen && options_.row != video_frame_gen_method &&
-                 (prefs_.frame_gen_method == 0 ? services_.frame_gen_state() != 2
-                                               : services_.mihawkgen_state() != 2))
+                 !frame_gen_available(services_, prefs_.frame_gen_method))
         {
-            if (prefs_.frame_gen_method == 0)
+            if (prefs_.frame_gen_method == 2)
+                say(frame_gen_unavailable(2), true);
+            else if (prefs_.frame_gen_method == 0)
                 say(tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
             else
                 say(tr("Frame generation needs MihawkGen weights (network.fgw)."), true);
@@ -1265,10 +1269,7 @@ void Launcher::draw_dialog(Canvas &c, float open)
             frame_target_name(prefs_.frame_gen_target),
             kFrameGenMultiplierNames[std::clamp(prefs_.frame_gen_multiplier, 0, kFrameGenMultipliers - 1)],
         };
-        const bool lsfg_locked = services_.frame_gen_state() != 2;
-        const bool mihawkgen_locked = services_.mihawkgen_state() != 2;
-        const bool frame_gen_locked = prefs_.frame_gen_method == 0 ? lsfg_locked :
-                                      prefs_.frame_gen_method == 1 ? mihawkgen_locked : true;
+        const bool frame_gen_locked = !frame_gen_available(services_, prefs_.frame_gen_method);
         static constexpr const char *kNames[kVideoRows] = {
             TR("Renderer"),         TR("Output resolution"), TR("Resolution"),
             TR("Upscaling filter"), TR("ASTC textures"),     TR("Refresh rate"),
@@ -1290,11 +1291,17 @@ void Launcher::draw_dialog(Canvas &c, float open)
                                                 th().size_small, th().meta, 320.0f, Align::right);
                 label(row, tr(kNames[row]), shown);
             }
+            else if (fixed_frame_gen(prefs_.frame_gen_method) && row >= video_frame_gen_target)
+            {
+                list.push_opacity(0.38f);
+                label(row, tr(kNames[row]), choice(row, row == video_frame_gen_target ? tr("Off") : kFrameGenMultiplierNames[0]));
+                list.pop_opacity();
+            }
             else if (row >= video_frame_gen && row != video_frame_gen_method && frame_gen_locked)
             {
                 // Greyed out: the selected method's requirement is not met.
                 list.push_opacity(0.38f);
-                label(row, tr(kNames[row]), choice(row, tr("Unavailable")));
+                label(row, tr(kNames[row]), choice(row, frame_gen_unavailable(prefs_.frame_gen_method)));
                 list.pop_opacity();
             }
             else

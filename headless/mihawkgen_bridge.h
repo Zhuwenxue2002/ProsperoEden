@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// MihawkGen neural frame generation: global state the renderer reads.
+// Shared state for the PS5 fixed 2x presenters.
 // main.cpp sets these before a session's renderer starts; the Vulkan present path
-// (prepare-vulkan-port.py) reads them to decide whether to initialise MihawkGen
-// and generate frames through it instead of LSFG.
+// (prepare-vulkan-port.py) bypasses Eden LSFG when either method is active.
 #pragma once
 
+#include "lsfg4/resources.h"
 #include <atomic>
+#include <memory>
 #include <string>
 
 namespace Eden::MihawkGenBridge {
 
-inline std::atomic<bool> active{false};
+// Keep a failed PE selection out of Eden's eager DLL loader.
+enum class Route { EdenLsfg, Fixed, Off };
+inline std::atomic<Route> route{Route::Off};
+inline std::shared_ptr<const Lsfg4Resources> resources;
 inline std::string weights_path;
-inline std::atomic<int> target_rate{0};
-inline std::atomic<int> multiplier{2};
+inline bool timing = false;
 
 } // namespace Eden::MihawkGenBridge

@@ -7,6 +7,7 @@
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 
 namespace Eden::Display {
 // Settings > Video > Output resolution: 1920x1080, 2560x1440 or 3840x2160, set before a session's
@@ -32,6 +33,23 @@ inline constexpr int kSettleSeconds = 5;
 // interval of 0, or a percentage of 60 Hz). Kept by the clock itself (Eden's vi/conductor.cpp,
 // derived in headless/cmake/services.cmake).
 inline std::atomic<int> game_millihertz{60000};
+// Tag each composite at submission, before dispatch or guest fence waits.
+// The VI and renderer threads own separate copies. Guest ticks, unlike the
+// time between presents, cannot be lengthened by an extra blocking present.
+struct CompositeStamp {
+    std::uint64_t tick{};
+    int millihertz{};
+};
+inline thread_local std::uint64_t vi_tick{};
+inline thread_local CompositeStamp composite_stamp{};
+inline CompositeStamp StampComposite() {
+    return {vi_tick, game_millihertz.load(std::memory_order_relaxed)};
+}
+
+// Once per second from the existing Vulkan HUD sampler. Never reset the
+// emulator's performance counters a second time to pace generated frames.
+inline std::atomic<double> speed_percent{0};
+inline std::atomic<unsigned> speed_sample{0};
 // Frames left out since the session began (SkipFrame).
 inline std::atomic<unsigned> skipped_frames{0};
 // Frames made since the process started: GraphicsWindow::frame_total's cross-thread copy, and the
