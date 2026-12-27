@@ -404,7 +404,8 @@ std::string Launcher::session_line(const GameSettings &game, bool docked)
     add(hertz(game.refresh >= 0 ? game.refresh : prefs_.refresh));
     const bool generated = game.frame_gen >= 0 ? game.frame_gen != 0 : prefs_.frame_gen;
     const int renderer = game.renderer >= 0 ? game.renderer : prefs_.renderer;
-    if (generated && renderer != 0 && services_.frame_gen_state() == 2)
+    const int method = game.frame_gen_method >= 0 ? game.frame_gen_method : prefs_.frame_gen_method;
+    if (generated && renderer != 0 && frame_gen_available(services_, method))
         add(tr("Frame generation"));
     return line;
 }

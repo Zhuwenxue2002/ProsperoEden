@@ -122,8 +122,8 @@ def renderer(port: Port):
         ('    present_manager.Present(frame);\n#ifdef HAS_LSFG\n    scheduler.DispatchWork();\n#endif',
          '    present_manager.Present(frame);\n    Eden::CountPresentedFrame();\n'
          '    scheduler.DispatchWork();'),
-        # MihawkGen neural frame generation: skip the LSFG block when MihawkGen is active,
-        # and run MihawkGen's own present path instead (headless/vulkan_mihawkgen.inc).
+        # Skip Eden LSFG for both fixed 2x methods (MihawkGen and PE LSFG 4),
+        # and run their shared present path instead (headless/vulkan_mihawkgen.inc).
         ('#ifdef HAS_LSFG\n    void(frame_gen.WantedGenerations',
          '#ifdef HAS_LSFG\n'
          '#ifndef HAS_MIHAWKGEN\n'
@@ -191,6 +191,37 @@ def hud_shaders(port: Port):
 
 
 def frame_generation(port: Port):
+    # Reuse Eden's PE reader, keeping its native resource and cache checks for
+    # the Eden method. Only the explicit LSFG 4 entry reads DXBC resources.
+    port.adapt('src/video_core/frame_gen/lossless_dll.cpp', 'vulkan_lossless_dll.cpp', [
+        ('\n                                              ResourceSpans& out_resources) {',
+         '\n                                              ResourceSpans& out_resources, bool lsfg4 = false) {'),
+        ('if (!HasNativeShaders(out_resources)) {',
+         'if (!lsfg4 && !HasNativeShaders(out_resources)) {'),
+        ('LosslessStatus GetInstalledLosslessStatus() {', """LosslessStatus ReadLsfg4Resources(ShaderResources& resources) {
+    resources.clear();
+    std::vector<u8> image;
+    const auto status = ReadImageFile(GetLosslessDllPath(), image);
+    if (status != LosslessStatus::Ok) return status;
+    ResourceSpans spans;
+    const auto parsed = ParseShaderSpans(image, spans, true);
+    if (parsed != LosslessStatus::Ok) return parsed;
+    for (u32 id = 401; id <= 432; ++id) {
+        if (id > 426 && id < 432) continue; // No separate UI mask on PE.
+        const auto it = spans.find(id);
+        if (it == spans.end() || it->second.size() < 32 ||
+            std::memcmp(it->second.data(), "DXBC", 4) != 0) {
+            resources.clear();
+            return LosslessStatus::MissingShaders;
+        }
+        resources.emplace(id, std::vector<u8>(it->second.begin(), it->second.end()));
+    }
+    return LosslessStatus::Ok;
+}
+
+LosslessStatus GetInstalledLosslessStatus() {"""),
+    ])
+
     # Eden loads these shaders when the renderer starts, whether frames are to be generated or not:
     # the reasons are only written when the setting is on, or every session without the user's
     # Lossless.dll would say so.

@@ -1,4 +1,4 @@
-// Included in RendererVulkan::Composite in place of the LSFG path.
+// Included in RendererVulkan::Composite for MihawkGen and PE LSFG 4.
 #ifdef HAS_MIHAWKGEN
     if (Eden::MihawkGenBridge::active.load(std::memory_order_relaxed) &&
         frame->storage_view && present_manager.MaxExtraFrames() > 0) {
@@ -27,8 +27,12 @@
             cfg.output_format = VK_FORMAT_R8G8B8A8_UNORM;
             cfg.graphics_family = device.GetGraphicsFamily();
             cfg.timing = Eden::MihawkGenBridge::timing;
-            if (mihawkgen_.Create(cfg) &&
-                mihawkgen_.LoadWeightsFromFile(Eden::MihawkGenBridge::weights_path.c_str())) {
+            if (Eden::MihawkGenBridge::lsfg4)
+                cfg.lsfg4 = &Eden::MihawkGenBridge::resources;
+            if (cfg.lsfg4 && !device.IsFloat16Supported()) {
+                Eden::Report("framegen", "LSFG 4: float16 unavailable, presenting original frames");
+            } else if (mihawkgen_.Create(cfg) &&
+                       (cfg.lsfg4 || mihawkgen_.LoadWeightsFromFile(Eden::MihawkGenBridge::weights_path.c_str()))) {
                 try {
                     mihawk_history = memory_allocator.CreateImage({
                         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -44,7 +48,8 @@
                         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                     });
                     mihawk_history_view = CreateWrappedImageView(device, mihawk_history, format);
-                    Eden::Report("framegen", "MihawkGen: ready, fixed 2x");
+                    Eden::Report("framegen", cfg.lsfg4 ? "LSFG 4 (PE): ready, fixed 2x"
+                                                       : "MihawkGen: ready, fixed 2x");
                 } catch (const vk::Exception& error) {
                     if (error.GetResult() != VK_ERROR_OUT_OF_DEVICE_MEMORY &&
                         error.GetResult() != VK_ERROR_OUT_OF_HOST_MEMORY) {
@@ -52,11 +57,11 @@
                     }
                     mihawk_history = vk::Image{};
                     mihawkgen_.Destroy();
-                    Eden::Report("framegen", "MihawkGen: no memory for history, presenting original frames");
+                    Eden::Report("framegen", "Fixed 2x: no memory for history, presenting original frames");
                 }
             } else {
                 mihawkgen_.Destroy();
-                Eden::Report("framegen", "MihawkGen: initialization failed, presenting original frames");
+                Eden::Report("framegen", "Fixed 2x: initialization failed, presenting original frames");
             }
         }
         if (mihawkgen_.IsReady()) {

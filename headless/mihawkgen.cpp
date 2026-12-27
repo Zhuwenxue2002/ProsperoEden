@@ -25,19 +25,29 @@ bool MihawkGen::Create(const Config& config) {
     Destroy();
 
     Eden::Report("framegen",
-                 ("MihawkGen Create: " + std::to_string(config.width) + "x" +
+                 (std::string(config.lsfg4 ? "LSFG 4 Create: " : "MihawkGen Create: ") +
+                  std::to_string(config.width) + "x" +
                   std::to_string(config.height) + " slots=" +
                   std::to_string(config.slots)).c_str());
 
     if (!config.gipa) {
-        Eden::Report("framegen", "MihawkGen: null gipa in config");
+        Eden::Report("framegen", "Fixed 2x: null gipa in config");
         return false;
     }
-    Eden::Report("framegen", "MihawkGen: initializing volk");
+    Eden::Report("framegen", "Fixed 2x: initializing volk");
     volkInitializeCustom(config.gipa);
     volkLoadInstance(config.instance);
     volkLoadDevice(config.device);
-    Eden::Report("framegen", "MihawkGen: volk ready");
+    Eden::Report("framegen", "Fixed 2x: volk ready");
+
+    if (config.lsfg4) {
+        if (!lsfg4_.Create(config.physical_device, config.device, {config.width, config.height},
+                           config.slots, *config.lsfg4))
+            return false;
+        if (config.timing || DevVulkan::gpu_time)
+            InitTiming(config);
+        return true;
+    }
 
     fg_create_info info{};
     info.device = config.device;
@@ -113,6 +123,7 @@ void MihawkGen::Destroy() {
     if (timing_.pool)
         vkDestroyQueryPool(timing_.device, timing_.pool, nullptr);
     timing_ = {};
+    lsfg4_.Destroy();
     if (ctx_) {
         fg_context_destroy(ctx_);
         ctx_ = nullptr;
@@ -122,7 +133,7 @@ void MihawkGen::Destroy() {
 }
 
 bool MihawkGen::IsReady() const {
-    return ctx_ && network_loaded_;
+    return lsfg4_.Ready() || (ctx_ && network_loaded_);
 }
 
 // Three timestamps per output slot. GetRenderFrame already waited for its present fence,
@@ -132,7 +143,7 @@ static constexpr uint32_t kStamps = 3;
 void MihawkGen::InitTiming(const Config& config) {
     if (!vkCmdWriteTimestamp || !vkCmdResetQueryPool || !vkGetQueryPoolResults ||
         !vkCreateQueryPool || !vkDestroyQueryPool) {
-        Eden::Report("framegen", "MihawkGen: GPU queries unavailable");
+        Eden::Report("framegen", "Fixed 2x: GPU queries unavailable");
         return;
     }
     uint32_t count = 0;
@@ -153,7 +164,7 @@ void MihawkGen::InitTiming(const Config& config) {
     info.queryCount = config.slots * kStamps;
     VkQueryPool pool{};
     if (vkCreateQueryPool(config.device, &info, nullptr, &pool) != VK_SUCCESS) {
-        Eden::Report("framegen", "MihawkGen: GPU timing disabled, query pool unavailable");
+        Eden::Report("framegen", "Fixed 2x: GPU timing disabled, query pool unavailable");
         return;
     }
     timing_.device = config.device;
@@ -180,8 +191,9 @@ void MihawkGen::BeginTiming(VkCommandBuffer cmd, uint32_t slot) {
         if (++stats.samples == 120) {
             char line[192];
             std::snprintf(line, sizeof(line),
-                          "MihawkGen GPU samples=%u generate_avg_ms=%.3f history_avg_ms=%.3f total_max_ms=%.3f",
-                          stats.samples, stats.generate_ms / stats.samples, stats.copy_ms / stats.samples,
+                          "%s GPU samples=%u generate_avg_ms=%.3f history_avg_ms=%.3f total_max_ms=%.3f",
+                          lsfg4_.Ready() ? "LSFG 4" : "MihawkGen", stats.samples,
+                          stats.generate_ms / stats.samples, stats.copy_ms / stats.samples,
                           stats.peak_ms);
             Eden::Report("framegen", line);
             stats.samples = 0;
@@ -227,13 +239,17 @@ void MihawkGen::RecordFrame(VkCommandBuffer cmd, const Work& work) {
     if (generate) {
         RecordBarrier(cmd, work.output.image, 0, VK_ACCESS_SHADER_WRITE_BIT,
                       VK_IMAGE_LAYOUT_UNDEFINED, general, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
-        fg_frame_pair pair{};
-        pair.prev_color = work.history.view;
-        pair.next_color = work.current.view;
-        pair.t = 0.5f;
         if (timing_.pool)
             BeginTiming(cmd, work.slot);
-        fg_record_generate(ctx_, cmd, work.slot, FG_METHOD_NEURAL, &pair, work.output.view);
+        if (lsfg4_.Ready()) {
+            lsfg4_.Record(cmd, work.slot, work.history.view, work.current.view, work.output.view);
+        } else {
+            fg_frame_pair pair{};
+            pair.prev_color = work.history.view;
+            pair.next_color = work.current.view;
+            pair.t = 0.5f;
+            fg_record_generate(ctx_, cmd, work.slot, FG_METHOD_NEURAL, &pair, work.output.view);
+        }
         if (timing_.pool)
             vkCmdWriteTimestamp(cmd, compute, timing_.pool, work.slot * kStamps + 1);
 

@@ -3,6 +3,19 @@
 ProsperoEden is licensed under GPL-3.0-or-later (see [LICENSE](LICENSE)). It
 builds on the following projects, each under its own license.
 
+## LSFG 4 (PE)
+
+- [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/tree/6214de8d46abfcc577725a0df26aa648fa8bc7a8/gpu/vk),
+  GPL-3.0-or-later. `third_party/longshot-oberon` contains the DXBC translator
+  (`dxbc_spirv.cpp`, `dxbc_spirv.h`) and the LSFG 4 pass descriptions
+  (`lsfg4_chain.h`). PE adapts the scheduling, sampler choices and constants
+  from `vk_lossless.cpp` to its own Vulkan presentation queue.
+- [PS5SXP](https://github.com/Swordpdf/PS5SXP/blob/e200bd99db44e865edd054afbfb14b0ca2081e48/overlay/Common/GPU/Vulkan/FrameGen/LsfgShaders.cpp),
+  Copyright © 2026 swordpdf, GPL-3.0-or-later. The supported shader SHA-256
+  digests in `headless/lsfg4/backend.cpp` come from its `KNOWN` table.
+- Users supply Lossless Scaling separately. This project includes neither
+  `Lossless.dll` nor its shaders.
+
 ## Emulator
 
 - **[Eden](https://github.com/eden-emulator/mirror)**, GPL-3.0-or-later. The emulator core, built

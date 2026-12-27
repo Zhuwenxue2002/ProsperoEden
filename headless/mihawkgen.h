@@ -7,6 +7,7 @@
 
 #ifdef HAS_MIHAWKGEN
 
+#include "lsfg4/backend.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -29,6 +30,7 @@ public:
         VkFormat output_format;
         uint32_t graphics_family;
         bool timing;
+        const Lsfg4Resources* lsfg4;
     };
 
     MihawkGen();
@@ -71,6 +73,7 @@ private:
         double generate_ms{}, copy_ms{}, peak_ms{};
     } timing_;
 
+    Lsfg4 lsfg4_;
     fg_context* ctx_ = nullptr;
     bool network_loaded_ = false;
     std::vector<uint8_t> weights_data_;

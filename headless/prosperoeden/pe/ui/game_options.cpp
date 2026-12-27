@@ -166,9 +166,9 @@ struct Context
     std::string (*hertz)(int);
     bool frame_gen_locked = false;
 
-    bool mihawkgen() const
+    int frame_gen_method() const
     {
-        return (game.frame_gen_method < 0 ? prefs.frame_gen_method : game.frame_gen_method) == 1;
+        return game.frame_gen_method < 0 ? prefs.frame_gen_method : game.frame_gen_method;
     }
 };
 
@@ -233,7 +233,8 @@ constexpr GameOption kVideo[] = {
         return toggle(tr("Frame generation"), c.prefs.frame_gen, c.frame_gen_locked);
     }},
     {&GameSettings::frame_gen_method, [](const Context &c) {
-        return indexed(tr("Frame gen method"), {std::begin(kFrameGenMethodNames), std::end(kFrameGenMethodNames)},
+        const auto end = std::end(kFrameGenMethodNames) - (c.services.has_lsfg4() ? 0 : 1);
+        return indexed(tr("Frame gen method"), {std::begin(kFrameGenMethodNames), end},
                        c.prefs.frame_gen_method);
     }},
     {&GameSettings::frame_gen_target, [](const Context &c) {
@@ -329,8 +330,7 @@ Options visible_options(int category, Context &context)
         });
         return rows.first(static_cast<std::size_t>(first - rows.begin()));
     }
-    context.frame_gen_locked = context.mihawkgen() ? services.mihawkgen_state() != 2
-                                                  : services.frame_gen_state() != 2;
+    context.frame_gen_locked = !frame_gen_available(services, context.frame_gen_method());
     return rows;
 }
 
@@ -452,7 +452,7 @@ void Launcher::press_game_options(Key key)
         return;
     }
     Context context{game_.settings, prefs_, services_, hertz};
-    const bool fixed = game_.category == category_video && context.mihawkgen() &&
+    const bool fixed = game_.category == category_video && fixed_frame_gen(context.frame_gen_method()) &&
                        game_.options.count == static_cast<int>(std::size(kVideo));
     switch (key)
     {
@@ -497,7 +497,7 @@ void Launcher::press_game_options(Key key)
     const Choices choices = option.describe(context);
     if (choices.locked)
     {
-        say(context.mihawkgen() ? tr("Frame generation needs MihawkGen weights (network.fgw).")
+        say(context.frame_gen_method() == 1 ? tr("Frame generation needs MihawkGen weights (network.fgw).")
                                 : tr("Frame generation needs Lossless.dll, from Lossless Scaling, in the lossless folder."), true);
         cue(Cue::error);
         return;
@@ -507,7 +507,7 @@ void Launcher::press_game_options(Key key)
     const int step = key == Key::left ? -1 : 1;
     const int next = first + (field.value(game_.settings) - first + step + count) % count;
     const bool saved = game_.save(services_, library_.selected().title_id, field.changed(game_.settings, next, prefs_));
-    if (saved && field.member == &GameSettings::frame_gen_method && context.mihawkgen())
+    if (saved && field.member == &GameSettings::frame_gen_method && fixed_frame_gen(context.frame_gen_method()))
         game_.options.reveal_below(2);
     // 120 Hz is a request: the display has the last word.
     const bool fast = saved && field.member == &GameSettings::refresh &&
@@ -572,7 +572,8 @@ void Launcher::draw_option_pane(Canvas &c, const Rect &pane, int category, bool 
         const auto &definition = rows[static_cast<std::size_t>(row)];
         const Choices option = definition.describe(context);
         const bool target = definition.field.member == &GameSettings::frame_gen_target;
-        const bool fixed = context.mihawkgen() && (target || definition.field.member == &GameSettings::frame_gen_multiplier);
+        const bool fixed = fixed_frame_gen(context.frame_gen_method()) &&
+                           (target || definition.field.member == &GameSettings::frame_gen_multiplier);
         const int selected = fixed ? -1 : definition.field.value(game_.settings);
         const float top = row_top(row);
         const bool focused = active && row == game_.options.selected;

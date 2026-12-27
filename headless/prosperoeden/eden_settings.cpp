@@ -212,6 +212,14 @@ int EdenServices::frame_gen_state() {
 #endif
 }
 
+bool EdenServices::has_lsfg4() const {
+#if defined(EDEN_PS5_FRAMEGEN) && defined(EDEN_PS5_MIHAWKGEN)
+    return true;
+#else
+    return false;
+#endif
+}
+
 // MihawkGen weights: <user folder>/mihawkgen/network.fgw, or bundled in the app.
 int EdenServices::mihawkgen_state() {
 #ifdef EDEN_PS5_MIHAWKGEN
