@@ -28,7 +28,8 @@ private:
     bool generated_{};
 
     std::uint64_t tick_{};
-    unsigned interval_{}, count_{}, skipped_{};
+    double mean_seconds_{};
+    unsigned count_{}, skipped_{};
     int output_{}, game_{};
     Mode mode_ = Mode::Warming;
 
