@@ -110,7 +110,7 @@ struct Lsfg4::State {
     VkDeviceMemory results_memory{};
     void* mapped{};
     std::vector<bool> pending;
-    unsigned checked{}, repeated{}, cuts{}, outliers{};
+    unsigned checked{}, repeated{}, cuts{}, outliers{}, still{}, ghosts{};
 
     ~State();
     bool makePrograms(const Lsfg4Resources& resources, const std::atomic<bool>& stop);
@@ -419,12 +419,14 @@ void Lsfg4::State::traceDecision(VkCommandBuffer cmd, uint32_t slot) {
         repeated += rgba[0] != 0;
         cuts += rgba[1] != 0;
         outliers += rgba[2] != 0;
+        still += (rgba[3] & 4u) != 0;
+        ghosts += (rgba[3] & 8u) != 0;
         if (++checked == 120) {
             char line[144];
-            std::snprintf(line, sizeof(line), "LSFG 4 guard checked=%u interpolated=%u repeated=%u cuts=%u outliers=%u",
-                          checked, checked - repeated, repeated, cuts, outliers);
+            std::snprintf(line, sizeof(line), "LSFG 4 guard checked=%u interpolated=%u repeated=%u cuts=%u outliers=%u still=%u ghosts=%u",
+                          checked, checked - repeated, repeated, cuts, outliers, still, ghosts);
             Report("framegen", line);
-            checked = repeated = cuts = outliers = 0;
+            checked = repeated = cuts = outliers = still = ghosts = 0;
         }
     }
     pending[slot] = true;
@@ -617,6 +619,12 @@ bool Lsfg4::Builder::build() {
         Report("framegen", "LSFG 4: cannot schedule passes at this resolution");
         return false;
     }
+    const auto& chain = state->chain;
+    char mapping[160];
+    std::snprintf(mapping, sizeof(mapping),
+                  "LSFG 4: input/output=%ux%u flow=%ux%u inverse_scale=%.4f offset=0,0 t=0.5",
+                  chain.width, chain.height, chain.flow_w, chain.flow_h, 1.0f / state->scale);
+    Report("framegen", mapping);
     if (!state->makePrograms(*resources, stop)) {
         if (stop.load(std::memory_order_relaxed)) return false;
         Report("framegen", "LSFG 4: shader setup failed");

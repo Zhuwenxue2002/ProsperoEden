@@ -9,40 +9,57 @@ layout(binding=201) uniform texture2D currentFrame;
 layout(binding=202) uniform texture2D madeFrame;
 layout(binding=300, rgba8) uniform image2D decision;
 shared vec4 scores[128];
+shared vec2 stable[128];
 
 float brightness(vec3 c) {
     return dot(c, vec3(0.2, 0.6, 0.2));
 }
 
 void main() {
+    vec2 matches = vec2(0.0);
     vec2 tile = vec2(0.0);
-    for (int y=0; y<4; ++y) {
-        for (int x=0; x<4; ++x) {
-            vec2 uv = (vec2(gl_LocalInvocationID.xy)*4.0 + vec2(x,y) + 0.5) / vec2(64,32);
+    for (int y=0; y<8; ++y) {
+        for (int x=0; x<8; ++x) {
+            vec2 uv = (vec2(gl_LocalInvocationID.xy)*8.0 + vec2(x,y) + 0.5) / vec2(128,64);
             vec3 a = textureLod(sampler2D(previousFrame, edge), uv, 0.0).rgb;
             vec3 b = textureLod(sampler2D(currentFrame, edge), uv, 0.0).rgb;
             vec3 m = textureLod(sampler2D(madeFrame, edge), uv, 0.0).rgb;
             // A bright/dark generated frame can lie inside the endpoints'
             // range during a cut. Measure deviation from their midpoint too.
             float residual = brightness(m) - 0.5 * (brightness(a) + brightness(b));
+            // Compare at the same output coordinate, independent of flow scale.
+            // A displaced icon can be invisible in the whole-frame average.
+            if (all(lessThanEqual(abs(a-b), vec3(1.0/255.0)))) {
+                matches.x += 1.0;
+                if (abs(residual) > 0.20) matches.y += 1.0;
+            }
             tile += vec2(brightness(abs(a-b)), abs(residual));
         }
     }
-    tile *= 1.0/16.0;
+    tile *= 1.0/64.0;
     uint i = gl_LocalInvocationIndex;
+    stable[i] = matches;
     scores[i] = vec4(tile, step(vec2(0.25, 0.13), tile));
     for (uint n=64u; n>0u; n>>=1u) {
         barrier();
-        if (i<n) scores[i] += scores[i+n];
+        if (i<n) {
+            scores[i] += scores[i+n];
+            stable[i] += stable[i+n];
+        }
     }
     if (i==0u) {
         vec2 mean = scores[0].xy / 128.0;
         bool cut = mean.x > 0.16 || scores[0].z >= 32.0;
         bool outlier = mean.y > 0.055 || scores[0].w >= 8.0;
+        // Flat loading screens provide little useful motion. Also catch
+        // sparse ghosts when a small part of the screen is still animating.
+        bool still = stable[0].x >= 0.99 * 8192.0;
+        bool ghost = stable[0].x >= 0.85 * 8192.0 && stable[0].y >= 4.0;
         // Require three clean pairs before accepting interpolation again.
-        float remaining = round(imageLoad(decision, ivec2(0)).a * 255.0);
-        remaining = cut || outlier ? 3.0 : max(0.0, remaining - 1.0);
-        imageStore(decision, ivec2(0), vec4(remaining > 0.0 ? 1.0 : 0.0,
-                   cut ? 1.0 : 0.0, outlier ? 1.0 : 0.0, remaining / 255.0));
+        // Alpha packs cooldown in bits 0-1 and diagnostic flags in bits 2-3.
+        float remaining = mod(round(imageLoad(decision, ivec2(0)).a * 255.0), 4.0);
+        remaining = cut || outlier || ghost ? 3.0 : max(0.0, remaining - 1.0);
+        imageStore(decision, ivec2(0), vec4(still || remaining > 0.0 ? 1.0 : 0.0,
+                   cut ? 1.0 : 0.0, outlier ? 1.0 : 0.0, (remaining + (still ? 4.0 : 0.0) + (ghost ? 8.0 : 0.0)) / 255.0));
     }
 }
