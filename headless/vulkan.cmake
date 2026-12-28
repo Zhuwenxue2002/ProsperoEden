@@ -24,6 +24,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PORT_ROOT}/tools/vulkan_port/rasterizer.py"
     "${PORT_ROOT}/tools/vulkan_port/scheduling.py"
     "${EDEN_PORT_DIR}/vulkan_hud.vert" "${EDEN_PORT_DIR}/vulkan_hud.frag"
+    "${EDEN_PORT_DIR}/lsfg4/check_pair.comp" "${EDEN_PORT_DIR}/lsfg4/repeat_real.comp"
     "${EDEN_PORT_DIR}/vulkan_hud_prepare.inc" "${EDEN_PORT_DIR}/vulkan_hud_draw.inc"
     "${EDEN_PORT_DIR}/vulkan_loading.inc" "${EDEN_PORT_DIR}/vulkan_mihawkgen.inc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -183,6 +184,7 @@ if(EDEN_PS5_MIHAWKGEN AND EXISTS "${MIHAWKGEN_ROOT}/framegen/include/framegen.h"
         TARGET_DIRECTORY mihawkgen PROPERTIES COMPILE_FLAGS
         "-include ${MIHAWKGEN_VOLK_DIR}/volk.h")
     target_include_directories(mihawkgen PRIVATE
+        "${PORT_BUILD_DIR}"
         "${PORT_ROOT}/third_party/longshot-oberon"
         "${MIHAWKGEN_ROOT}/framegen/include"
         "${MIHAWKGEN_ROOT}/framegen/src"

@@ -34,17 +34,20 @@ inline constexpr int kSettleSeconds = 5;
 // derived in headless/cmake/services.cmake).
 inline std::atomic<int> game_millihertz{60000};
 // Tag each composite at submission, before dispatch or guest fence waits.
-// The VI and renderer threads own separate copies. Guest ticks, unlike the
+// The VI counter is shared with the submitter. Guest ticks, unlike the
 // time between presents, cannot be lengthened by an extra blocking present.
 struct CompositeStamp {
     std::uint64_t tick{};
     int millihertz{};
 };
-inline thread_local std::uint64_t vi_tick{};
-inline thread_local CompositeStamp composite_stamp{};
+inline std::atomic<std::uint64_t> vi_tick{};
 inline CompositeStamp StampComposite() {
-    return {vi_tick, game_millihertz.load(std::memory_order_relaxed)};
+    return {vi_tick.load(std::memory_order_relaxed), game_millihertz.load(std::memory_order_relaxed)};
 }
+
+// Defined once alongside the two GPU dispatch sites. Only valid during the
+// synchronous renderer->Composite call, after any guest fence wait.
+CompositeStamp CurrentCompositeStamp();
 
 // Once per second from the existing Vulkan HUD sampler. Never reset the
 // emulator's performance counters a second time to pace generated frames.

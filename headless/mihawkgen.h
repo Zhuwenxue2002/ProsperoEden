@@ -45,7 +45,7 @@ public:
     bool LoadWeightsFromFile(const char* path);
     void Destroy();
 
-    bool ShouldCapture();
+    bool ShouldCapture(Display::CompositeStamp stamp);
 
     // Captured by value when queueing work. Only the private history survives presentation.
     struct Picture {
@@ -56,6 +56,7 @@ public:
         VkExtent2D extent;
         Picture history;
         Picture current;
+        VkImageView raw_current;
         Picture output; // Empty on the first frame, which only seeds history.
         VkRect2D overlay; // Restore the launcher's own text from the real frame.
         uint32_t slot;

@@ -73,21 +73,27 @@ bool Lsfg4Pacer::Cooling(Clock::time_point now) {
     return true;
 }
 
-bool Lsfg4Pacer::Capture() {
-    // Wall time only detects pauses. Measure cadence in guest VI ticks so
+bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
+    // Wall time only vetoes interpolation. Measure cadence in guest VI ticks so
     // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
     const auto now = Clock::now();
+    // Match Eden's long-pause cutoff and recovery. The VI stamp, not a
+    // blocked present, still determines whether there is room for 2x.
+    constexpr double pause = 0.100;
+    constexpr auto recovery = std::chrono::seconds(1);
+    const bool first = last_ == Clock::time_point{};
     const double seconds = std::chrono::duration<double>(now - last_).count();
     last_ = now;
     const int output = Display::output_millihertz.load(std::memory_order_relaxed);
-    const auto [tick, game] = Display::composite_stamp;
+    const auto [tick, game] = stamp;
     const auto ticks = tick - tick_;
     tick_ = tick;
     const auto skipped = Display::skipped_frames.load(std::memory_order_relaxed);
     if (output != output_ || game != game_ || skipped != skipped_ || output <= 0 ||
-        game <= 0 || ticks == 0 || ticks > 8 || seconds > 8.0 / 60.0) {
+        game <= 0 || ticks == 0 || ticks > 8 || seconds > pause) {
         Select(Mode::Warming, 0);
         *this = {};
+        if (!first) stable_after_ = now + recovery;
         last_ = now;
         tick_ = tick;
         output_ = output;
@@ -97,29 +103,25 @@ bool Lsfg4Pacer::Capture() {
         return false;
     }
     if (Cooling(now)) {
-        count_ = cursor_ = 0;
+        count_ = 0;
+        stable_after_ = now + recovery;
         return Select(Mode::Cooling, 0);
     }
 
-    intervals_[cursor_] = static_cast<unsigned>(ticks);
-    cursor_ = (cursor_ + 1) % intervals_.size();
-    if (count_ < intervals_.size()) ++count_;
-    if (count_ < intervals_.size()) return false;
-
-    auto sorted = intervals_;
-    std::sort(sorted.begin(), sorted.end());
-    const double median = (sorted[3] + sorted[4]) * 0.5;
-    const double ratio = static_cast<double>(output) / game;
-    const double refreshes = median * ratio;
-    const bool active = mode_ == Mode::Active;
-    // Like PS5SXP, allow rounding for 59.94/119.88 Hz and never spend two
-    // refreshes on a single short interval, even if the median still fits.
-    if (refreshes < (active ? 1.6 : 1.97) || ticks * ratio < 1.97)
-        return Select(Mode::NoRoom, refreshes);
-    const auto steady = std::count(sorted.begin(), sorted.end(), sorted[4]);
-    if (steady < (active ? 6 : 7) || ticks != sorted[4])
+    const double refreshes = ticks * static_cast<double>(output) / game;
+    // A short catch-up burst must not pair frames across the stall. Do
+    // not impose a seconds-long cooldown for one late or early VI tick.
+    if (mean_seconds_ > 0 && seconds < mean_seconds_ / 3.0) {
+        mean_seconds_ = 0;
         return Select(Mode::Unsteady, refreshes);
-    generated_ |= active; // the first eligible input only seeds history
+    }
+    mean_seconds_ = mean_seconds_ == 0 ? seconds : mean_seconds_ + 0.25 * (seconds - mean_seconds_);
+    if (refreshes < 1.97) {
+        return Select(Mode::NoRoom, refreshes);
+    }
+    if (count_ < 8) ++count_;
+    if (count_ < 8 || now < stable_after_) return false;
+    generated_ |= mode_ == Mode::Active; // first eligible input seeds history
     return Select(Mode::Active, refreshes);
 }
 

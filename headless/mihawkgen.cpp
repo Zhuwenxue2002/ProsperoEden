@@ -133,9 +133,9 @@ void MihawkGen::Destroy() {
     weights_data_.clear();
 }
 
-bool MihawkGen::ShouldCapture() {
+bool MihawkGen::ShouldCapture(Display::CompositeStamp stamp) {
     if (ctx_) return network_loaded_;
-    return lsfg4_.Poll() && pacer_.Capture();
+    return lsfg4_.Poll() && pacer_.Capture(stamp);
 }
 
 // Three timestamps per output slot. GetRenderFrame already waited for its present fence,
@@ -249,7 +249,8 @@ void MihawkGen::RecordFrame(VkCommandBuffer cmd, const Work& work) {
         if (timing_.pool)
             BeginTiming(cmd, work.slot);
         if (lsfg4_.Ready()) {
-            lsfg4_.Record(cmd, work.slot, work.history.view, work.current.view, work.output.view);
+            lsfg4_.Record(cmd, work.slot, work.history.view, work.current.view, work.output.view,
+                          work.raw_current);
         } else {
             fg_frame_pair pair{};
             pair.prev_color = work.history.view;
