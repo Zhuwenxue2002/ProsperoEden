@@ -104,7 +104,10 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
     // Wall time only vetoes interpolation. Measure cadence in guest VI ticks so
     // display back-pressure cannot turn a 60 Hz title into a 30 Hz input.
     const auto now = Clock::now();
-    constexpr auto recovery = std::chrono::seconds(2);
+    // Match Eden's long-pause cutoff and recovery. The VI stamp, not a
+    // blocked present, still determines whether there is room for 2x.
+    constexpr double pause = 0.100;
+    constexpr auto recovery = std::chrono::seconds(1);
     const bool first = last_ == Clock::time_point{};
     const double seconds = std::chrono::duration<double>(now - last_).count();
     last_ = now;
@@ -117,7 +120,7 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
     trace_.delta = ticks;
     if (!first) trace_.longest_ms = std::max(trace_.longest_ms, seconds * 1000.0);
     if (output != output_ || game != game_ || skipped != skipped_ || output <= 0 ||
-        game <= 0 || ticks == 0 || ticks > 8 || seconds > 8.0 / 60.0) {
+        game <= 0 || ticks == 0 || ticks > 8 || seconds > pause) {
         Select(Mode::Warming, 0);
         auto trace = trace_;
         ++trace.resets;
@@ -127,10 +130,10 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
         trace.invalid += output <= 0 || game <= 0;
         trace.zero += ticks == 0;
         trace.jump += ticks > 8;
-        trace.gap += !first && seconds > 8.0 / 60.0;
+        trace.gap += !first && seconds > pause;
         *this = {};
         trace_ = trace;
-        stable_after_ = now + recovery;
+        if (!first) stable_after_ = now + recovery;
         last_ = now;
         tick_ = tick;
         output_ = output;
@@ -145,23 +148,22 @@ bool Lsfg4Pacer::Capture(Display::CompositeStamp stamp) {
         return Select(Mode::Cooling, 0);
     }
 
-    // A missed VI or a stall invalidates the frame pair immediately. Do not
-    // bounce back to 2x after a handful of good frames in a loading sequence.
-    const double expected = 1000.0 * ticks / game;
-    if ((count_ && ticks != interval_) || seconds > expected * 1.65) {
+    const double refreshes = ticks * static_cast<double>(output) / game;
+    // A short catch-up burst must not pair frames across the stall. Do
+    // not impose a seconds-long cooldown for one late or early VI tick.
+    if (mean_seconds_ > 0 && seconds < mean_seconds_ / 3.0) {
         ++trace_.breaks;
-        stable_after_ = now + recovery;
-        count_ = 0;
-        return Select(Mode::Unsteady, ticks * static_cast<double>(output) / game);
+        mean_seconds_ = 0;
+        return Select(Mode::Unsteady, refreshes);
+    }
+    mean_seconds_ = mean_seconds_ == 0 ? seconds : mean_seconds_ + 0.25 * (seconds - mean_seconds_);
+    if (refreshes < 1.97) {
+        if (mode_ == Mode::Active) ++trace_.breaks;
+        return Select(Mode::NoRoom, refreshes);
     }
     if (now < stable_after_) ++trace_.holds;
-    interval_ = static_cast<unsigned>(ticks);
     if (count_ < 8) ++count_;
     if (count_ < 8 || now < stable_after_) return false;
-    const double refreshes = ticks * static_cast<double>(output) / game;
-    // Allow rounding for 59.94/119.88 Hz.
-    if (refreshes < 1.97)
-        return Select(Mode::NoRoom, refreshes);
     generated_ |= mode_ == Mode::Active; // first eligible input seeds history
     ++trace_.captures;
     return Select(Mode::Active, refreshes);

@@ -105,6 +105,12 @@ struct Lsfg4::State {
     bool seed = true;
     VkDeviceSize image_bytes{};
     uint32_t parity{};
+    // One RGBA8 result per fenced presentation slot, read on its next use.
+    VkBuffer results{};
+    VkDeviceMemory results_memory{};
+    void* mapped{};
+    std::vector<bool> pending;
+    unsigned checked{}, repeated{}, cuts{}, outliers{};
 
     ~State();
     bool makePrograms(const Lsfg4Resources& resources, const std::atomic<bool>& stop);
@@ -116,11 +122,16 @@ struct Lsfg4::State {
     void writeSet(size_t index, VkDescriptorSet set, uint32_t current_copy,
                   VkImageView previous, VkImageView current, VkImageView output);
     void initialize(VkCommandBuffer cmd);
+    bool mapResults(uint32_t count);
+    void traceDecision(VkCommandBuffer cmd, uint32_t slot);
     void dispatch(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
                   VkImageView current, VkImageView output, bool features_only, VkImageView raw_current);
 };
 
 Lsfg4::State::~State() {
+    if (mapped) vkUnmapMemory(device, results_memory);
+    vkDestroyBuffer(device, results, nullptr);
+    vkFreeMemory(device, results_memory, nullptr);
     vkDestroyDescriptorPool(device, pool, nullptr);
     for (auto& p : programs) {
         vkDestroyPipeline(device, p.pipeline, nullptr);
@@ -315,6 +326,8 @@ bool Lsfg4::State::makeImages() {
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
         if (&i == &images.front()) image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (&i == &images.back())
+            image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (!createHandle(i.image, vkCreateImage, device, image)) return false;
         VkMemoryRequirements req{};
         vkGetImageMemoryRequirements(device, i.image, &req);
@@ -360,6 +373,7 @@ void Lsfg4::State::initialize(VkCommandBuffer cmd) {
                          0, nullptr, 0, nullptr, static_cast<uint32_t>(barriers.size()), barriers.data());
     const VkClearColorValue zero{};
     vkCmdClearColorImage(cmd, images.front().image, general, &zero, 1, &barriers.front().subresourceRange);
+    vkCmdClearColorImage(cmd, images.back().image, general, &zero, 1, &barriers.back().subresourceRange);
     Constants data{};
     data.inverse_scale = 1.0f / scale;
     vkCmdUpdateBuffer(cmd, constants, 0, sizeof(data), &data);
@@ -367,11 +381,70 @@ void Lsfg4::State::initialize(VkCommandBuffer cmd) {
     vkCmdUpdateBuffer(cmd, constants, stride, sizeof(data), &data);
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT;
+    ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT;
     vkCmdPipelineBarrier(cmd, transfer, compute, 0, 1, &ready, 0, nullptr, 0, nullptr);
 }
 
-// Only shaders 401 and 404 touch frames from the presentation pool. Give them
+bool Lsfg4::State::mapResults(uint32_t count) {
+    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    buffer.size = count * 4;
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!createHandle(results, vkCreateBuffer, device, buffer)) return false;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device, results, &req);
+    constexpr auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        if (!(req.memoryTypeBits & (1u << i)) || (memory.memoryTypes[i].propertyFlags & flags) != flags)
+            continue;
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = req.size;
+        allocation.memoryTypeIndex = i;
+        void* address{};
+        if (!createHandle(results_memory, vkAllocateMemory, device, allocation) ||
+            vkBindBufferMemory(device, results, results_memory, 0) != VK_SUCCESS ||
+            vkMapMemory(device, results_memory, 0, req.size, 0, &address) != VK_SUCCESS) return false;
+        pending.resize(count);
+        mapped = address;
+        return true;
+    }
+    return false;
+}
+
+void Lsfg4::State::traceDecision(VkCommandBuffer cmd, uint32_t slot) {
+    if (!mapped || slot >= pending.size()) return;
+    // GetRenderFrame waited for this slot's present_done fence. No CPU wait
+    // or read of a decision still in flight on another slot.
+    if (pending[slot]) {
+        const auto* rgba = static_cast<const uint8_t*>(mapped) + 4 * slot;
+        repeated += rgba[0] != 0;
+        cuts += rgba[1] != 0;
+        outliers += rgba[2] != 0;
+        if (++checked == 120) {
+            char line[144];
+            std::snprintf(line, sizeof(line), "LSFG 4 guard checked=%u interpolated=%u repeated=%u cuts=%u outliers=%u",
+                          checked, checked - repeated, repeated, cuts, outliers);
+            Report("framegen", line);
+            checked = repeated = cuts = outliers = 0;
+        }
+    }
+    pending[slot] = true;
+    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, compute, transfer, 0, 1, &before, 0, nullptr, 0, nullptr);
+    VkBufferImageCopy region{};
+    region.bufferOffset = 4 * slot;
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {1, 1, 1};
+    vkCmdCopyImageToBuffer(cmd, images.back().image, general, results, 1, &region);
+    VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, transfer, compute | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &after,
+                         0, nullptr, 0, nullptr);
+}
+
+// Shaders 401, 404 and the guard touch frames from the presentation pool. Give them
 // one set per fenced output slot, plus its own history set for restart after a gap.
 // All other sets are immutable, alternating with the two feature copies.
 bool Lsfg4::State::makeDescriptors(uint32_t count) {
@@ -555,6 +628,8 @@ bool Lsfg4::Builder::build() {
         Report("framegen", "LSFG 4: GPU resource allocation failed");
         return false;
     }
+    if (!state->mapResults(slots))
+        Report("framegen", "LSFG 4: guard active, decision readback unavailable");
     result = std::move(state);
     return true;
 }
@@ -619,6 +694,7 @@ void Lsfg4::Record(VkCommandBuffer cmd, uint32_t slot, VkImageView previous,
         state_->seed = false;
     }
     state_->dispatch(cmd, slot, previous, current, output, false, raw_current);
+    state_->traceDecision(cmd, slot);
 }
 
 } // namespace Eden
