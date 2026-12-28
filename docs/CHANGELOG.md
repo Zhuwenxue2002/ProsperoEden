@@ -2,6 +2,14 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.011
+
+Beta 10 improves **LSFG 4 (PE)** frame generation on PS5.
+
+- Carry the game's display clock through GPU submission so that steady 30 FPS input can generate frames on a 60 Hz display.
+- Rebuild frame history after stalls and repeat a real frame during scene cuts, nearly static screens or suspected ghosting. This reduces flicker and doubled icons during loading and cutscenes.
+- The guard settings were tested in Breath of the Wild on PS5. Other games may behave differently. LSFG (Eden) and MihawkGen retain their existing behavior.
+
 ## v1.005.010
 
 Beta 9 replaces the withdrawn Beta 8. It retains the L8 and LSFG 4 updates and isolates compiled objects by Eden revision and patch set to address the crash when starting a game. PS5 hardware validation is pending.
