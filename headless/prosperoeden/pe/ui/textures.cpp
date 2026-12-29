@@ -10,8 +10,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <utility>
+#include <vector>
 
 namespace pe::ui
 {
@@ -109,22 +111,36 @@ void Textures::clear_game_backdrop()
     game_backdrop_path_.clear();
 }
 
+Textures::WallpaperImage Textures::read_wallpaper(const std::string &path)
+{
+    WallpaperImage result;
+    if (!gfx::load_image(path, &result.image, 2048))
+    {
+        sys::log("the wallpaper %s could not be read", path.c_str());
+        return {};
+    }
+    result.frosted = gfx::halve(result.image);
+    gfx::blur(result.frosted, std::max(4, result.frosted.width / 12));
+    return result;
+}
+
 void Textures::load_wallpaper(const std::string &path)
 {
-    if (path == wallpaper_path_)
-        return;
-    if (path.empty())
-    {
-        clear_wallpaper();
-        return;
-    }
     // A finished read: taken when it is the wanted one, and dropped when the choice moved on
-    // while it was being prepared. The wait never blocks: it only asks whether it is done.
+    // while it was being prepared. Collect it even after returning to the current wallpaper.
     if (wallpaper_task_.valid() &&
         wallpaper_task_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
-        WallpaperImage done = wallpaper_task_.get();
-        if (done.path == path)
+        WallpaperImage done;
+        try
+        {
+            done = wallpaper_task_.get();
+        }
+        catch (const std::exception &error)
+        {
+            sys::log("wallpaper loading failed: %s", error.what());
+        }
+        if (pending_wallpaper_ == path)
         {
             // The textures of the wallpaper shown until now go first: each one is up to 16 MiB.
             clear_wallpaper();
@@ -132,33 +148,32 @@ void Textures::load_wallpaper(const std::string &path)
             wallpaper_blur_ = create(done.frosted);
             wallpaper_w_ = done.image.width;
             wallpaper_h_ = done.image.height;
-            wallpaper_path_ = std::move(done.path);
+            wallpaper_path_ = std::move(pending_wallpaper_);
             return;
         }
     }
+    if (path == wallpaper_path_)
+        return;
+    if (path.empty())
+    {
+        clear_wallpaper();
+        return;
+    }
     // One read at a time: a running one is replaced only after it finished and turned out
     // stale, so flipping through the list never queues up decodes.
-    if (!wallpaper_task_.valid())
-        wallpaper_task_ = std::async(std::launch::async, [path]
-        {
-            WallpaperImage done;
-            done.path = path;
-            gfx::Image image;
-            if (!gfx::load_image(path, &image))
-            {
-                sys::log("the wallpaper %s could not be read", path.c_str());
-                return done;
-            }
-            // The screens show at most 2048 pixels a side of it; Backdrop resizes the whole of
-            // it to the screen, so no part is cut.
-            while (image.width > 2048 || image.height > 2048)
-                image = gfx::halve(image);
-            // The frosted panels' copy: softer and smaller, so it reads as glass over it.
-            done.frosted = gfx::halve(image);
-            gfx::blur(done.frosted, std::max(4, done.frosted.width / 12));
-            done.image = std::move(image);
-            return done;
-        });
+    if (wallpaper_task_.valid())
+        return;
+    pending_wallpaper_ = path;
+    try
+    {
+        wallpaper_task_ = std::async(std::launch::async, read_wallpaper, path);
+    }
+    catch (const std::exception &error)
+    {
+        sys::log("could not start wallpaper loading: %s", error.what());
+        clear_wallpaper();
+        wallpaper_path_ = std::move(pending_wallpaper_);
+    }
 }
 
 void Textures::clear_wallpaper()
@@ -182,9 +197,12 @@ void Textures::release()
         batch_.delete_texture(*texture);
         *texture = 0;
     }
-    for (auto &[key, entry] : covers_)
-        batch_.delete_texture(entry.texture);
-    covers_.clear();
+    for (auto &level : covers_)
+    {
+        for (const auto &[path, entry] : level)
+            batch_.delete_texture(entry.texture);
+        level.clear();
+    }
     queue_.clear();
 }
 
@@ -195,57 +213,63 @@ Cover Textures::cover(const std::string &path, float size)
     // Covers are 256 pixels a side: draw a small one from a halved copy, which
     // a single-level texture cannot do for itself.
     const float pixels = size * output_scale_;
-    const int level = pixels > 128.0f ? 0 : pixels > 64.0f ? 1 : 2;
-    const std::string key = path + '#' + static_cast<char>('0' + level);
-    auto it = covers_.find(key);
-    if (it == covers_.end())
-    {
-        Entry entry;
-        entry.path = path;
-        entry.level = level;
-        it = covers_.emplace(key, std::move(entry)).first;
-        queue_.push_back(key);
-    }
-    it->second.used = frame_;
-    return {it->second.texture, it->second.age, it->second.loaded && it->second.texture == 0};
+    const std::size_t level = pixels > 128.0f ? 0 : pixels > 64.0f ? 1 : 2;
+    const auto [it, inserted] = covers_[level].try_emplace(path);
+    if (inserted)
+        queue_.emplace_back(path, level);
+    Entry &entry = it->second;
+    entry.used = frame_;
+    const float age = entry.loaded ? static_cast<float>(time_ - entry.loaded_at) : 0.0f;
+    return {entry.texture, age, entry.loaded && entry.texture == 0};
 }
 
 void Textures::pump(float dt, int budget)
 {
     ++frame_;
-    for (auto &[key, entry] : covers_)
-        if (entry.loaded)
-            entry.age += dt;
+    time_ += dt;
     while (budget > 0 && !queue_.empty())
     {
-        const std::string key = queue_.front();
-        queue_.erase(queue_.begin());
-        const auto it = covers_.find(key);
-        if (it == covers_.end() || it->second.loaded)
+        auto [path, level] = std::move(queue_.front());
+        queue_.pop_front();
+        auto &entries = covers_[level];
+        const auto it = entries.find(path);
+        // Scrolling may have moved the game off screen before its turn.
+        if (it->second.used + 2 < frame_)
+        {
+            entries.erase(it);
             continue;
+        }
+        --budget; // unreadable files also cost a disk access
         Entry &entry = it->second;
         entry.loaded = true;
+        entry.loaded_at = time_;
         gfx::Image image;
-        if (!services_.load_image(entry.path, &image))
+        if (!services_.load_image(path, &image))
             continue; // stays without a texture: the placeholder is drawn
-        for (int level = 0; level < entry.level && image.width > 64; ++level)
+        for (std::size_t i = 0; i < level && image.width > 64; ++i)
             image = gfx::halve(image);
         entry.texture = create(image);
-        --budget;
     }
-    if (covers_.size() > kMaxCovers)
+    std::size_t count = 0;
+    for (const auto &level : covers_)
+        count += level.size();
+    if (count > kMaxCovers)
     {
-        // Drop the covers not drawn for the longest time.
-        std::vector<std::pair<std::uint64_t, std::string>> order;
-        for (const auto &[key, entry] : covers_)
-            if (entry.loaded && entry.used + 2 < frame_)
-                order.emplace_back(entry.used, key);
-        std::sort(order.begin(), order.end());
-        for (std::size_t index = 0; index < order.size() && covers_.size() > kMaxCovers * 3 / 4;
-             ++index)
+        // Erasure preserves all other iterators. Avoid copying paths and looking them up again.
+        std::vector<std::pair<Level *, Level::iterator>> order;
+        for (auto &level : covers_)
+            for (auto it = level.begin(); it != level.end(); ++it)
+                if (it->second.loaded && it->second.used + 2 < frame_)
+                    order.emplace_back(&level, it);
+        std::sort(order.begin(), order.end(), [](const auto &a, const auto &b)
+                  { return a.second->second.used < b.second->second.used; });
+        for (const auto &[level, it] : order)
         {
-            batch_.delete_texture(covers_[order[index].second].texture);
-            covers_.erase(order[index].second);
+            if (count <= kMaxCovers * 3 / 4)
+                break;
+            batch_.delete_texture(it->second.texture);
+            level->erase(it);
+            --count;
         }
     }
 }

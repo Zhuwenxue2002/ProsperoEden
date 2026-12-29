@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pe/gfx/image.hpp"
+#include "pe/ui/runtime_assets.hpp"
 #include "storage_io.h"
 
 #include <cassert>
@@ -83,4 +84,35 @@ void CheckCover() {
     raw.append("X\x03\x02\x01\x06\x05\x04", 7);
     assert(Eden::Storage::Replace(path, raw) && load_tga(path, &image));
     assert(image.rgba == Bytes({4, 5, 6, 255, 1, 2, 3, 255}));
+    assert(halve(image).rgba == Bytes({3, 4, 5, 255}));
+    assert(pe::ui::load_runtime_image(path, 1, 2, 8).rgba == image.rgba);
+    assert(!load_tga(path, &image, {1, 1, 8}) && image.empty());
+    assert(!load_tga(path, &image, {1, 2, 7}) && image.empty());
+
+    // Compare successive in-place reductions to independent outputs. Include
+    // narrow axes and an odd, non-uniform image with transparent pixels.
+    const auto check_wallpaper = [&](int width, int height, int expected_w, int expected_h) {
+        const auto png = Png(width, height);
+        const std::string wallpaper = "wallpaper.png";
+        assert(Eden::Storage::Replace(wallpaper, {reinterpret_cast<const char*>(png.data()), png.size()}));
+        assert(load_image(wallpaper, &image, 2));
+        assert(image.width == expected_w && image.height == expected_h);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4)
+            assert(std::memcmp(image.rgba.data() + i, "\x0c\x22\x38\xc8", 4) == 0);
+    };
+    check_wallpaper(1, 8193, 1, 2);
+    check_wallpaper(4096, 1, 2, 1);
+    check_wallpaper(9, 17, 1, 2);
+    raw[12] = 9;
+    raw[14] = 17;
+    raw[16] = 32;
+    raw.resize(19);
+    for (int i = 0; i < 9 * 17; ++i) {
+        raw.append({static_cast<char>(i * 3), static_cast<char>(i * 5), static_cast<char>(i),
+                    static_cast<char>(i % 2 == 0 ? 255 : 0)});
+    }
+    Image reference;
+    assert(Eden::Storage::Replace(path, raw) && load_image(path, &reference));
+    while (reference.height > 2) reference = halve(reference);
+    assert(load_image(path, &image, 2) && image.rgba == reference.rgba);
 }

@@ -19,6 +19,7 @@
 
 void CheckDirectory();
 void CheckCover();
+void CheckTextures();
 void CheckRomm();
 void CheckHaptics();
 void CheckMenuAudio();
@@ -415,6 +416,7 @@ int main() {
     CheckLibraryScan();
     CheckDirectory();
     CheckCover();
+    CheckTextures();
     CheckRomm();
     CheckBackup();
     CheckArchive();

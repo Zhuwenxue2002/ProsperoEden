@@ -15,13 +15,14 @@ for file in "$root"/third_party/miniz/{miniz,miniz_tdef,miniz_tinfl,miniz_zip}.c
 done
 sources=(
     "$root"/tools/ci/check-{storage,save-sync,catalog,directory,cover,romm,remote}.cpp
-    "$root"/tools/ci/check-{haptics,menu-audio,library-scan}.cpp
+    "$root"/tools/ci/check-{haptics,menu-audio,library-scan,textures}.cpp
     "$root/headless/pad_haptics.cpp"
     "$root"/headless/prosperoeden/pe/audio/{mixer,sounds,wav}.cpp
     "$root"/headless/remote/{save_backup,save_archive,catalog,catalog_cache,save_sync,download_files}.cpp
     "$root"/headless/remote/{remote,ftp,stream_check}.cpp
     "$root"/headless/remote/romm/{romm_client,romm_saves}.cpp
     "$root/headless/prosperoeden/pe/gfx/image.cpp"
+    "$root/headless/prosperoeden/pe/ui/textures.cpp"
 )
 # Each source has a distinct basename. Keep the JSON-heavy compilations
 # bounded even on runners with many cores.

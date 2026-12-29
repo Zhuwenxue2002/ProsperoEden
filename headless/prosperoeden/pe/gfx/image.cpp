@@ -66,7 +66,7 @@ bool load_dds_bc7(const std::string &path, Blocks *blocks)
     return true;
 }
 
-bool load_tga(const std::string &path, Image *image)
+bool load_tga(const std::string &path, Image *image, ImageLimits limits)
 {
     *image = Image{};
     std::FILE *file = std::fopen(path.c_str(), "rb");
@@ -79,7 +79,8 @@ bool load_tga(const std::string &path, Image *image)
     const int bytes = header[16] / 8;
     // No colour map, uncompressed true colour, at most 8192 pixels a side.
     ok = ok && header[1] == 0 && header[2] == 2 && (header[16] == 24 || header[16] == 32) && width > 0 &&
-         height > 0 && width <= 8192 && height <= 8192;
+         height > 0 && width <= std::min(8192, limits.width) && height <= std::min(8192, limits.height) &&
+         static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4 <= limits.bytes;
     ok = ok && std::fseek(file, header[0], SEEK_CUR) == 0; // image ID field
     if (!ok)
     {
@@ -219,53 +220,20 @@ bool LoadDdsImage(const std::string &path, Image *image)
     return true;
 }
 
-} // namespace
-
-bool load_image(const std::string &path, Image *image)
+// Output can start at the source address. Each block is consumed before its
+// output is written and the destination never overtakes unread source pixels.
+void HalfPixels(const std::uint8_t *pixels, int width, int height, std::uint8_t *out)
 {
-    *image = Image{};
-    if (path.empty())
-        return false;
-    if (Eden::FileNames::Extension(path) == ".dds")
-        return LoadDdsImage(path, image);
-    int width = 0;
-    int height = 0;
-    stbi_uc *pixels = stbi_load(path.c_str(), &width, &height, nullptr, 4);
-    if (pixels == nullptr || width <= 0 || height <= 0)
+    const std::size_t stride = static_cast<std::size_t>(width) * 4;
+    const std::size_t dx = width == 1 ? 0 : 4;
+    const std::size_t dy = height == 1 ? 0 : stride;
+    for (int y = 0; y < std::max(1, height / 2); ++y)
     {
-        stbi_image_free(pixels);
-        return false;
-    }
-    image->width = width;
-    image->height = height;
-    image->rgba.assign(pixels, pixels + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
-    stbi_image_free(pixels);
-    while (image->width > 8192 || image->height > 8192)
-        *image = halve(*image);
-    return !image->empty();
-}
-
-Image halve(const Image &image)
-{
-    Image result;
-    result.width = image.width / 2;
-    result.height = image.height / 2;
-    if (result.empty())
-        return Image{};
-    result.rgba.resize(static_cast<std::size_t>(result.width) *
-                       static_cast<std::size_t>(result.height) * 4);
-    const std::size_t stride = static_cast<std::size_t>(image.width) * 4;
-    for (int y = 0; y < result.height; ++y)
-    {
-        const std::uint8_t *row = image.rgba.data() + static_cast<std::size_t>(y) * 2 * stride;
-        std::uint8_t *out =
-            result.rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(result.width) * 4;
-        for (int x = 0; x < result.width; ++x, out += 4)
+        const std::uint8_t *row = pixels + static_cast<std::size_t>(y) * 2 * stride;
+        for (int x = 0; x < std::max(1, width / 2); ++x, out += 4)
         {
-            const std::uint8_t *block[4] = {row + static_cast<std::size_t>(x) * 8,
-                                            row + static_cast<std::size_t>(x) * 8 + 4,
-                                            row + stride + static_cast<std::size_t>(x) * 8,
-                                            row + stride + static_cast<std::size_t>(x) * 8 + 4};
+            const auto *p = row + static_cast<std::size_t>(x) * 8;
+            const std::uint8_t *block[4] = {p, p + dx, p + dy, p + dy + dx};
             unsigned alpha = 0;
             unsigned color[3] = {0, 0, 0};
             for (const std::uint8_t *pixel : block)
@@ -280,6 +248,53 @@ Image halve(const Image &image)
             out[3] = static_cast<std::uint8_t>((alpha + 2) / 4);
         }
     }
+}
+
+} // namespace
+
+bool load_image(const std::string &path, Image *image, int max_side)
+{
+    *image = Image{};
+    if (path.empty() || max_side <= 0)
+        return false;
+    if (Eden::FileNames::Extension(path) == ".dds")
+    {
+        if (!LoadDdsImage(path, image))
+            return false;
+        while (image->width > max_side || image->height > max_side)
+            *image = halve(*image);
+        return true;
+    }
+    int width = 0;
+    int height = 0;
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+        stbi_load(path.c_str(), &width, &height, nullptr, 4), stbi_image_free);
+    if (!pixels || width <= 0 || height <= 0)
+        return false;
+    // Large wallpapers need only the decoder buffer and the final display copy.
+    while (width > max_side || height > max_side)
+    {
+        HalfPixels(pixels.get(), width, height, pixels.get());
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
+    }
+    image->width = width;
+    image->height = height;
+    image->rgba.assign(pixels.get(), pixels.get() + static_cast<std::size_t>(width) *
+                                                    static_cast<std::size_t>(height) * 4);
+    return true;
+}
+
+Image halve(const Image &image)
+{
+    if (image.empty())
+        return {};
+    Image result;
+    result.width = std::max(1, image.width / 2);
+    result.height = std::max(1, image.height / 2);
+    result.rgba.resize(static_cast<std::size_t>(result.width) *
+                       static_cast<std::size_t>(result.height) * 4);
+    HalfPixels(image.rgba.data(), image.width, image.height, result.rgba.data());
     return result;
 }
 

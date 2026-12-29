@@ -7,8 +7,6 @@
 #include "pe/gfx/draw_list.hpp"
 #include "pe/gfx/font.hpp"
 
-#include <GL/glcorearb.h>
-
 #include <cstddef>
 #include <cstdint>
 
@@ -51,9 +49,9 @@ class GlBatch
     }
 
   private:
-    GLuint program_ = 0;
-    GLuint vao_ = 0;
-    GLuint buffer_ = 0;
+    unsigned int program_ = 0;
+    unsigned int vao_ = 0;
+    unsigned int buffer_ = 0;
     std::size_t capacity_ = 0; // instances
     std::size_t draw_calls_ = 0;
 };

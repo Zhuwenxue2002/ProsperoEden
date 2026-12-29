@@ -7,11 +7,13 @@
 #include "pe/gfx/gl_batch.hpp"
 #include "pe/ui/services.hpp"
 
+#include <array>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <string>
 #include <unordered_map>
-#include <vector>
+#include <utility>
 
 namespace pe::ui
 {
@@ -100,22 +102,19 @@ class Textures
     struct Entry
     {
         std::uint32_t texture = 0;
-        float age = 0.0f;
+        double loaded_at = 0.0;
         bool loaded = false; // false: queued
         std::uint64_t used = 0;
-        std::string path;
-        int level = 0;
     };
 
-    // One wallpaper read in the background: the file it came from and the two copies made
-    // from it (empty images when the file could not be read).
+    // Both copies are prepared off the render thread.
     struct WallpaperImage
     {
-        std::string path;
         gfx::Image image;   // the wallpaper itself
         gfx::Image frosted; // its softer copy for the frosted panels
     };
 
+    static WallpaperImage read_wallpaper(const std::string &path);
     std::uint32_t create(const gfx::Image &image);
 
     gfx::GlBatch &batch_;
@@ -127,6 +126,7 @@ class Textures
     int wallpaper_w_ = 0;                  // its pixel size while shown (Backdrop fits it)
     int wallpaper_h_ = 0;
     std::string wallpaper_path_;           // the file shown (kept when the read failed)
+    std::string pending_wallpaper_;
     std::future<WallpaperImage> wallpaper_task_; // the read running for it, one at a time
     std::uint32_t game_backdrop_ = 0;
     std::uint32_t game_backdrop_blur_ = 0;
@@ -134,9 +134,12 @@ class Textures
     std::uint32_t brand_ = 0;
     std::uint32_t controller_ = 0;
     std::uint32_t splash_ = 0;
-    std::unordered_map<std::string, Entry> covers_;
-    std::vector<std::string> queue_;
+    // Index by level first so looking up a visible cover needs no new string.
+    using Level = std::unordered_map<std::string, Entry>;
+    std::array<Level, 3> covers_;
+    std::deque<std::pair<std::string, std::size_t>> queue_;
     std::uint64_t frame_ = 0;
+    double time_ = 0.0;
     float output_scale_ = 1.0f;
 };
 

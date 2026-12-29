@@ -6,6 +6,8 @@
 
 #include "pe/gfx/gl_program.hpp"
 
+#include <GL/glcorearb.h>
+
 #include <algorithm>
 #include <cmath>
 

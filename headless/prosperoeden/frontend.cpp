@@ -36,6 +36,8 @@
 #include <fstream>
 #endif
 
+#include <GL/glcorearb.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
