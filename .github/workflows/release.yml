@@ -101,6 +101,7 @@ jobs:
           make toolchain
           scratch=$(bash tools/prepare-cache.sh)
           echo "FFMPEG_INSTALL=$scratch/ffmpeg-native/install" >> "$GITHUB_ENV"
+          echo "TZDB_CACHE=$scratch/source/.cache/cpm/nx_tzdb" >> "$GITHUB_ENV"
           # Hash the actual compiler and assembler versions as well as the pinned sources.
           ffmpeg_inputs=$(
             {
@@ -127,6 +128,15 @@ jobs:
 
       - name: Fetch dependencies
         run: make deps
+
+      # Eden downloads time zone data from a separate release server during
+      # configure. Keep the source checked by CPMUtil, including its patch key.
+      # prepare-build.sh carries the .cache directory through Eden extraction.
+      - name: Restore Eden time zone data
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.TZDB_CACHE }}
+          key: nx-tzdb-${{ hashFiles('UPSTREAM.json', 'tools/eden-patches/*.diff') }}
 
       # After `make deps`: a restored RADV folder would otherwise stand in for the git checkout
       # it lives in, and deps.py would not fetch that checkout. With the driver go the Payload
