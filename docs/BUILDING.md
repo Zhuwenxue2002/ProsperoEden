@@ -24,7 +24,7 @@ already exists: the dependencies, this checkout's build cache in
 | `make` / `make release` | Release files in `dist/` |
 | `make package` | Only the app folder, `build/release/PPSA99008` |
 | `make install PS5_HOST=<address>` | Copy `build/release/PPSA99008` to a console over FTP (close ProsperoEden first) |
-| `make dev DEV_TITLE=<title ID>` | Development build, `build/dev/PPSA99008` (or `EDEN_DEV_PACKAGE_DIR`): profiling counters, `dev-settings.txt` switches, boots the given title |
+| `make dev DEV_TITLE=<title ID>` | Development build, `build/dev/PPSA99008` (or `EDEN_DEV_PACKAGE_DIR` under `build/<profile>/PPSA99008`, cleared before packaging): profiling counters, `dev-settings.txt` switches, boots the given title |
 | `make deps` | Fetch missing dependencies at their pinned revisions |
 | `make deps-status` | List the dependencies, where they live and whether they match their pins |
 | `make prepare` | Everything besides Eden itself: build cache, FFmpeg, packaging tool, driver stub, RADV |

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Freeze or verify the separate G7 package without changing G6's receipt."""
+"""Check the PS5 package against build inputs and optionally record a development receipt."""
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import runpy
@@ -18,14 +19,6 @@ OUT = ROOT / 'build/headless-native'
 BASE_REQUIRED = {'launcher-runtime.json', 'eboot.bin', 'core-homebrew.nro', 'sce_module/libc.prx',
             'sce_sys/param.json', 'sce_sys/icon0.png', 'sce_sys/pic0.dds', 'sce_sys/pic1.dds',
             'sce_sys/snd0.at9', 'self-updater.elf'}
-REQUIRED = set(BASE_REQUIRED)
-REQUIRED.update(p.relative_to(APP).as_posix() for p in (APP / 'ui').rglob('*') if p.is_file())
-# The runner's switches (headless/main.cpp): only a development package carries them, so they
-# are required exactly when the build put them there (tools/package-headless-native.sh).
-if (APP / 'dev-settings.txt').is_file():
-    REQUIRED.add('dev-settings.txt')
-if (APP / 'mihawkgen/network.fgw').is_file():
-    REQUIRED.add('mihawkgen/network.fgw')
 RECEIPT = ROOT / 'HEADLESS_CANDIDATE.json'
 # The pinned OpenGL SDK release (tools/deps.json): digest of its manifest.sha256.
 GL_SDK_MANIFEST_SHA256 = '0d432edc9d648d6e0cccb4d5eb3db8484f10ba4b075b5ccf23edda3251b66360'
@@ -36,9 +29,26 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def check():
-    frontend = json.loads((OUT / 'frontend.json').read_text())
-    assert frontend.get('gpu_probe', False) == (b'EDEN_GPU_PROBE_PASS cases=36' in (OUT / 'llvm-pie.elf').read_bytes()), 'GPU probe receipt/binary mismatch'
+def check(frontend):
+    # Derive the inventory from the inputs, so a missing directory cannot validate itself.
+    required = set(BASE_REQUIRED)
+    source = ROOT / 'headless/prosperoeden'
+    required.update(p.relative_to(source).as_posix() for p in (source / 'ui').rglob('*') if p.is_file())
+    config = (OUT / 'CMakeCache.txt').read_text().splitlines()
+    if 'EDEN_DEV_PROFILE:BOOL=ON' in config:
+        required.add('dev-settings.txt')
+    weights = ROOT.parent / 'mihawk-framegen-review/framegen/models/network.fgw'
+    if 'EDEN_PS5_MIHAWKGEN:BOOL=ON' in config and weights.is_file():
+        required.add('mihawkgen/network.fgw')
+    with (
+        (OUT / 'llvm-pie.elf').open('rb') as stream,
+        mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as elf,
+    ):
+        probe = elf.find(b'EDEN_GPU_PROBE_PASS cases=36') >= 0
+        assert frontend.get('gpu_probe', False) == probe, 'GPU probe receipt/binary mismatch'
+        if frontend['renderer'] == 'opengl-4.6-compatibility':
+            marker = b'[ps5-batch-summary] config gpu-present=1 multidraw=1 deferred=1 '
+            assert elf.find(marker) >= 0, 'SDK batching disabled or missing compiled receipt'
     if frontend['guest_fixture'] == 'retail-game':
         assets = json.loads((APP / 'game-assets.json').read_text())
         assert 'assets/keys/prod.keys' in assets
@@ -46,10 +56,11 @@ def check():
             assert name.startswith('assets/')
             assert not Path(name).is_absolute() and '..' not in Path(name).parts
             assert digest(APP / name) == expected, name
-        REQUIRED.update(assets)
-        REQUIRED.add('game-assets.json')
-    assert {p.relative_to(APP).as_posix() for p in APP.rglob('*') if p.is_file()} == REQUIRED
-    assert all(not (APP / p).is_symlink() and (APP / p).stat().st_size for p in REQUIRED)
+        required.update(assets)
+        required.add('game-assets.json')
+    actual = {p.relative_to(APP).as_posix() for p in APP.rglob('*') if p.is_file()}
+    assert actual == required, f'missing: {required - actual}, unexpected: {actual - required}'
+    assert all(not (APP / p).is_symlink() and (APP / p).stat().st_size for p in required)
     param = json.loads((APP / 'sce_sys/param.json').read_text())
     assert param['titleId'] == 'PPSA99008' and param['contentId'].endswith('PROSPEROEDEN0001')
     assert param['localizedParameters']['en-US']['titleName'] == 'ProsperoEden'
@@ -64,8 +75,7 @@ def check():
     # entry (headless/system_keyboard.cpp); RADV loads system modules as well.
     expected = ['libSceAudioOut.sprx', 'libSceCommonDialog.sprx', 'libSceImeDialog.sprx', 'libSceLibcInternal.sprx', 'libSceNet.sprx',
                 'libScePad.sprx', 'libSceSysmodule.sprx', 'libSceUserService.sprx', 'libkernel.sprx']
-    if json.loads((OUT / 'frontend.json').read_text())['renderer'] == 'opengl-4.6-compatibility':
-        assert b'[ps5-batch-summary] config gpu-present=1 multidraw=1 deferred=1 ' in (OUT / 'llvm-pie.elf').read_bytes(), 'SDK batching disabled or missing compiled receipt'
+    if frontend['renderer'] == 'opengl-4.6-compatibility':
         expected += ['libSceAgc.prx', 'libSceAgcDriver.prx', 'libSceSystemService.sprx',
                      'libSceVideoOut.sprx']
     if frontend.get('gpu_probe'):
@@ -74,13 +84,14 @@ def check():
     for symbol in imports.split('Symbol {')[1:]:
         assert not ('Binding: Weak' in symbol and 'Section: Undefined' in symbol), symbol
     assert 'integrity: valid' in (OUT / 'fself-inspection.txt').read_text()
-    return needed
+    return needed, required
 
 
 if __name__ == '__main__':
-    needed = check()
+    frontend = json.loads((OUT / 'frontend.json').read_text())
+    needed, required = check(frontend)
     if sys.argv[1:] == ['--freeze']:
-        paths = [APP / p for p in sorted(REQUIRED)]
+        paths = [APP / p for p in sorted(required)]
         paths += [OUT / p for p in ('llvm-pie.elf', 'eboot.elf', 'imports.txt', 'fself-inspection.txt',
                                    'link.map', 'CMakeCache.txt', 'frontend.json')]
         paths += [ROOT / p for p in ('build/host/ps5-native-tool', 'UPSTREAM.json')]
@@ -93,7 +104,6 @@ if __name__ == '__main__':
             '../../docs/ps5-homebrew-dev-protocol/scripts/controllers/launch.c',
             '../../docs/ps5-homebrew-dev-protocol/scripts/controllers/close.c')
             if not p.startswith('../') or (ROOT / p).exists()]  # console tooling of a development layout
-        frontend = json.loads((OUT / 'frontend.json').read_text())
         if frontend['renderer'] == 'opengl-4.6-compatibility':
             sdk = ROOT / '.deps/ps5-opengl-sdk-1.0.2/sdk'
             manifest = sdk / 'manifest.sha256'
@@ -129,9 +139,9 @@ if __name__ == '__main__':
                      data_heap_bytes=3072 * 1024**2, guest_backing_bytes=4 * 1024**3,
                      observation_seconds=120 if retail_launch else 60,
                      guest_sessions=1 if retail_launch else 3,
-                     frontend=json.loads((OUT / 'frontend.json').read_text()),
+                     frontend=frontend,
                      files={p.relative_to(ROOT).as_posix(): digest(p) for p in paths},
-                     package_sizes={p: (APP / p).stat().st_size for p in sorted(REQUIRED)},
+                     package_sizes={p: (APP / p).stat().st_size for p in sorted(required)},
                      previous_package=previous,
                      tools={p: subprocess.check_output([p, '--version'], text=True).splitlines()[0]
                             for p in ('clang++-18', 'llvm-readobj-18', 'cmake', 'ninja')})

@@ -33,7 +33,6 @@ files = [(p, 'PPSA99008/' + p.relative_to(app).as_posix()) for p in sorted(app.r
 files += [
     (root / name, name)
     for name in ('README.md', 'README.en.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
-    if (root / name).exists()
 ]
 files += [(path, path.relative_to(root).as_posix()) for path in sorted((root / 'licenses').rglob('*')) if path.is_file()]
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zip_file:
@@ -45,21 +44,23 @@ with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zip
         # ZIP keeping its permissions would leave 0644 files.
         info.create_system = 3  # Unix: the high half of external_attr is the mode
         info.external_attr = 0o100777 << 16
-        zip_file.writestr(info, path.read_bytes())
+        info.file_size = path.stat().st_size
+        with path.open('rb') as source, zip_file.open(info, 'w') as entry:
+            shutil.copyfileobj(source, entry, length=1 << 20)
 with zipfile.ZipFile(archive) as check:
     closed = [i.filename for i in check.infolist() if (i.external_attr >> 16) & 0o777 != 0o777]
     if closed:
         sys.exit(f'ZIP entries not stored as 0777: {closed[:3]}')
-digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+with archive.open('rb') as stream:
+    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
 (dist / 'SHA256SUMS').write_text(f'{digest}  {archive.name}\n')
 # The unstripped executable of this release, to name the functions in a crash report later
 # (tools/symbolize-crash.py). Kept out of dist/: it is not a release file.
 unstripped = root / 'build/headless-native/llvm-pie.elf'
-if unstripped.exists():
-    symbols = root / 'build/symbols' / f'ProsperoEden-{tag}.elf'
-    symbols.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(unstripped, symbols)
-    print(f'{symbols} (keep it with the release: crash reports are read with it)')
+symbols = root / 'build/symbols' / f'ProsperoEden-{tag}.elf'
+symbols.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(unstripped, symbols)
+print(f'{symbols} (keep it with the release: crash reports are read with it)')
 # The release notes: this version's section of the changelog. A link that is relative there (to
 # another guide, to another version) would lead nowhere on the release's page, so it is pointed
 # at the file as the tag has it.

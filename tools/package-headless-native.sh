@@ -13,11 +13,20 @@ app="${EDEN_PACKAGE_DIR:-$root/dist/headless/PPSA99008}"
 # A separate clean staging directory lets driver candidates omit private game
 # assets without deleting or copying the existing development installation.
 if [[ -n ${EDEN_PACKAGE_DIR:-} ]]; then
-    [[ $(realpath -m "$app") == "$(realpath -m "$root")"/build/*/PPSA99008 ]] || exit 2
+    # Validate overrides before clearing anything, including EDEN_DEV_PACKAGE_DIR.
+    resolved=$(realpath -m -- "$app")
+    if [[ $resolved != "$root"/build/*/PPSA99008 || -L $app ]]; then
+        echo "Expected a staging directory under $root/build/<profile>/PPSA99008: $app" >&2
+        exit 2
+    fi
+    app=$resolved
     [[ ${1:-} != --game ]] || exit 2
 fi
 test -x "$builder"
 (cd "$template/runtime" && sha256sum --check --strict libc.prx.sha256)
+if [[ -n ${EDEN_PACKAGE_DIR:-} ]]; then
+    rm -rf -- "$app"
+fi
 mkdir -p "$out" "$app/sce_sys" "$app/sce_module"
 cp "$scratch/native-local/bin/eden-headless" "$out/llvm-pie.elf"
 cp "$scratch/native-local/bin/eden-headless.map" "$out/link.map"

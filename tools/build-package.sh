@@ -15,6 +15,7 @@ export PS5_PAYLOAD_SDK="$scratch/sdk"
 export EDEN_PS5_VULKAN=ON EDEN_VULKAN_DRIVER=RADV
 case $mode in
 release)
+    export EDEN_SKIP_SOURCE_CHECKS=0
     export EDEN_DEV_VULKAN=OFF EDEN_DEV_ROM_ID= EDEN_DEV_PROFILE=OFF EDEN_DEV_WAIT_CALLERS=OFF
     export EDEN_PACKAGE_DIR="$root/build/release/PPSA99008"
     ;;
@@ -37,11 +38,8 @@ echo "== Eden for the PS5 ($mode, $(git rev-parse --short HEAD 2>/dev/null || ec
 bash tools/build-headless-native.sh --graphics
 python3 -B tools/check-radv-native.py
 echo "== Package $EDEN_PACKAGE_DIR"
-rm -rf "$EDEN_PACKAGE_DIR"
 bash tools/package-headless-native.sh --integration
-if [[ $mode == release ]]; then
-    python3 -B headless/check_package.py --check
-elif [[ -f CANDIDATE.json ]]; then
+if [[ $mode == dev && -f CANDIDATE.json ]]; then
     # Development layout: the console runner verifies this receipt before every run.
     python3 -B headless/check_package.py --freeze
     python3 -B headless/check_package.py --verify
