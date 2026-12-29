@@ -19,6 +19,7 @@ extern "C" {
 namespace pe::ui::launcher_updates {
 namespace {
 namespace fs = runtime_fs;
+using fs::directories;
 constexpr std::size_t feed_limit = 256 * 1024, archive_limit = 128 * 1024 * 1024;
 constexpr std::uint64_t expanded_limit = 256 * 1024 * 1024, file_limit = 64 * 1024 * 1024;
 std::mutex worker_mutex;
@@ -32,13 +33,6 @@ bool exists(const std::string& path) {
     if (fd >= 0) { close(fd); return true; }
     if (errno == ENOENT) return false;
     throw std::system_error(errno, std::generic_category(), "Cannot inspect " + path);
-}
-void directories(const std::string& path) {
-    for (std::size_t i = 1; i <= path.size(); ++i) if (i == path.size() || path[i] == '/') {
-        const auto part = path.substr(0, i);
-        require(mkdir(part.c_str(), 0755) == 0 || errno == EEXIST, "Cannot create " + part);
-        fs::check(part, fs::Kind::directory);
-    }
 }
 void sync_directory(const std::string& path) {
     fs::Descriptor dir(path, fs::Kind::directory);

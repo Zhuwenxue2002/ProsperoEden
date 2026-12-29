@@ -13,7 +13,6 @@
 #include "eden_services.h"
 #include "update_notice.h"
 #include "pe/audio/sounds.hpp"
-#include "pe/core/file.hpp"
 #include "pe/core/strings.hpp"
 #include "pe/gfx/gl_batch.hpp"
 #include "pe/gfx/system_fonts.hpp"
@@ -22,6 +21,7 @@
 #include "pe/ui/menu_languages.hpp"
 #include "pe/ui/runtime_launcher.hpp"
 #include "settings_store.h"
+#include "storage_io.h"
 #include "storage_paths.h"
 #include "radio_input.h"
 #include "ps5_system_language.hpp"
@@ -122,7 +122,7 @@ const ConsoleLanguage& Console() {
 // language.txt in the app's folder: a tag, or nothing.
 std::string FileLanguageTag() {
     std::string chosen;
-    if (!pe::read_file(Eden::AppFile("language.txt"), &chosen, 64)) return {};
+    if (!Eden::Storage::ReadAsset(Eden::AppFile("language.txt"), chosen, 64)) return {};
     while (!chosen.empty() && static_cast<unsigned char>(chosen.back()) <= ' ') chosen.pop_back();
     return chosen;
 }
@@ -176,7 +176,7 @@ bool LoadCatalog(pe::gfx::Font& font, std::string_view tag, std::string* catalog
     pe::catalog().clear();
     for (const std::string& candidate : pe::catalog_candidates(tag)) {
         std::string po;
-        if (!pe::read_file(Eden::AppFile("ui/lang/" + candidate + ".po"), &po, 1u << 20)) continue;
+        if (!Eden::Storage::ReadAsset(Eden::AppFile("ui/lang/" + candidate + ".po"), po, 1u << 20)) continue;
         *texts = pe::catalog().load(po);
         *catalog = candidate;
         break;
@@ -314,7 +314,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         std::string font_data;
         const std::string font_path = Eden::AppFile("ui/fonts/montserrat-medium.pefont");
         const bool shaders = batch.init();
-        const bool font_read = shaders && pe::read_file(font_path, &font_data);
+        const bool font_read = shaders && Eden::Storage::ReadAsset(font_path, font_data);
         const bool ready = font_read && font.load(font_data);
         if (!ready) {
             const std::string why = !shaders ? std::string{"The launcher's shaders could not be built"} :

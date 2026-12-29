@@ -4,7 +4,7 @@
 
 #include "pe/gfx/system_fonts.hpp"
 
-#include "pe/core/file.hpp"
+#include "../../../storage_io.h"
 
 #include <hb.h>
 
@@ -274,7 +274,7 @@ bool SystemFonts::ready(int index)
         return face.ok;
     face.tried = true;
     const Stopwatch reading{&read_seconds_};
-    if (!pe::read_file(face.path, &face.data, 32u << 20) || face.data.size() < 12)
+    if (!Eden::Storage::ReadAsset(face.path, face.data, 32u << 20) || face.data.size() < 12)
         return false;
     const auto *bytes = reinterpret_cast<const unsigned char *>(face.data.data());
     const int offset = stbtt_GetFontOffsetForIndex(bytes, 0);

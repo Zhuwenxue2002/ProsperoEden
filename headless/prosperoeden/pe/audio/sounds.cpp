@@ -5,7 +5,7 @@
 #include "pe/audio/sounds.hpp"
 
 #include "pe/audio/wav.hpp"
-#include "pe/core/file.hpp"
+#include "../../../storage_io.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -59,7 +59,7 @@ int SoundBank::load(const std::string &directory, std::vector<std::string> *erro
             char name[64];
             std::snprintf(name, sizeof(name), "%s_%02d.wav", kCues[cue].name, variation);
             std::string data;
-            if (!read_file(directory + "/" + name, &data, 16u << 20))
+            if (!Eden::Storage::ReadAsset(directory + "/" + name, data, 16u << 20))
                 break;
             DecodedWav wav = decode_wav(data);
             if (!wav.ok())

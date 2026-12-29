@@ -47,7 +47,7 @@ void sync_update_view() {
 }
 void retain_update_view() {
     if(!custom_update_view || !pack || pack->id!=updates_id) return;
-    shutdown_pack();
+    call(*pack, "shutdown");
     pack->live=false;
     pack->audio_fence=mixer?mixer->stop_all_fenced():0;
     retained_update_view=std::move(pack);

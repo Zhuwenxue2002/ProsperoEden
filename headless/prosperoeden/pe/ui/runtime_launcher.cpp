@@ -9,7 +9,7 @@
 #include "pe/ui/launch_commit.hpp"
 #include "pe/ui/launch_sync.hpp"
 #include "pe/audio/wav.hpp"
-#include "pe/core/file.hpp"
+#include "../../../storage_io.h"
 #include "pe/core/log.hpp"
 extern "C" {
 #include "lua.h"
@@ -22,7 +22,6 @@ extern "C" {
 #include <cstdlib>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <future>
 #include <limits>
 #include <map>
@@ -50,25 +49,18 @@ std::string pack_path(const std::string& root, const std::string& relative) {
 }
 Json read_json(const std::string& path, std::size_t limit = 65536) {
     std::string text;
-    if (!pe::read_file(path, &text, limit)) throw std::runtime_error("Cannot read " + path);
+    if (!Eden::Storage::ReadAsset(path, text, limit)) throw std::runtime_error("Cannot read " + path);
     return Json::parse(text);
 }
-bool mkdirs(const std::string& path) {
-    for (std::size_t end = 1; end <= path.size(); ++end) if (end == path.size() || path[end] == '/') {
-        const auto part = path.substr(0, end);
-        if (mkdir(part.c_str(), 0755) != 0 && errno != EEXIST) return false;
-    }
-    return true;
-}
 bool write_json(const std::string& path, const Json& value) {
-    const auto text = value.dump(2);
+    const auto text = value.dump();
     if (text.size() > kStateBytes) return false;
-    if (!mkdirs(path.substr(0, path.find_last_of('/')))) return false;
-    const auto tmp = path + ".tmp";
-    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-    file << text << '\n'; file.flush(); const bool ok = file.good(); file.close();
-    if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0) { std::remove(tmp.c_str()); return false; }
-    return true;
+    try {
+        runtime_fs::directories(path.substr(0, path.find_last_of('/')));
+    } catch (const std::exception&) {
+        return false;
+    }
+    return Eden::Storage::Replace(path, text);
 }
 void push_json(lua_State* lua, const Json& value, int depth = 0) {
     if (depth > 16) { lua_pushnil(lua); return; }
@@ -332,11 +324,6 @@ struct RuntimeLauncher::Impl {
         for (auto& p : retired) p->release_textures();
     }
 
-    void shutdown_pack() {
-        call(*pack, "shutdown");
-        write_json(state_path(pack->id), pack->state);
-    }
-
     void load_textures(Pack& p) {
         std::size_t decoded = 0;
         const auto& assets = p.manifest.at("assets");
@@ -364,7 +351,7 @@ struct RuntimeLauncher::Impl {
         for (const auto& name : runtime_fs::entries(sounds)) {
             if (!name.ends_with(".wav") || p.clips.size() >= 128) continue;
             std::string bytes;
-            if (!pe::read_file(pack_path(p.folder, folder + "/" + name), &bytes, 4 * 1024 * 1024)) continue;
+            if (!Eden::Storage::ReadAsset(pack_path(p.folder, folder + "/" + name), bytes, 4 * 1024 * 1024)) continue;
             auto wav = audio::decode_wav(bytes);
             if (!wav.ok()) continue;
             pcm += wav.samples.size() * sizeof(float);
@@ -380,7 +367,7 @@ struct RuntimeLauncher::Impl {
         *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p;
         register_api(p);
         std::string script;
-        if (!pe::read_file(pack_path(p.folder, p.manifest.at("entry")), &script, kScriptBytes))
+        if (!Eden::Storage::ReadAsset(pack_path(p.folder, p.manifest.at("entry")), script, kScriptBytes))
             throw std::runtime_error("Cannot read launcher script");
         begin_script(p);
         const int loaded = luaL_loadbufferx(p.lua, script.data(), script.size(), "launcher", "t");
@@ -414,7 +401,7 @@ struct RuntimeLauncher::Impl {
                 throw std::runtime_error("Required launcher capability is unavailable");
 
         std::string blob;
-        if (!pe::read_file(pack_path(p.folder, manifest.at("font")), &blob, 16 * 1024 * 1024) || !p.font.load(blob))
+        if (!Eden::Storage::ReadAsset(pack_path(p.folder, manifest.at("font")), blob, 16 * 1024 * 1024) || !p.font.load(blob))
             throw std::runtime_error("Invalid launcher font");
         if (configure_font) configure_font(p.font);
         try {
@@ -477,7 +464,7 @@ struct RuntimeLauncher::Impl {
                 throw std::runtime_error("Could not save launcher selection");
 
             if (pack) {
-                shutdown_pack();
+                call(*pack, "shutdown");
                 release_textures();
                 pack->audio_fence = mixer ? mixer->stop_all_fenced() : 0;
                 retired.push_back(std::move(pack));
@@ -865,9 +852,11 @@ struct RuntimeLauncher::Impl {
         bool ok = true;
         std::string message;
         if (name == "state.save") {
-            if (!args.is_object() || args.dump().size() > kStateBytes) throw std::runtime_error("Invalid UI state");
-            p.state = args;
-            ok = write_json(state_path(p.id), p.state);
+            if (!args.is_object()) throw std::runtime_error("Invalid UI state");
+            // This is the only writer. Never replace unreadable state with the
+            // initial empty object on shutdown or expose a failed save as current.
+            ok = write_json(state_path(p.id), args);
+            if (ok) p.state = args;
         } else if (name == "launcher.select") {
             const auto id = args.at("id").get<std::string>();
             if (id != "builtin" && !launcher_updates::valid_id(id)) throw std::runtime_error("Invalid launcher ID");

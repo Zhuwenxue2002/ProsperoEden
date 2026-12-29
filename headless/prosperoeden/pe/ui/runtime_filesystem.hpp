@@ -48,6 +48,16 @@ private:
 
 inline void check(const std::string& path, Kind kind) { Descriptor resource(path, kind); }
 
+inline void directories(const std::string& path) {
+    for (std::size_t i = 1; i <= path.size(); ++i) {
+        if (i < path.size() && path[i] != '/') continue;
+        const auto part = path.substr(0, i);
+        if (mkdir(part.c_str(), 0755) != 0 && errno != EEXIST)
+            throw std::system_error(errno, std::generic_category(), "Cannot create " + part);
+        check(part, Kind::directory);
+    }
+}
+
 inline bool relative_path(std::string_view text) {
     if (text.empty() || text.size() > 240 || text.front() == '/' || text.find('\\') != text.npos) return false;
     for (std::size_t at = 0; at < text.size();) {

@@ -4,6 +4,7 @@
 #define PE_RUNTIME_NATIVE_FS_TEST 1
 #include "native_directory.h"
 #include "prosperoeden/pe/ui/runtime_filesystem.hpp"
+#include "storage_io.h"
 
 #include <cassert>
 #include <cstddef>
@@ -38,8 +39,20 @@ extern "C" int sceKernelGetdents(int, char* buffer, int capacity) {
 
 void CheckDirectory() {
     const std::string path = "entries";
-    std::filesystem::create_directories(path + "/a");
-    std::filesystem::create_directories(path + "/b");
+    pe::ui::runtime_fs::directories(path + "/a");
+    pe::ui::runtime_fs::directories(path + "/b");
+    pe::ui::runtime_fs::directories(path + "/b");
+    std::filesystem::create_directory_symlink(path, "linked-entries");
+    try {
+        pe::ui::runtime_fs::directories("linked-entries/state");
+        assert(false);
+    } catch (const std::exception&) {
+        assert(!std::filesystem::exists(path + "/state"));
+    }
+    std::string data;
+    assert(Eden::Storage::Replace(path + "/a/state", std::string(4097, 'x')));
+    assert(Eden::Storage::ReadAsset(path + "/a/state", data, 4097) && data.size() == 4097);
+    assert(!Eden::Storage::ReadAsset(path + "/a/state", data, 4096) && data.empty());
     const auto first = Record(".", DT_DIR) + Record("..", DT_DIR) + Record("b", DT_DIR);
     reads = {first, Record("a", DT_DIR)};
     std::vector<std::string> names;

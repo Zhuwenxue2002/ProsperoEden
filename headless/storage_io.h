@@ -46,6 +46,11 @@ inline std::string ReadOrEmpty(const std::string& path) {
     return contents;
 }
 
+// Missing and unreadable launcher assets both select the caller's fallback.
+inline bool ReadAsset(const std::string& path, std::string& contents, std::size_t limit = 64u << 20) {
+    return Read(path, contents, limit) == ReadResult::Ok;
+}
+
 // Close the staging file before renaming it. Buffered writes can fail on close
 // even if fwrite accepted the entire input (for example on a full drive).
 inline bool ReplaceWith(const std::string& path, const auto& write) {
