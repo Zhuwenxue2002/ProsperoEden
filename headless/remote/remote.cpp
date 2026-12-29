@@ -4,6 +4,7 @@
 #include "remote.h"
 
 #include "backends.h"
+#include "download_files.h"
 #include "download_queue.h"
 #include "storage_io.h"
 #include "file_names.h"
@@ -182,17 +183,6 @@ const Game* FindGame(const Shared& s, const std::string& source, const std::stri
     return nullptr;
 }
 
-// What a backend needs to fetch one of its games' files.
-SourceGame AsSourceGame(const Game& game) {
-    SourceGame source;
-    source.id = game.id;
-    source.name = game.name;
-    source.cover = game.cover_source;
-    for (const Part& part : game.parts)
-        source.files.push_back({part.id, part.name, part.size, part.update ? FileKind::update : FileKind::game});
-    return source;
-}
-
 // ---- the kept lists and queue ----
 
 void SaveCatalog(const Shared& s, const SourceState& state) {
@@ -336,33 +326,6 @@ void ReadSources(Shared& s) {
 
 // ---- downloading ----
 
-// A game's files while it downloads, and where they go.
-std::string StagedFolder(const Paths& paths, const std::string& source, const std::string& id) {
-    return paths.downloads + "/" + PathComponent(source) + "/" + PathComponent(id);
-}
-std::string StagedPath(const Paths& paths, const Game& game, const Part& part) {
-    return StagedFolder(paths, game.source, game.id) + "/" + part.name;
-}
-// A game's folder in roms/: its files all go there.
-std::string FolderPath(const Paths& paths, const Game& game) {
-    return paths.roms + "/" + GameFolder(game.file, game.id);
-}
-std::string FinalPath(const Paths& paths, const Game& game, const Part& part) {
-    return FolderPath(paths, game) + "/" + part.name;
-}
-// Where a download before game folders put a file: the game's in roms/, its updates and DLC in
-// updates/. Such a game is still on the console; its files are not moved.
-std::string EarlierPath(const Paths& paths, const Part& part) {
-    return (part.update ? paths.updates : paths.roms) + "/" + part.name;
-}
-// A file of a game on the console, in its game folder or where an earlier download put it; empty
-// when it is not there.
-std::string PlacedPath(const Paths& paths, const Game& game, const Part& part) {
-    for (std::string path : {FinalPath(paths, game, part), EarlierPath(paths, part)})
-        if (FileSize(path) >= 0) return path;
-    return {};
-}
-
 // The bytes of a download, to its file in .remote-downloads/ through the console's FTP server
 // (ftp.h): the app does not write it itself. Its contents are checked as they go by (StreamCheck).
 
@@ -443,71 +406,77 @@ void ShowState(State state) {
 }
 
 // A download that goes on from where it was: what its file has before `start`, read from the drive
-// for the check of its contents (the queue shows it as verifying meanwhile). False when it was
-// asked to stop; a file that cannot be read is left unchecked (the check sees the gap).
-bool FeedFromDrive(StreamCheck& check, const std::string& path, std::uint64_t base, std::uint64_t start) {
+// for the check of its contents (the queue shows it as verifying meanwhile).
+// A read failure must not let the server append data after an unchecked gap.
+Outcome FeedFromDrive(StreamCheck& check, const std::string& path, std::uint64_t base, std::uint64_t start) {
     Shared& s = State_();
     std::FILE* file = std::fopen(path.c_str(), "rb");
-    if (file == nullptr) return true;
+    if (file == nullptr) return Outcome::failed;
     ShowState(State::verifying);
     std::vector<char> buffer(1u << 20);
-    bool stopped = false;
+    Outcome result = Outcome::done;
     for (std::uint64_t done = 0; done < start;) {
         if (s.halt.load() || (s.cancel.load() != 0 && s.cancel.load() == s.current.load())) {
-            stopped = true;
+            result = Outcome::stopped;
             break;
         }
         const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), start - done));
         const std::size_t got = std::fread(buffer.data(), 1, want, file);
-        if (got == 0) break;
+        if (got == 0) {
+            result = Outcome::failed;
+            break;
+        }
         check.Feed(done, buffer.data(), got);
         done += got;
         s.current_done.store(base + done);
     }
     std::fclose(file);
     ShowState(State::downloading);
-    return !stopped;
+    return result;
 }
 
-Outcome DownloadPart(Source& source, const Paths& paths, const FtpServer& ftp, const Game& game, const Part& part,
-                     std::uint64_t base, std::string* error) {
-    // The game folder is made once the download is complete (PlaceParts): one stopped or cancelled
-    // leaves nothing in roms/.
-    const std::string& folder = paths.roms;
-    MakeFolders(folder);
-    // A file of that name is on the console already: it stays as it is, whatever its size (one
-    // the player copied there, or an earlier download), and nothing is downloaded over it.
-    const std::string placed = PlacedPath(paths, game, part);
-    const std::int64_t present = placed.empty() ? -1 : FileSize(placed);
+Outcome DownloadPart(Source& source, const Paths& paths, const FtpServer& ftp, const Game& game,
+                     const DownloadFiles::File& file, std::uint64_t base, std::string* error) {
+    const auto& part = file.source;
+    std::error_code ec;
+    const auto present = file.InstalledSize(ec);
+    if (ec) {
+        *error = "Cannot inspect " + part.name;
+        return Outcome::failed;
+    }
+    // A file placed by the player or an earlier download is never overwritten.
     if (present >= 0) {
         if (part.size > 0 && static_cast<std::uint64_t>(present) != part.size)
             Log("download of " + game.name + ": " + part.name + " is on the console with another size; it is kept");
         return Outcome::done;
     }
-    MakeFolders(StagedFolder(paths, game.source, game.id));
-    const std::string staged = StagedPath(paths, game, part);
-    std::int64_t existing = FileSize(staged);
-    if (existing < 0 || (part.size > 0 && static_cast<std::uint64_t>(existing) > part.size)) {
-        (void)std::remove(staged.c_str());
-        existing = 0;
+    const auto& staged = file.staged;
+    const auto measured = DownloadFiles::Size(staged, ec);
+    const bool too_large = part.size && measured > 0 && static_cast<std::uint64_t>(measured) > part.size;
+    if (ec || (too_large && std::remove(staged.c_str()) != 0)) {
+        *error = "Cannot prepare " + staged;
+        return Outcome::failed;
     }
-    const std::uint64_t start =
-        static_cast<std::uint64_t>(existing) > kRewind ? static_cast<std::uint64_t>(existing) - kRewind : 0;
+    const auto existing = measured < 0 || too_large ? 0 : static_cast<std::uint64_t>(measured);
+    const std::uint64_t start = existing > kRewind ? existing - kRewind : 0;
     std::uint64_t space = 0;
-    if (part.size > 0 && FreeSpace(folder, &space) && space < part.size - start + kSpare) {
+    if (part.size > 0 && FreeSpace(paths.roms, &space) && space < part.size - start + kSpare) {
         *error = "Not enough free space: " + Size(part.size - start + kSpare) + " needed, " + Size(space) + " free";
         return Outcome::failed;
     }
     // Going on: written over from `start` (the rewound bytes come again), else a new file.
     StreamCheck check(part.name);
-    if (start > 0 && !FeedFromDrive(check, staged, base, start)) return Outcome::stopped;
+    if (start > 0) {
+        const auto result = FeedFromDrive(check, staged, base, start);
+        if (result == Outcome::failed) *error = "Cannot read the partial download " + part.name;
+        if (result != Outcome::done) return result;
+    }
     FtpUpload upload;
     if (!upload.Open(ftp, staged, start, error)) return Outcome::failed;
     State_().current_done.store(base + start);
     FileReceiver receiver(upload, ftp, staged, base, start, check);
     receiver.limit(part.size);
-    const bool fetched = source.fetch(AsSourceGame(game), {part.id, part.name, part.size, part.update ? FileKind::update : FileKind::game},
-                                      start, receiver, error);
+    const bool fetched = source.fetch(part, start, receiver, error);
     // Stopped or failed: what the server has of the file stays, to go on from.
     if (receiver.stopped()) return Outcome::stopped;
     if (!receiver.error().empty()) {
@@ -517,7 +486,7 @@ Outcome DownloadPart(Source& source, const Paths& paths, const FtpServer& ftp, c
     if (!fetched) return Outcome::failed;
     if (!upload.Finish(error)) return Outcome::failed;
     const std::int64_t have = FileSize(staged);
-    if (part.size > 0 && have != static_cast<std::int64_t>(part.size)) {
+    if (have <= 0 || (part.size > 0 && static_cast<std::uint64_t>(have) != part.size)) {
         *error = "The download is incomplete (" + Size(static_cast<std::uint64_t>(std::max<std::int64_t>(have, 0))) +
                  " of " + Size(part.size) + ")";
         return Outcome::failed;
@@ -537,36 +506,11 @@ Outcome DownloadPart(Source& source, const Paths& paths, const FtpServer& ftp, c
     return Outcome::done;
 }
 
-// A game whose files are all downloaded: they go to its game folder, its updates and DLC first, so
-// the game appears in the Library with all of it. A file that was there already (also where an
-// earlier download put it) stays as it was.
-bool PlaceParts(const Paths& paths, const Game& game, std::string* error) {
-    std::vector<Part> parts = game.parts;
-    std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.update && !b.update; });
-    const std::string folder = FolderPath(paths, game);
-    for (const Part& part : parts) {
-        const std::string staged = StagedPath(paths, game, part);
-        if (FileSize(staged) < 0) continue;
-        // rename() would replace a file that appeared there since the download began.
-        if (!PlacedPath(paths, game, part).empty()) {
-            Log("download of " + game.name + ": " + part.name + " is on the console already; it is kept");
-            (void)std::remove(staged.c_str());
-            continue;
-        }
-        MakeFolders(folder);
-        if (std::rename(staged.c_str(), FinalPath(paths, game, part).c_str()) != 0) {
-            *error = "Cannot move the download into " + folder;
-            return false;
-        }
-    }
-    return true;
-}
-
 // A game's folder in .remote-downloads/ with the files named, then the folders above it once
 // they are empty.
 void RemoveStaged(const Paths& paths, const std::string& source, const std::string& id,
                   const std::vector<std::string>& names) {
-    const std::string folder = StagedFolder(paths, source, id);
+    const std::string folder = DownloadFiles::Staging(paths, source, id);
     for (const std::string& name : names) (void)std::remove((folder + "/" + name).c_str());
     (void)rmdir(folder.c_str());
     (void)rmdir((paths.downloads + "/" + PathComponent(source)).c_str());
@@ -574,27 +518,13 @@ void RemoveStaged(const Paths& paths, const std::string& source, const std::stri
 }
 
 // What a cancelled download leaves: its folder in .remote-downloads/. Nothing of it is in roms/
-// yet (PlaceParts), so nothing there is touched. The download thread deletes it.
+// yet (DownloadFiles::Batch::Publish), so nothing there is touched. The download thread deletes it.
 void DiscardParts(Shared& s, const std::string& source, const std::string& id, const Game* game) {
     Discard discard{source, id, {}};
     if (game != nullptr)
         for (const Part& part : game->parts) discard.names.push_back(part.name);
     s.discards.push_back(std::move(discard));
     s.wake.notify_all();
-}
-
-// What of a file is on the console: all of it, or what its download has so far.
-std::uint64_t PresentOf(const Paths& paths, const Game& game, const Part& part) {
-    const std::string placed = PlacedPath(paths, game, part);
-    const std::int64_t whole = placed.empty() ? -1 : FileSize(placed);
-    const std::int64_t started = FileSize(StagedPath(paths, game, part));
-    return static_cast<std::uint64_t>(whole >= 0 ? whole : std::max<std::int64_t>(started, 0));
-}
-
-std::uint64_t Present(const Paths& paths, const Game& game) {
-    std::uint64_t bytes = 0;
-    for (const Part& part : game.parts) bytes += PresentOf(paths, game, part);
-    return bytes;
 }
 
 // Unfinished downloads of games that are no longer in the queue (cancelled while one was still
@@ -693,10 +623,11 @@ void ListThread() {
         state->listed_at = Clock::now();
         s.wake.notify_all(); // queued games that waited for the list
         // Where each goes, while the lock is held (Start sets the paths again).
-        std::vector<std::pair<Game, std::string>> covers;
+        struct Cover { std::string location, path, name; };
+        std::vector<Cover> covers;
         for (const Game& game : state->games)
             if (const std::string path = CoverPath(s, key, game.id); !game.cover_source.empty() && !s.covers.contains(path))
-                covers.emplace_back(game, path);
+                covers.push_back({game.cover_source, path, game.name});
         const CoverWriter writer = s.writer;
         lock.unlock();
         // No need to retain either full list during the cover downloads.
@@ -704,12 +635,12 @@ void ListThread() {
         std::vector<SourceGame>().swap(listed);
         // The Library shows them once all are in: each new list reads every game of the console.
         std::vector<std::string> written;
-        for (const auto& [game, path] : covers) {
+        for (const auto& [location, path, name] : covers) {
             if (s.halt.load() || writer == nullptr) break;
             std::string picture;
-            if (!source->cover(AsSourceGame(game), &picture, [&s] { return s.halt.load(); })) continue;
+            if (!source->cover(location, &picture, [&s] { return s.halt.load(); })) continue;
             if (writer(picture, path)) written.push_back(path);
-            else Log("the cover of " + game.name + " cannot be read");
+            else Log("the cover of " + name + " cannot be read");
         }
         lock.lock();
         s.covers.insert(written.begin(), written.end());
@@ -764,24 +695,35 @@ void DownloadThread() {
         entry.error.clear();
         entry.total = game.size;
         s.current.store(serial);
-        s.current_done.store(Present(paths, game));
+        s.current_done.store(entry.done);
         s.current_rate.store(0);
         s.transferring = true;
         lock.unlock();
 
-        // Each file to .remote-downloads/, then all of them to their places (PlaceParts).
-        std::vector<Part> parts = game.parts;
-        std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.update && !b.update; });
         Outcome outcome = Outcome::done;
         std::string error;
         try {
-            for (const Part& part : parts) {
-                // What the game's other files have on the console, for the progress.
-                const std::uint64_t base = Present(paths, game) - PresentOf(paths, game, part);
-                outcome = DownloadPart(*source, paths, ftp, game, part, base, &error);
-                if (outcome != Outcome::done) break;
+            const DownloadFiles::Batch batch(paths, game);
+            MakeFolders(paths.roms);
+            MakeFolders(batch.staging);
+            // Snapshot each part once. Updating a single part's contribution
+            // avoids re-statting every DLC file before every transfer.
+            std::vector<std::uint64_t> sizes;
+            sizes.reserve(batch.files.size());
+            std::uint64_t total = 0;
+            for (const auto& file : batch.files) {
+                sizes.push_back(file.Present());
+                total += sizes.back();
             }
-            if (outcome == Outcome::done && !PlaceParts(paths, game, &error)) outcome = Outcome::failed;
+            for (std::size_t i = 0; i < batch.files.size(); ++i) {
+                const auto& file = batch.files[i];
+                const auto base = total - sizes[i];
+                outcome = DownloadPart(*source, paths, ftp, game, file, base, &error);
+                if (outcome != Outcome::done) break;
+                total = base + file.Present();
+                s.current_done.store(total);
+            }
+            if (outcome == Outcome::done && !batch.Publish(&error)) outcome = Outcome::failed;
         } catch (const std::exception& problem) {
             // Nothing a server sends ends the app: the download fails, and stays out of the way
             // until the player tries it again.
@@ -801,14 +743,14 @@ void DownloadThread() {
             if (at != s.queue.end() && !RemoveQueued(s, serial)) {
                 at->state = State::failed;
                 at->error = s.queue_error;
-                at->done = Present(paths, game);
+                at->done = DownloadFiles::Batch(paths, game).Present();
             } else if (outcome == Outcome::done) {
                 RemoveStaged(paths, game.source, game.id, {});
             } else {
                 DiscardParts(s, game.source, game.id, &game);
             }
         } else if (at != s.queue.end()) {
-            at->done = Present(paths, game);
+            at->done = DownloadFiles::Batch(paths, game).Present();
             if (outcome == Outcome::stopped) {
                 at->state = State::queued; // goes on when the menu is back
             } else {
@@ -846,7 +788,7 @@ void Start(const Paths& paths, CoverWriter writer, FolderLister lister) {
             entry.serial = ++s.serials;
             if (const Game* game = FindGame(s, entry.source, entry.id)) {
                 entry.total = game->size;
-                entry.done = Present(s.paths, *game);
+                entry.done = DownloadFiles::Batch(s.paths, *game).Present();
             }
         }
     }
@@ -982,7 +924,7 @@ bool Enqueue(const std::string& source, const std::string& id, bool first) {
         entry.source = source;
         entry.id = id;
         entry.total = game->size;
-        entry.done = Present(s.paths, *game);
+        entry.done = DownloadFiles::Batch(s.paths, *game).Present();
         if (first) next.push_front(entry);
         else next.push_back(entry);
     } else {
@@ -1028,10 +970,12 @@ std::vector<std::string> Files(const std::string& source, const std::string& id)
     Shared& s = State_();
     const std::lock_guard lock(s.lock);
     std::vector<std::string> files;
-    if (const Game* game = FindGame(s, source, id))
-        for (const Part& part : game->parts)
-            for (std::string path : {FinalPath(s.paths, *game, part), EarlierPath(s.paths, part)})
-                if (FileSize(path) >= 0) files.push_back(std::move(path));
+    if (const Game* game = FindGame(s, source, id)) {
+        const DownloadFiles::Batch batch(s.paths, *game);
+        for (const auto& file : batch.files)
+            for (const auto* path : {&file.target, &file.legacy})
+                if (FileSize(*path) >= 0) files.push_back(*path);
+    }
     return files;
 }
 

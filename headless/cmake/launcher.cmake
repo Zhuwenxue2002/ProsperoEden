@@ -73,6 +73,7 @@ if(EDEN_PS5_OPENGL)
     set(remote_sources
         "${EDEN_PORT_DIR}/remote/remote.cpp"
         "${EDEN_PORT_DIR}/remote/catalog.cpp"
+        "${EDEN_PORT_DIR}/remote/download_files.cpp"
         "${EDEN_PORT_DIR}/remote/backends.cpp"
         "${EDEN_PORT_DIR}/remote/ftp.cpp"
         "${EDEN_PORT_DIR}/remote/stream_check.cpp"

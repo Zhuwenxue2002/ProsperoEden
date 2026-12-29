@@ -65,10 +65,10 @@ class Source {
     // All of its Switch games. Blocking (the network); false with *error, in English.
     virtual bool list(std::vector<SourceGame>* games, std::string* error, const Stopped& stopped) = 0;
     // A game's cover as a picture file's bytes (PNG or JPEG); false when there is none.
-    virtual bool cover(const SourceGame& game, std::string* picture, const Stopped& stopped) = 0;
+    virtual bool cover(const std::string& location, std::string* picture, const Stopped& stopped) = 0;
     // A file of a game from `offset` on, into the receiver (or from its start: Receiver::begin).
     // True when all of it came; false with *error otherwise, or when the receiver stopped it.
-    virtual bool fetch(const SourceGame& game, const SourceFile& file, std::uint64_t offset, Receiver& receiver,
+    virtual bool fetch(const SourceFile& file, std::uint64_t offset, Receiver& receiver,
                        std::string* error) = 0;
 };
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "profiles.h"
+#include "remote/download_files.h"
 #include "remote/download_queue.h"
 #include "remote/save_archive.h"
 #include "remote/save_backup.h"
@@ -161,6 +162,43 @@ void CheckTransfers() {
     assert(!fs::exists("exports/single/device"));
 }
 
+void CheckDownloadFiles() {
+    Eden::Remote::Paths paths;
+    paths.downloads = "library/stage";
+    paths.roms = "library/roms";
+    paths.updates = "library/updates";
+    Eden::Remote::Game game;
+    game.id = "1";
+    game.source = "source";
+    game.file = "Demo/Demo.nsp";
+    game.parts = {{"1", "Demo.nsp", 4, false}, {"2", "Update.nsp", 3, true}, {"3", "Extra.nsp", 1, true}};
+    const Eden::Remote::DownloadFiles::Batch batch(paths, game);
+    assert(batch.files.size() == 3 && batch.files.back().source.name == "Demo.nsp");
+    const auto& base = batch.files.back();
+    const auto& update = batch.files.front();
+    const auto& extra = batch.files[1];
+    fs::create_directories(batch.staging);
+    fs::create_directories(paths.updates);
+    std::string error;
+    assert(Storage::Replace(base.staged, "base"));
+    assert(Storage::Replace(update.staged, "new"));
+    assert(batch.Present() == 7);
+    assert(!batch.Publish(&error));
+    assert(!fs::exists(batch.folder) && fs::exists(update.staged));
+    assert(Storage::Replace(extra.staged, "wrong size"));
+    assert(!batch.Publish(&error));
+    assert(!fs::exists(batch.folder) && fs::exists(base.staged));
+
+    // A manually placed legacy update wins even if the transfer was ready.
+    assert(Storage::Replace(update.legacy, "player copy"));
+    assert(Storage::Replace(extra.staged, "x"));
+    assert(batch.Publish(&error));
+    assert(Storage::ReadOrEmpty(update.legacy) == "player copy" && !fs::exists(update.target));
+    assert(Storage::ReadOrEmpty(base.target) == "base" && Storage::ReadOrEmpty(extra.target) == "x");
+    assert(fs::is_empty(batch.staging));
+    assert(batch.Publish(&error));
+}
+
 void CheckDownloads() {
     namespace Queue = Eden::Remote::DownloadQueue;
     const std::string file = "downloads/queue.json";
@@ -319,6 +357,7 @@ int main() {
     Eden::Remote::CheckCatalog();
     Eden::Remote::CheckSaveSync();
     CheckTransfers();
+    CheckDownloadFiles();
     CheckDownloads();
     CheckPending();
     CheckHistory();

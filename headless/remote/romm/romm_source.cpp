@@ -44,15 +44,15 @@ class RommSource final : public Source {
         return client_->Games(games, stopped, error);
     }
 
-    bool cover(const SourceGame& game, std::string* picture, const Stopped& stopped) override {
-        if (game.cover.empty()) return false;
+    bool cover(const std::string& location, std::string* picture, const Stopped& stopped) override {
+        if (location.empty()) return false;
         // Its "?ts=..." only tells versions of the server's own picture apart.
-        const bool own = !game.cover.starts_with("http://") && !game.cover.starts_with("https://");
-        return client_->Fetch(own ? game.cover.substr(0, game.cover.find('?')) : game.cover, kMostCover, stopped,
+        const bool own = !location.starts_with("http://") && !location.starts_with("https://");
+        return client_->Fetch(own ? location.substr(0, location.find('?')) : location, kMostCover, stopped,
                               picture);
     }
 
-    bool fetch(const SourceGame&, const SourceFile& file, std::uint64_t offset, Receiver& receiver,
+    bool fetch(const SourceFile& file, std::uint64_t offset, Receiver& receiver,
                std::string* error) override {
         char escaped[1024];
         if (remote_http_escape(file.name.c_str(), escaped, sizeof(escaped)) != 0) {
