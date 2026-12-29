@@ -155,14 +155,16 @@ GitHub-hosted runner (`ubuntu-24.04`), without a container. Ubuntu 24.04 lacks p
 build needs, so `tools/ci/setup-ubuntu-24.04.sh` installs the packages in
 `tools/ci/ubuntu-24.04-packages.txt` with LLVM 21 from apt.llvm.org (the same LLVM versions as a
 build on your own machine), Meson from PyPI, and builds the SPIR-V LLVM translator for LLVM 21
-from source (kept in a cache); CMake is the runner's own. The workflow first deletes SDKs the
-runner image carries (.NET, Android, GHC, parts of the tool cache) for
-disk space, and builds with as many jobs as the runner has cores (`JOBS`, and `RADV_BUILD_JOBS`
+from source and caches it. CMake is the runner's own. If the workspace has less than
+32 GiB free, the workflow removes unused SDKs (.NET, Android, GHC and parts of the tool
+cache). It builds with as many jobs as the runner has cores (`JOBS` and `RADV_BUILD_JOBS`
 for RADV, whose build otherwise runs 24).
 
 The workflow caches downloads, ccache, the PS5 FFmpeg installation and RADV with its SDK.
 The FFmpeg key includes the source and boilerplate pins, build script, compiler wrapper,
-Clang and NASM versions. Only a completed installation is reused. The RADV key covers
+Clang and NASM versions. Preparation checks the completion marker, static libraries
+and codec header. On a miss it builds directly from the pinned source in `.deps`.
+The RADV key covers
 the dependency manifest, build tools, isolation script and all patch inputs in PE.
 After restore, `make prepare` still checks Mesa and the patch receipts.
 When the build step reaches its 315-minute limit, the workflow still tries to save

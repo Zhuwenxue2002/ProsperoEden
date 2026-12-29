@@ -33,23 +33,19 @@ printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # build calls the same helper, so a clean cache cannot build an unpatched tree.
 step "Eden patches"
 bash tools/apply-eden-patches.sh "$eden" "$eden_archive"
-# The FFmpeg source Eden pins, where Eden's package cache keeps it.
-ffmpeg_source="$eden/.cache/cpm/ffmpeg/946fcce07b"
-if [[ ! -f $ffmpeg_source/configure ]]; then
-    step "FFmpeg source"
-    mkdir -p "$(dirname "$ffmpeg_source")"
-    cp -a .deps/ffmpeg-946fcce07b "$ffmpeg_source"
-fi
-
 if [[ ! -f $scratch/sdk/.complete ]]; then
     step "Payload SDK"
     mkdir -p "$scratch/sdk"
     cp -a ../ps5-native-app-boilerplate/.deps/native/ps5-payload-sdk/target "$scratch/sdk/"
     touch "$scratch/sdk/.complete"
 fi
-if [[ ! -f $scratch/ffmpeg-native/install/.complete ]]; then
+ffmpeg="$scratch/ffmpeg-native/install"
+if [[ ! -f $ffmpeg/.complete || ! -s $ffmpeg/lib/libavcodec.a || ! -s $ffmpeg/lib/libavfilter.a ||
+      ! -s $ffmpeg/lib/libavutil.a || ! -s $ffmpeg/lib/libswscale.a || ! -s $ffmpeg/include/libavcodec/avcodec.h ]]; then
     step "FFmpeg for the PS5"
     bash tools/build-headless-ffmpeg.sh
+else
+    step "Using the installed PS5 FFmpeg"
 fi
 step "Native packaging tool"
 bash tools/build-native-tool.sh
