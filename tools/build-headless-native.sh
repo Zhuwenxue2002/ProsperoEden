@@ -49,6 +49,15 @@ cdeps="$EDEN_NATIVE_C_DEPS"
 test -f "$cdeps/lib/libcrypto.a"
 ffmpeg="$scratch/ffmpeg-native/install"
 test -f "$ffmpeg/lib/libavcodec.a" || { echo 'Run tools/build-headless-ffmpeg.sh first.' >&2; exit 1; }
+# These source checks need no compiler output. Report broken launcher and
+# session wiring before configuring and compiling the core.
+if [[ ${EDEN_SKIP_SOURCE_CHECKS:-0} != 1 ]]; then
+    python3 -B "$root/tools/check-menu-language.py"
+    python3 -B "$root/tools/check-launcher-theme.py"
+    python3 -B "$root/tools/check-performance-settings.py"
+    python3 -B "$root/tools/check-game-name.py"
+    python3 -B "$root/tools/check-game-title.py"
+fi
 cmake -S "$scratch/source" -B "$native" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$root/headless/ps5.cmake" -DPS5_NATIVE=ON -DEDEN_DEVICE_FRONTEND="$devices" \
     -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF \
@@ -85,7 +94,6 @@ python3 -B "$root/headless/check_audio_shutdown.py" "$native/headless/core.cpp" 
 python3 -B "$root/tools/check-load-failure.py"
 python3 -B "$root/tools/check-nso-memory.py"
 python3 -B "$root/tools/check-performance.py"
-python3 -B "$root/tools/check-performance-settings.py"
 python3 -B "$root/tools/check-startup-performance.py"
 python3 -B "$root/tools/check-worker-affinity.py"
 python3 -B "$root/tools/check-tsc-fallback.py"
@@ -95,10 +103,6 @@ python3 -B "$root/tools/check-jit-patch-lookup.py"
 python3 -B "$root/tools/check-jit-assert.py"
 python3 -B "$root/tools/check-crash-report.py"
 python3 -B "$root/tools/check-system-keyboard.py"
-python3 -B "$root/tools/check-launcher-theme.py"
-python3 -B "$root/tools/check-menu-language.py"
-python3 -B "$root/tools/check-game-name.py"
-python3 -B "$root/tools/check-game-title.py"
 if [[ "$probe" == OFF ]]; then
     python3 -B "$root/tools/check-exclusive-monitor.py"
 else

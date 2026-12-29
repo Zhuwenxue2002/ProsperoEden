@@ -46,9 +46,17 @@ def main():
     # A scan translates on its own thread: it must keep the catalog it started with.
     if "const pe::CatalogSnapshot text;" not in services:
         problems.append("eden_services.cpp lets a scan translate from the catalog the menu can reload")
-    # The home text comes from what the scan read, not another metadata read on the menu thread.
-    if "ScannedFacts(home.last_file, &facts)" not in services:
-        problems.append("eden_services.cpp rereads the last game's metadata for the home screen")
+    # Follow the metadata from the scan to the home screen. Only a cache miss
+    # should read the last ROM. A new language selects from the existing names.
+    home = services.partition("EdenServices::home()")[2].partition("if (history.empty()")[0]
+    scan = services.partition("EdenServices::games()")[2].partition("lock.unlock()")[0]
+    if not re.search(r"if \(file == last_file\)\s*\{\s*scanned_ = std::move\(metadata\);"
+                     r"\s*scanned_file_ = file;", scan):
+        problems.append("eden_services.cpp does not retain the last game's names from the scan")
+    miss = re.search(r"if \(scanned_file_ != home\.last_file\)\s*\{([^{}]*)\}", home)
+    if (not miss or "ReadLocalGame(last_path," not in miss.group(1) or
+            home.count("ReadLocalGame(") != 1 or "LocalizeGame(scanned_," not in home[miss.end():]):
+        problems.append("eden_services.cpp must reuse the last game's metadata when the menu language changes")
     frontend = (LAUNCHER / "frontend.cpp").read_text(encoding="utf-8")
     for statement in ("ApplyInitialLanguage(font, preferred_language)",
                       "ApplyLanguage(font, RequestedLanguageTag(chosen))",

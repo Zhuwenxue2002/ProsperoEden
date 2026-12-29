@@ -23,4 +23,3 @@ printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$((jobs > 4 ? 4 : jobs))" \
     -I"$root/headless/prosperoeden" -isystem "$root/third_party" -isystem "$root/third_party/miniz"
 c++ -pthread ./*.o -lcrypto -o check-storage
 ./check-storage
-python3 -B "$root/tools/check-game-title.py"
