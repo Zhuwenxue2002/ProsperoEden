@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdexcept>
@@ -17,7 +15,7 @@
 #include <vector>
 
 #if defined(__PROSPERO__) || defined(PS5_NATIVE) || defined(PE_RUNTIME_NATIVE_FS_TEST)
-extern "C" int sceKernelGetdents(int, char*, int);
+#include "native_directory_records.h"
 #endif
 
 namespace pe::ui::runtime_fs {
@@ -88,28 +86,10 @@ inline std::vector<std::string> entries(const std::string& path) {
         result.emplace_back(name);
     };
 #if defined(__PROSPERO__) || defined(PS5_NATIVE) || defined(PE_RUNTIME_NATIVE_FS_TEST)
-    // App sandboxes deny lstat; the mounted PS5 filesystem also needs large directory reads.
-    // Opening without following links keeps resource checks confined to the pack.
-    std::vector<char> buffer(65536);
-    for (;;) {
-        const int count = sceKernelGetdents(directory.get(), buffer.data(), static_cast<int>(buffer.size()));
-        if (count == 0) break;
-        if (count < 0) throw std::system_error(errno ? errno : EIO, std::generic_category(), "Cannot list " + path);
-        if (count > static_cast<int>(buffer.size())) throw std::runtime_error("Invalid directory read size: " + path);
-        for (std::size_t offset = 0; offset < static_cast<std::size_t>(count);) {
-            constexpr auto name_offset = offsetof(dirent, d_name);
-            const auto available = static_cast<std::size_t>(count) - offset;
-            if (available <= name_offset) throw std::runtime_error("Truncated directory record: " + path);
-            std::uint16_t length{};
-            std::memcpy(&length, buffer.data() + offset + offsetof(dirent, d_reclen), sizeof(length));
-            if (length <= name_offset || length > available) throw std::runtime_error("Invalid directory record length: " + path);
-            const char* name = buffer.data() + offset + name_offset;
-            const char* end = static_cast<const char*>(std::memchr(name, 0, length - name_offset));
-            if (!end) throw std::runtime_error("Unterminated directory entry: " + path);
-            append({name, static_cast<std::size_t>(end - name)});
-            offset += length;
-        }
-    }
+    // Retain the resource descriptor's O_NOFOLLOW checks when enumerating.
+    std::error_code ec;
+    Eden::VisitNativeDirectory(directory.get(), ec, [&](std::string_view name, unsigned char) { append(name); });
+    if (ec) throw std::system_error(ec, "Cannot list " + path);
 #else
     const int duplicate = dup(directory.get());
     if (duplicate < 0) throw std::system_error(errno, std::generic_category(), "Cannot duplicate " + path);

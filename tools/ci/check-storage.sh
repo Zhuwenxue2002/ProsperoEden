@@ -13,5 +13,6 @@ c++ -std=c++20 -pthread -Wall -Wextra -Werror -I"$root/headless" -I"${json%/*}" 
     -isystem "$root/third_party/miniz" "$root/tools/ci/check-storage.cpp" \
     "$root/headless/remote/save_backup.cpp" "$root/headless/remote/save_archive.cpp" \
     "$root/headless/remote/catalog.cpp" "$root/headless/remote/save_sync.cpp" \
-    "$root/tools/ci/check-save-sync.cpp" "$root/tools/ci/check-catalog.cpp" ./*.o -lcrypto -o check-storage
+    "$root/tools/ci/check-save-sync.cpp" "$root/tools/ci/check-catalog.cpp" \
+    "$root/tools/ci/check-directory.cpp" ./*.o -lcrypto -o check-storage
 ./check-storage

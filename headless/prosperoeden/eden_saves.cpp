@@ -5,6 +5,7 @@
 #include "diagnostics.h"
 #include "file_names.h"
 #include "metadata_bridge.h"
+#include "native_directory_records.h"
 #include "pe/core/strings.hpp"
 #include "profiles.h"
 #include "remote/backends.h"
@@ -504,7 +505,7 @@ void EdenServices::StartSync(Eden::SaveSync::Jobs jobs, bool before) {
                 places.store = SyncFolder() + "/" + profile;
                 places.work = places.store + "/work";
                 places.backups = std::string{Eden::kDataDir} + "/backup/save-sync/" + profile;
-                places.lister = ListSaveFolder;
+                places.lister = Eden::ListNativeNames;
                 result = Eden::Remote::SyncSaveData(
                     item.type, item.settings, item.game, places,
                     [this](const Eden::Remote::SavePlan& plan, const Eden::Remote::LocalSave& local) {

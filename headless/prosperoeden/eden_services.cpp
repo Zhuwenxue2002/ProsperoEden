@@ -7,7 +7,7 @@
 #include "file_names.h"
 #include "game_name.h"
 #include "metadata_bridge.h"
-#include "native_directory.h"
+#include "native_directory_records.h"
 #include "pe/core/strings.hpp"
 #include "remote/remote.h"
 #include "settings_store.h"
@@ -16,10 +16,8 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdio>
-#include <cstring>
 #include <dirent.h>
 #include <exception>
-#include <fcntl.h>
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
@@ -108,60 +106,55 @@ std::string LaunchError(const std::string& reason) {
     return text;
 }
 
-// Names of the subfolders (folders = true) or regular files in path, sorted without regard
-// to case. Unlike ReadNativeDirectory, an odd entry is skipped rather than failing the
-// folder: the Game files browser walks the whole console filesystem.
-std::vector<std::string> ListEntries(const std::string& path, bool folders, bool& ok) {
-    ok = false;
-    std::vector<std::string> names;
-    const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY);
-    if (fd < 0) return names;
-    std::vector<char> buffer(65536);
-    for (;;) {
-        const int count = sceKernelGetdents(fd, buffer.data(), static_cast<int>(buffer.size()));
-        if (count == 0) { ok = true; break; }
-        if (count < 0 || count > static_cast<int>(buffer.size())) break;
-        for (std::size_t offset = 0; offset + offsetof(dirent, d_name) < static_cast<std::size_t>(count);) {
-            uint16_t length;
-            uint8_t type;
-            std::memcpy(&length, buffer.data() + offset + offsetof(dirent, d_reclen), sizeof(length));
-            std::memcpy(&type, buffer.data() + offset + offsetof(dirent, d_type), sizeof(type));
-            if (length <= offsetof(dirent, d_name) || offset + length > static_cast<std::size_t>(count)) break;
-            const char* name = buffer.data() + offset + offsetof(dirent, d_name);
-            const std::string entry(name, strnlen(name, length - offsetof(dirent, d_name)));
-            offset += length;
-            if (entry.empty() || entry == "." || entry == "..") continue;
-            bool is_folder = type == DT_DIR, is_file = type == DT_REG;
-            if (type == DT_UNKNOWN || type == DT_LNK) {
-                struct stat info {};
-                const std::string full = path == "/" ? "/" + entry : path + "/" + entry;
-                if (stat(full.c_str(), &info) != 0) continue;
-                is_folder = S_ISDIR(info.st_mode);
-                is_file = S_ISREG(info.st_mode);
-            }
-            if (folders ? is_folder : is_file) names.push_back(entry);
-        }
-    }
-    close(fd);
-    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
-        return Eden::FileNames::Lower(a) < Eden::FileNames::Lower(b);
-    });
-    return names;
-}
-
 std::string JoinPath(const std::string& directory, const std::string& name) {
     return directory == "/" ? "/" + name : directory + "/" + name;
 }
 
-// Files in directory with one of the (lower-case) extensions; -1 when it cannot be read.
-int CountFiles(const std::string& directory, std::initializer_list<const char*> extensions) {
-    bool ok = false;
-    int count = 0;
-    for (const auto& name : ListEntries(directory, false, ok)) {
-        const auto lower = Eden::FileNames::Lower(name);
-        for (const char* extension : extensions)
-            if (lower.size() > std::strlen(extension) && lower.ends_with(extension)) { ++count; break; }
+// The browser walks the console filesystem. Skip unavailable individual
+// entries, but never accept a malformed or incomplete directory read.
+bool VisitEntries(const std::string& path, const auto& visit) {
+    std::error_code error;
+    Eden::VisitNativeDirectory(path.c_str(), error, [&](std::string_view name, unsigned char type) {
+        if (type == DT_UNKNOWN || type == DT_LNK) {
+            struct stat info {};
+            if (stat(JoinPath(path, std::string(name)).c_str(), &info) != 0) return;
+            if (S_ISDIR(info.st_mode)) type = DT_DIR;
+            else if (S_ISREG(info.st_mode)) type = DT_REG;
+        }
+        if (type == DT_REG || type == DT_DIR) visit(name, type == DT_DIR);
+    });
+    return !error;
+}
+
+bool ListEntries(const std::string& path, std::vector<std::string>* folders, std::vector<std::string>* files) {
+    if (folders) folders->clear();
+    if (files) files->clear();
+    const bool ok = VisitEntries(path, [&](std::string_view name, bool directory) {
+        if (auto* output = directory ? folders : files) output->emplace_back(name);
+    });
+    for (auto* list : {folders, files}) {
+        if (!list) continue;
+        if (!ok) {
+            list->clear();
+            continue;
+        }
+        std::sort(list->begin(), list->end(), [](std::string_view a, std::string_view b) {
+            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
+                [](unsigned char x, unsigned char y) { return std::tolower(x) < std::tolower(y); });
+        });
     }
+    return ok;
+}
+
+// Count directly, without sorting or storing the directory listing.
+int CountFiles(const std::string& directory, std::initializer_list<std::string_view> extensions) {
+    int count = 0;
+    const bool ok = VisitEntries(directory, [&](std::string_view name, bool folder) {
+        if (folder) return;
+        const auto ext = Eden::FileNames::Extension(name);
+        if (name.size() > ext.size() && std::find(extensions.begin(), extensions.end(), ext) != extensions.end())
+            ++count;
+    });
     return ok ? count : -1;
 }
 
@@ -258,14 +251,6 @@ std::string SizeLabel(double bytes) {
     return size;
 }
 
-// The folders and files in a folder, read the console's way (ListEntries).
-std::vector<std::string> ListFolder(const std::string& folder) {
-    bool ok = false;
-    std::vector<std::string> names = ListEntries(folder, true, ok);
-    for (std::string& name : ListEntries(folder, false, ok)) names.push_back(std::move(name));
-    return names;
-}
-
 bool WriteCover(const std::string& encoded, const std::string& path) {
     return eden_write_cover_tga(reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size(), path.c_str()) != 0;
 }
@@ -302,13 +287,13 @@ std::vector<std::string> GameFiles() {
         return eden_container_supported(Eden::AssetsPath("roms/" + file).c_str(), keys.c_str()) != 0;
     };
     std::vector<std::string> files;
-    bool ok = false;
-    for (const std::string& name : ListEntries(roms, false, ok))
+    std::vector<std::string> folders, names;
+    if (!ListEntries(roms, &folders, &names)) return files;
+    for (const auto& name : names)
         if (Eden::ValidRomPath(name) && supported(name)) files.push_back(name);
-    for (const std::string& folder : ListEntries(roms, true, ok)) {
-        if (folder.empty() || folder[0] == '.') continue;
-        bool listed = false;
-        for (const std::string& name : ListEntries(JoinPath(roms, folder), false, listed)) {
+    for (const auto& folder : folders) {
+        if (folder.front() == '.' || !ListEntries(JoinPath(roms, folder), nullptr, &names)) continue;
+        for (const auto& name : names) {
             const std::string file = folder + "/" + name;
             if (Eden::ValidRomPath(file) && supported(file) &&
                 !AddOnInGameFolder(JoinPath(roms, file)))
@@ -365,16 +350,6 @@ std::string EdenServices::GameTitle(const std::string& filename) {
     return Eden::UsableName(saved) ? Eden::PlainName(saved) : CleanTitle(filename);
 }
 
-// The names in a save folder (SaveArchive::Lister): false when it cannot be read whole.
-bool EdenServices::ListSaveFolder(const std::string& folder, std::vector<std::string>* names) {
-    bool ok = false;
-    *names = ListEntries(folder, true, ok);
-    if (!ok) return false;
-    std::vector<std::string> files = ListEntries(folder, false, ok);
-    names->insert(names->end(), files.begin(), files.end());
-    return ok;
-}
-
 EdenServices::EdenServices(std::string launch_error, Eden::Multiplayer::RoomClient& rooms)
     : rooms_(rooms), launch_error_(std::move(launch_error)) {
     (void)mkdir(Eden::ConfigDir().c_str(), 0777);
@@ -388,7 +363,7 @@ EdenServices::EdenServices(std::string launch_error, Eden::Multiplayer::RoomClie
     if (Eden::FilesystemAccess())
         Eden::Remote::Start({Eden::ConfigFile("remote"), Eden::CoversDir(), Eden::AssetsPath("roms"),
                              Eden::AssetsPath("updates"), Eden::AssetsPath(".remote-downloads")},
-                            WriteCover, ListFolder);
+                            WriteCover, Eden::ListNativeNames);
     ResumePendingSaves();
 }
 
@@ -668,14 +643,13 @@ std::string EdenServices::setup_details() {
 }
 
 bool EdenServices::folders(const std::string& directory, std::vector<std::string>* names) {
-    bool ok = false;
-    *names = ListEntries(directory, true, ok);
-    return ok;
+    return ListEntries(directory, names, nullptr);
 }
 
 std::vector<std::string> EdenServices::wallpapers() {
-    bool ok = false;
-    return ListEntries(Eden::WallpapersDir(), false, ok);
+    std::vector<std::string> names;
+    ListEntries(Eden::WallpapersDir(), nullptr, &names);
+    return names;
 }
 
 std::string EdenServices::wallpapers_folder() { return Eden::WallpapersDir(); }

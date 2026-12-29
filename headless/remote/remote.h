@@ -49,7 +49,7 @@ struct Paths {
 // cannot be read.
 using CoverWriter = bool (*)(const std::string& encoded, const std::string& tga_path);
 // The names in a folder (empty when it cannot be read): the console's own way of reading one.
-using FolderLister = std::vector<std::string> (*)(const std::string& folder);
+using FolderLister = bool (*)(const std::string& folder, std::vector<std::string>* names);
 
 // verifying: a download that goes on from where it was reads what its file has so far first, for
 // the check of its contents (stream_check.h); done goes up to where the download goes on.

@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+void CheckDirectory();
 namespace Eden::Remote {
 void CheckCatalog();
 void CheckSaveSync();
@@ -285,6 +286,7 @@ void CheckSettings() {
 } // namespace
 
 int main() {
+    CheckDirectory();
     CheckBackup();
     CheckArchive();
     Eden::Remote::CheckCatalog();

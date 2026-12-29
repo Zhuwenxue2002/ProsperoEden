@@ -138,7 +138,6 @@ private:
     void ResumePendingSaves();
     void StopSaveWorkers();
     static std::string GameTitle(const std::string& filename);
-    static bool ListSaveFolder(const std::string& folder, std::vector<std::string>* names);
 
     // Post-processing: the presets as the menu lists them, and a name's place among them.
     // The presets for the general settings and the game whose settings were read last (title_id,

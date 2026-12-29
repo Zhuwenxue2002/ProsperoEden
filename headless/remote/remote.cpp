@@ -610,8 +610,10 @@ void RemoveLeftovers(const Shared& s) {
     if (s.lister == nullptr) return;
     const auto names = [&](const std::string& folder) {
         std::vector<std::string> list;
-        for (std::string& name : s.lister(folder))
-            if (name != "." && name != "..") list.push_back(std::move(name));
+        if (!s.lister(folder, &list)) list.clear();
+        std::erase_if(list, [](const std::string& name) {
+            return name.empty() || name == "." || name == ".." || name.find('/') != name.npos;
+        });
         return list;
     };
     const auto remove = [&](const std::string& path) {
