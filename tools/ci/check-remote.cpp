@@ -69,6 +69,41 @@ bool HasPicture(const std::string& name) {
     return game && game->name == name && !game->cover.empty() &&
            Storage::ReadOrEmpty(game->cover) == name + ".png";
 }
+
+bool ListDirectory(const std::string& path, std::vector<std::string>* names) {
+    assert(!std::filesystem::is_symlink(path));
+    for (const auto& entry : std::filesystem::directory_iterator(path))
+        names->push_back(entry.path().filename().string());
+    return true;
+}
+
+void CheckCleanup(const Paths& paths) {
+    namespace fs = std::filesystem;
+    fs::create_directories(paths.config);
+    fs::create_directories(paths.roms + "/Book");
+    fs::create_directories(paths.downloads + "/sample/hold");
+    fs::create_directories(paths.downloads + "/sample/abandoned");
+    fs::create_directory_symlink(fs::absolute(paths.roms), paths.downloads + "/link");
+    fs::create_directory_symlink(fs::absolute(paths.roms + "/Book"), paths.downloads + "/sample/link");
+    const auto queue = paths.config + "/queue.json";
+    const auto keep = paths.roms + "/Book/Book.nsp";
+    const auto pending = paths.downloads + "/sample/hold/Game.nsp";
+    const auto old = paths.downloads + "/sample/abandoned/Game.xci";
+    assert(Storage::Replace(keep, "original") && Storage::Replace(pending, "partial"));
+    assert(Storage::Replace(old, "abandoned") && Storage::Replace(old + ".txt", "note"));
+    assert(Storage::Replace(queue, "["));
+    Start(paths, WritePicture, ListDirectory);
+    assert(!Current().configured && Library()->Titles().empty() && !Current().error.empty());
+    assert(fs::exists(old) && fs::exists(pending));
+    Stop();
+    assert(Storage::Replace(queue, R"([{"source":"sample","id":"hold"}])"));
+    Start(paths, WritePicture, ListDirectory);
+    assert(Current().error.empty() && Downloads().size() == 1);
+    assert(!fs::exists(old) && Storage::ReadOrEmpty(old + ".txt") == "note");
+    assert(Storage::ReadOrEmpty(pending) == "partial" && Storage::ReadOrEmpty(keep) == "original");
+    assert(Cancel("sample", "hold") && Downloads().empty());
+    Stop();
+}
 } // namespace
 
 std::unique_ptr<Source> MakeSource(const std::string& type, const nlohmann::json&, std::string*) {
@@ -78,9 +113,7 @@ std::unique_ptr<Source> MakeSource(const std::string& type, const nlohmann::json
 
 void CheckRemote() {
     const Paths paths{"test-net/config", "test-net/covers", "test-net/roms", "test-net/updates", "test-net/stage"};
-    Start(paths, WritePicture, nullptr);
-    assert(!Current().configured && Library()->Titles().empty());
-    Stop();
+    CheckCleanup(paths);
     assert(Storage::Replace(paths.config + "/sources.json", R"({"sources":[{"name":"Test","type":"test"}]})"));
     Start(paths, WritePicture, nullptr);
     Await([] { return HasPicture("First"); });

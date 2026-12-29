@@ -11,7 +11,18 @@
 #include <vector>
 
 namespace Eden::Remote::DownloadFiles {
-std::string Staging(const Paths& paths, const std::string& source, const std::string& id);
+bool IsDirectory(const std::string& path);
+
+struct Staging {
+    Staging(const Paths& paths, const std::string& source, const std::string& id);
+    std::string root;
+    std::string server;
+    std::string game;
+
+    bool Prepare() const;
+    bool Ready() const;
+    void Remove(const std::vector<std::string>& names) const;
+};
 
 // -1 with a clear error means missing. Other stat errors must not allow a
 // rename over a file that might already be on the drive.
@@ -29,7 +40,7 @@ struct File {
 
 struct Batch {
     Batch(const Paths& paths, const Game& game);
-    std::string staging;
+    Staging staging;
     std::string folder;
     std::vector<File> files; // in publication order, game last
 

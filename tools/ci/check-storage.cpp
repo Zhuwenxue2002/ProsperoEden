@@ -180,9 +180,13 @@ void CheckDownloadFiles() {
     const auto& base = batch.files.back();
     const auto& update = batch.files.front();
     const auto& extra = batch.files[1];
-    fs::create_directories(batch.staging);
     fs::create_directories(paths.updates);
+    assert(batch.staging.Prepare() && batch.staging.Ready());
     std::string error;
+    fs::create_symlink("missing", base.staged);
+    std::error_code ec;
+    assert(Eden::Remote::DownloadFiles::Size(base.staged, ec) < 0 && ec);
+    fs::remove(base.staged);
     assert(Storage::Replace(base.staged, "base"));
     assert(Storage::Replace(update.staged, "new"));
     assert(batch.Present() == 7);
@@ -198,8 +202,18 @@ void CheckDownloadFiles() {
     assert(batch.Publish(&error));
     assert(Storage::ReadOrEmpty(update.legacy) == "player copy" && !fs::exists(update.target));
     assert(Storage::ReadOrEmpty(base.target) == "base" && Storage::ReadOrEmpty(extra.target) == "x");
-    assert(fs::is_empty(batch.staging));
+    assert(fs::is_empty(batch.staging.game));
     assert(batch.Publish(&error));
+    batch.staging.Remove({});
+    fs::create_directory_symlink(fs::absolute(batch.folder), paths.downloads);
+    assert(!batch.staging.Prepare() && !batch.staging.Ready());
+    assert(!fs::exists(batch.folder + "/source"));
+    fs::remove(paths.downloads);
+    fs::create_directories(batch.staging.server);
+    fs::create_directory_symlink(fs::absolute(batch.folder), batch.staging.game);
+    assert(!batch.staging.Prepare() && !batch.Publish(&error));
+    batch.staging.Remove({"Demo.nsp"});
+    assert(Storage::ReadOrEmpty(base.target) == "base");
 }
 
 void CheckDownloads() {
