@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "remote/save_archive.h"
+#include "remote/save_backup.h"
+#include "settings_store.h"
+#include "storage_io.h"
+
+#include <cassert>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+namespace Storage = Eden::Storage;
+namespace Archive = Eden::Remote::SaveArchive;
+namespace Backup = Eden::Remote::SaveBackup;
+const std::string title = "0100000000000001";
+
+bool List(const std::string& folder, std::vector<std::string>* names) {
+    for (const auto& entry : fs::directory_iterator(folder))
+        names->push_back(entry.path().filename().string());
+    return true;
+}
+
+void CheckBackup() {
+    Eden::Remote::SyncPlaces places;
+    places.save = "local/" + title;
+    places.backups = "backups";
+    places.lister = List;
+    const auto folder = places.backups + "/" + title;
+    const auto note = folder + ".replacing";
+    const auto backup = folder + "/previous";
+    const auto save = places.save + "/data";
+    std::string error;
+    fs::create_directories("local");
+    fs::create_directories(folder);
+    assert(Backup::Recover(places, title, &error));
+
+    // Simulate a crash after the first rename. An inaccessible backup must
+    // leave the record intact, then a retry can restore the original.
+    assert(Storage::Replace(note, backup + "\n"));
+    assert(!Backup::Recover(places, title, &error));
+    assert(fs::exists(note) && !fs::exists(places.save));
+    fs::create_directory(backup);
+    assert(Storage::Replace(backup + "/data", "old"));
+    assert(Backup::Recover(places, title, &error));
+    assert(!fs::exists(note) && Storage::ReadOrEmpty(save) == "old");
+    assert(Backup::Recover(places, title, &error));
+
+    // A failed second rename rolls back. A completed swap takes precedence
+    // over a record left behind before the final unlink.
+    assert(!Backup::Install("absent", places, title, &error));
+    assert(Storage::ReadOrEmpty(save) == "old" && !fs::exists(note));
+    for (int n = 0; n < 5; ++n) {
+        fs::create_directory("incoming");
+        assert(Storage::Replace("incoming/data", std::to_string(n)));
+        assert(Backup::Install("incoming", places, title, &error));
+        assert(Storage::ReadOrEmpty(save) == std::to_string(n));
+    }
+    std::vector<std::string> kept;
+    List(folder, &kept);
+    assert(kept.size() == 3);
+    assert(Storage::Replace(note, folder + "/" + kept.front() + "\n"));
+    assert(Backup::Recover(places, title, &error));
+    assert(!fs::exists(note) && Storage::ReadOrEmpty(save) == "4");
+}
+
+void CheckArchive() {
+    std::string error, local, packed;
+    fs::create_directories("source/nested");
+    assert(Storage::Replace("source/data", "main"));
+    assert(Storage::Replace("source/nested/extra", "more"));
+    Archive::Folder files;
+    assert(Archive::List("source", title, List, &files, &error));
+    assert(Archive::Hash(files, &local, &error));
+    assert(Archive::Pack(files, "save.zip", &error));
+    assert(Archive::HashZip("save.zip", &packed, &error));
+    assert(!packed.empty() && packed == local);
+    assert(Archive::Unpack("save.zip", "extracted", title, &error));
+    assert(Storage::ReadOrEmpty("extracted/data") == "main");
+    assert(Storage::ReadOrEmpty("extracted/nested/extra") == "more");
+
+    files = {};
+    files.files = {{".nx_save_meta.bin", "source/data"}};
+    assert(Archive::Pack(files, "meta.zip", &error));
+    assert(!Archive::Unpack("meta.zip", "empty", title, &error));
+    assert(!fs::exists("empty"));
+    files.files = {{"data", "source/data"}, {"./data", "source/nested/extra"}};
+    assert(Archive::Pack(files, "repeat.zip", &error));
+    assert(!Archive::Unpack("repeat.zip", "ambiguous", title, &error));
+    assert(!fs::exists("ambiguous"));
+}
+
+void CheckHistory() {
+    const std::string file = "preferences.json";
+    assert(Storage::Replace(file, R"({"system":{"language":"ja"},"games":{"0100000000000001":{"language":"fr"}}})"));
+    assert(Eden::RecordPlayedGame("A.nsp", file));
+    assert(Eden::RecordPlayedGame("B.xci", file));
+    assert(Eden::RecordPlayedGame("A.nsp", file));
+    const auto settings = Eden::Settings::Load(file);
+    assert(Eden::Settings::ReadLastGame(settings) == "A.nsp");
+    assert(Eden::Settings::ReadRecentGames(settings) == std::vector<std::string>({"A.nsp", "B.xci"}));
+    const int language = Eden::Settings::SystemLanguage(settings);
+    for (const auto id : {0ULL, 0x0100000000000001ULL, 0x0100000000000002ULL})
+        assert(Eden::Settings::GameLanguage(settings, id, language) == Eden::PreferencesFor(id, file).language);
+}
+} // namespace
+
+int main() {
+    CheckBackup();
+    CheckArchive();
+    CheckHistory();
+    std::puts("Storage: backup recovery, rollback, retention, archive round trip and profile history PASS");
+}

@@ -5,6 +5,8 @@
 #
 # Basics, downloads and archives
 ca-certificates git curl wget unzip zip xz-utils file make build-essential pkgconf gnupg
+# Host library for the CI save archive check (the PS5 uses PacBrew).
+libssl-dev
 # rev: the Payload SDK's prospero-* wrappers use it
 bsdextrautils
 # patch: Eden's package step (CPMUtil) applies its patches with it
