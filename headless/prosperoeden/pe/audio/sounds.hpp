@@ -7,7 +7,6 @@
 #include "pe/audio/mixer.hpp"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,8 +35,6 @@ enum class Cue : std::uint8_t
 };
 constexpr std::size_t kCueCount = static_cast<std::size_t>(Cue::count);
 
-const char *cue_name(Cue cue);
-
 // Recorded cues: "<name>_NN.wav" (NN from 01) in one folder, 48 kHz PCM. Each
 // play takes the next variation with a slight pitch change, so repeated moves
 // do not sound mechanical. A cue without a recording plays a short synthesized tone.
@@ -47,18 +44,9 @@ class SoundBank
     // Returns the number of files loaded; errors name the rejected ones.
     int load(const std::string &directory, std::vector<std::string> *errors = nullptr);
     void play(Mixer &mixer, Cue cue);
-    bool has_recording(Cue cue) const
-    {
-        return cue < Cue::count && !sets_[static_cast<std::size_t>(cue)].empty();
-    }
 
   private:
-    struct Sound
-    {
-        std::vector<float> samples;
-        Clip clip;
-    };
-    std::vector<std::unique_ptr<Sound>> sets_[kCueCount];
+    std::vector<std::vector<float>> sets_[kCueCount];
     std::size_t next_[kCueCount]{};
     std::uint32_t jitter_state_ = 0x9e3779b9u;
 };

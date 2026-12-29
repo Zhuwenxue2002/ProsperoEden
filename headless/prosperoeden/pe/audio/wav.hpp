@@ -14,7 +14,6 @@ namespace pe::audio
 struct DecodedWav
 {
     std::vector<float> samples; // interleaved stereo at 48 kHz
-    std::size_t frames = 0;
     std::string error;
     bool ok() const
     {

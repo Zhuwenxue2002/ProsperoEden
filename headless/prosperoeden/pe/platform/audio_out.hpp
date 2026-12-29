@@ -7,7 +7,6 @@
 #include "pe/audio/mixer.hpp"
 
 #include <atomic>
-#include <cstdint>
 #include <pthread.h>
 
 namespace pe::ps5
@@ -19,8 +18,6 @@ namespace pe::ps5
 class AudioOut
 {
   public:
-    static constexpr int kGrainFrames = 256;
-
     AudioOut() = default;
     AudioOut(const AudioOut &) = delete;
     AudioOut &operator=(const AudioOut &) = delete;
@@ -28,15 +25,6 @@ class AudioOut
 
     bool start(audio::Mixer &mixer);
     void stop();
-
-    std::uint64_t grains() const
-    {
-        return grains_.load(std::memory_order_relaxed);
-    }
-    std::uint64_t errors() const
-    {
-        return errors_.load(std::memory_order_relaxed);
-    }
 
   private:
     static void *thread_main(void *self);
@@ -47,8 +35,6 @@ class AudioOut
     pthread_t thread_{};
     bool running_ = false;
     std::atomic<bool> stop_{false};
-    std::atomic<std::uint64_t> grains_{0};
-    std::atomic<std::uint64_t> errors_{0};
 };
 
 } // namespace pe::ps5

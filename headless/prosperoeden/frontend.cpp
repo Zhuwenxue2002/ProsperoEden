@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <pthread.h>
 #include <string>
 #include <utility>
@@ -348,21 +349,28 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         // Sound: its own thread feeds the console's audio port from the mixer.
         auto mixer = std::make_unique<pe::audio::Mixer>();
         pe::audio::SoundBank sounds;
-        std::vector<std::string> sound_errors;
-        const int sound_files = sounds.load(Eden::AppFile("ui/sounds"), &sound_errors);
-        for (const auto& error : sound_errors) Eden::Report("menu sound", error.c_str());
+        // Both sound banks must outlive the output thread, even while unwinding.
+        std::optional<pe::ui::RuntimeLauncher> runtime;
         pe::ps5::AudioOut audio;
         const bool audio_ready = Eden::AudioOutReady() && audio.start(*mixer);
-        if (!audio_ready) Eden::Report("menu sound", "Audio output is not available; the launcher stays silent");
+        int sound_files = 0;
+        if (audio_ready) {
+            std::vector<std::string> sound_errors;
+            sound_files = sounds.load(Eden::AppFile("ui/sounds"), &sound_errors);
+            for (const auto& error : sound_errors) Eden::Report("menu sound", error.c_str());
+        } else {
+            Eden::Report("menu sound", "Audio output is not available; the launcher stays silent");
+        }
 
         const bool input_ready = radio_input_init();
         if (!input_ready) Eden::Report("menu failure", "The controller could not be opened");
         // Once per launch: is a newer release listed? The launcher shows the answer when it comes.
         Eden::UpdateNotice::Start();
-        pe::ui::RuntimeLauncher launcher(services, textures, fonts, batch, first_start, Eden::kDataDir, audio_ready ? mixer.get() : nullptr, ConfigurePackFont);
+        auto& launcher = runtime.emplace(services, textures, fonts, batch, first_start, Eden::kDataDir,
+                                         audio_ready ? mixer.get() : nullptr, ConfigurePackFont);
         int menu_volume = launcher.menu_volume();
         int applied_menu_language = preferred_language;
-        mixer->set_bus_gain(pe::audio::Bus::ui, MenuGain(menu_volume));
+        if (audio_ready) mixer->set_gain(MenuGain(menu_volume));
         std::fprintf(stderr, "EDEN_LAUNCHER display=%dx%d sounds=%d audio=%d ready_ms=%lld\n", display.width(),
                      display.height(), sound_files, audio_ready, Milliseconds(Clock::now() - opened));
 
@@ -484,10 +492,11 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
                 std::fprintf(stderr, "EDEN_LAUNCHER display=%dx%d reopened_ms=%lld\n", display.width(),
                              display.height(), Milliseconds(Clock::now() - reopen));
             }
-            for (const pe::audio::Cue cue : launcher.take_cues()) sounds.play(*mixer, cue);
-            if (launcher.menu_volume() != menu_volume) {
-                menu_volume = launcher.menu_volume();
-                mixer->set_bus_gain(pe::audio::Bus::ui, MenuGain(menu_volume));
+            const auto cues = launcher.take_cues();
+            if (audio_ready) {
+                for (const auto cue : cues) sounds.play(*mixer, cue);
+                const int volume = launcher.menu_volume();
+                if (volume != menu_volume && mixer->set_gain(MenuGain(volume))) menu_volume = volume;
             }
             const auto updated = Clock::now();
 
@@ -550,7 +559,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
                                    word(theme.base));
         }
         // Let the last sound end (the screen is already dark), then give everything back.
-        for (int wait = 0; audio_ready && wait < 60 && mixer->active_voices() > 0; ++wait) sceKernelUsleep(10000);
+        for (int wait = 0; audio_ready && wait < 60 && !mixer->idle(); ++wait) sceKernelUsleep(10000);
         audio.stop();
         if (input_ready) radio_input_shutdown();
         textures.release();

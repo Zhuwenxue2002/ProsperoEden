@@ -5,13 +5,10 @@
 #include "pe/platform/audio_out.hpp"
 
 #include "pe/core/log.hpp"
+#include "native_audio.hpp"
 
 extern "C"
 {
-    int sceAudioOutOpen(int user, int type, int index, unsigned int grain_frames,
-                        unsigned int frequency, unsigned int format);
-    int sceAudioOutOutput(int handle, const void *samples);
-    int sceAudioOutClose(int handle);
     int sceKernelUsleep(unsigned int microseconds);
 }
 
@@ -23,7 +20,8 @@ namespace
 
 constexpr int kSystemUser = 0xff;
 constexpr int kPortMain = 0;
-constexpr unsigned int kFormatS16Stereo = 1;
+constexpr int kGrainFrames = ::ps5::native_audio::kAudioOutGrain;
+static_assert(audio::kSampleRate == ::ps5::native_audio::kAudioOutRate);
 
 } // namespace
 
@@ -35,7 +33,7 @@ AudioOut::~AudioOut()
 bool AudioOut::start(audio::Mixer &mixer)
 {
     handle_ = sceAudioOutOpen(kSystemUser, kPortMain, 0, kGrainFrames, audio::kSampleRate,
-                              kFormatS16Stereo);
+                              ::ps5::native_audio::kAudioOutStereoS16);
     if (handle_ < 0)
     {
         sys::log("audio sceAudioOutOpen=0x%08x", static_cast<unsigned>(handle_));
@@ -67,18 +65,19 @@ void *AudioOut::thread_main(void *self)
 void AudioOut::run()
 {
     alignas(64) std::int16_t grain[kGrainFrames * 2];
+    unsigned errors = 0;
     while (!stop_.load(std::memory_order_relaxed))
     {
         mixer_->render(grain, kGrainFrames);
         if (sceAudioOutOutput(handle_, grain) < 0)
         {
-            errors_.fetch_add(1, std::memory_order_relaxed);
+            ++errors;
             sceKernelUsleep(5000);
-            continue;
         }
-        grains_.fetch_add(1, std::memory_order_relaxed);
     }
     sceAudioOutOutput(handle_, nullptr); // drain the queued grain
+    if (errors)
+        sys::log("audio output errors=%u", errors);
 }
 
 void AudioOut::stop()

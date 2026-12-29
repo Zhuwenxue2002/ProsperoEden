@@ -141,8 +141,7 @@ struct RuntimeLauncher::Impl {
         bool live{};
         std::map<std::string, std::uint32_t> textures;
         gfx::Font font; std::uint32_t font_texture{};
-        std::map<std::string, std::unique_ptr<audio::DecodedWav>> recordings;
-        std::map<std::string, audio::Clip> clips;
+        std::map<std::string, std::vector<float>> clips;
         std::unique_ptr<RuntimeLoadingScene> loading;
         std::uint64_t audio_fence{};
 
@@ -340,22 +339,22 @@ struct RuntimeLauncher::Impl {
     }
 
     void load_sounds(Pack& p) {
+        if (!mixer) return;
         const auto folder = p.manifest.value("sounds", std::string{});
         if (folder.empty()) return;
         const auto sounds = pack_path(p.folder, folder);
         if (sounds.empty()) return;
         std::size_t pcm = 0;
         for (const auto& name : runtime_fs::entries(sounds)) {
-            if (!name.ends_with(".wav") || p.recordings.size() >= 128) continue;
+            if (!name.ends_with(".wav") || p.clips.size() >= 128) continue;
             std::string bytes;
             if (!pe::read_file(pack_path(p.folder, folder + "/" + name), &bytes, 4 * 1024 * 1024)) continue;
-            auto wav = std::make_unique<audio::DecodedWav>(audio::decode_wav(bytes));
-            if (!wav->ok()) continue;
-            pcm += wav->samples.size() * sizeof(float);
+            auto wav = audio::decode_wav(bytes);
+            if (!wav.ok()) continue;
+            pcm += wav.samples.size() * sizeof(float);
             if (pcm > 32 * 1024 * 1024) throw std::runtime_error("Launcher audio exceeds budget");
             const auto cue = name.substr(0, name.size() - 4);
-            p.clips[cue] = {wav->samples.data(), wav->samples.size() / 2};
-            p.recordings[cue] = std::move(wav);
+            p.clips[cue] = std::move(wav.samples);
         }
     }
 
@@ -832,10 +831,9 @@ struct RuntimeLauncher::Impl {
         const auto it = p.clips.find(cue);
         if (!mixer || it == p.clips.end()) return;
         audio::PlayParams params;
-        params.bus = audio::Bus::ui;
         params.pitch = std::clamp(args.value("pitch", 1.0f), 0.5f, 2.0f);
         params.gain = std::clamp(args.value("gain", 1.0f), 0.0f, 1.0f);
-        mixer->play_clip(&it->second, params);
+        mixer->play_clip(it->second, params);
     }
 
     Json action(Pack& p, const std::string& name, const Json& args) {

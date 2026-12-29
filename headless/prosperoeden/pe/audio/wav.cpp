@@ -111,9 +111,14 @@ DecodedWav decode_wav(std::string_view data)
     }
     const std::size_t bytes_per_sample = static_cast<std::size_t>(bits / 8);
     const std::size_t frame_bytes = bytes_per_sample * static_cast<std::size_t>(channels);
-    result.frames = pcm_data.size() / frame_bytes;
-    result.samples.resize(result.frames * 2);
-    for (std::size_t frame = 0; frame < result.frames; ++frame)
+    if (pcm_data.size() % frame_bytes != 0)
+    {
+        result.error = "incomplete PCM frame";
+        return result;
+    }
+    const auto frames = pcm_data.size() / frame_bytes;
+    result.samples.resize(frames * 2);
+    for (std::size_t frame = 0; frame < frames; ++frame)
     {
         const std::size_t base = frame * frame_bytes;
         const float left = pcm(pcm_data, base, bits);

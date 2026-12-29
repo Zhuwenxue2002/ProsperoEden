@@ -21,6 +21,7 @@ void CheckDirectory();
 void CheckCover();
 void CheckRomm();
 void CheckHaptics();
+void CheckMenuAudio();
 namespace Eden::Remote {
 void CheckCatalog();
 void CheckRemote();
@@ -409,6 +410,7 @@ void CheckSettings() {
 
 int main() {
     CheckHaptics();
+    CheckMenuAudio();
     CheckDirectory();
     CheckCover();
     CheckRomm();

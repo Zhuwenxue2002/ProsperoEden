@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace pe::audio
 {
@@ -46,11 +47,6 @@ constexpr CueInfo kCues[kCueCount] = {
 
 } // namespace
 
-const char *cue_name(Cue cue)
-{
-    return cue < Cue::count ? kCues[static_cast<std::size_t>(cue)].name : "";
-}
-
 int SoundBank::load(const std::string &directory, std::vector<std::string> *errors)
 {
     int files = 0;
@@ -72,11 +68,7 @@ int SoundBank::load(const std::string &directory, std::vector<std::string> *erro
                     errors->push_back(std::string(name) + ": " + wav.error);
                 continue;
             }
-            auto sound = std::make_unique<Sound>();
-            sound->samples = std::move(wav.samples);
-            sound->clip.samples = sound->samples.data();
-            sound->clip.frames = wav.frames;
-            sets_[cue].push_back(std::move(sound));
+            sets_[cue].push_back(std::move(wav.samples));
             ++files;
         }
     }
@@ -89,16 +81,15 @@ void SoundBank::play(Mixer &mixer, Cue cue)
         return;
     const std::size_t index = static_cast<std::size_t>(cue);
     PlayParams params;
-    params.bus = Bus::ui;
     auto &set = sets_[index];
     if (!set.empty())
     {
         // +-3 % pitch keeps repeated sounds from feeling mechanical.
         jitter_state_ = jitter_state_ * 1664525u + 1013904223u;
         params.pitch = 0.97f + 0.06f * static_cast<float>(jitter_state_ >> 8) / 16777216.0f;
-        const Sound &sound = *set[next_[index] % set.size()];
+        const auto &sound = set[next_[index]];
         next_[index] = (next_[index] + 1) % set.size();
-        mixer.play_clip(&sound.clip, params);
+        mixer.play_clip(sound, params);
         return;
     }
     const CueInfo &info = kCues[index];
