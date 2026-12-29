@@ -4,7 +4,7 @@
 
 #include "file_names.h"
 #include "remote/backends.h"
-#include "remote/file_io.h"
+#include "storage_io.h"
 #include "remote/json_fields.h"
 #include "remote/remote.h"
 
@@ -77,7 +77,7 @@ void KeepSynced(const std::string& folder, const std::string& server, const std:
     const nlohmann::json entry = {{"console", now.console}, {"store", now.store}, {"game", now.game}};
     if (synced["games"].contains(title) && synced["games"][title] == entry) return;
     synced["games"][title] = entry;
-    (void)WriteWhole(folder + "/synced.json", synced.dump(2) + "\n");
+    (void)Storage::Replace(folder + "/synced.json", synced.dump(2) + "\n");
 }
 
 // Where a replacement that is under way says which backup holds the console's save data
@@ -130,7 +130,7 @@ bool Replace(const std::string& zip, const SyncPlaces& places, const std::string
         std::error_code made;
         fs::create_directories(folder, made);
         // Which backup it is, written down before the save data leaves its place (Recover).
-        if (made || !WriteWhole(ReplacingNote(places, title), backup + "\n") ||
+        if (made || !Storage::Replace(ReplacingNote(places, title), backup + "\n") ||
             std::rename(places.save.c_str(), backup.c_str()) != 0) {
             (void)std::remove(ReplacingNote(places, title).c_str());
             Remove(incoming);

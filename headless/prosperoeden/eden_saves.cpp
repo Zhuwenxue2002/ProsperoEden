@@ -10,7 +10,8 @@
 #include "remote/backends.h"
 #include "remote/save_sync.h"
 #include "save_sync_config.h"
-#include "settings_store.h"
+#include "storage_io.h"
+#include "storage_paths.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -98,7 +99,7 @@ bool SyncSetupOf(const std::string& profile, SyncSetup* setup) {
 std::vector<std::pair<std::string, std::string>> ReadPending() {
     std::vector<std::pair<std::string, std::string>> pending;
     std::string text;
-    if (!Eden::Settings::ReadFile(PendingFile(), text)) return pending;
+    if (Eden::Storage::Read(PendingFile(), text) != Eden::Storage::ReadResult::Ok) return pending;
     const nlohmann::json list = nlohmann::json::parse(text, nullptr, false);
     if (!list.is_array()) return pending;
     for (const nlohmann::json& item : list)
@@ -116,7 +117,7 @@ void WritePending(const std::vector<std::pair<std::string, std::string>>& pendin
     for (const auto& [profile, file] : pending) list.push_back({{"profile", profile}, {"file", file}});
     std::error_code ignored;
     std::filesystem::create_directories(SyncFolder(), ignored);
-    (void)Eden::Settings::WriteFile(PendingFile(), list.dump(2) + "\n");
+    (void)Eden::Storage::Replace(PendingFile(), list.dump(2) + "\n");
 }
 
 // The servers a profile can be paired with: the download sources whose kind of server can pair,
@@ -130,7 +131,8 @@ struct PairSource {
 std::vector<PairSource> PairSources() {
     std::vector<PairSource> list;
     std::string text;
-    if (!Eden::FilesystemAccess() || !Eden::Settings::ReadFile(Eden::ConfigFile("remote") + "/sources.json", text))
+    if (!Eden::FilesystemAccess() ||
+        Eden::Storage::Read(Eden::ConfigFile("remote") + "/sources.json", text) != Eden::Storage::ReadResult::Ok)
         return list;
     const nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
     if (!document.is_object() || !document.contains("sources") || !document["sources"].is_array()) return list;

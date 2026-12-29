@@ -353,7 +353,8 @@ inline bool LoadGameDocked(uint64_t title_id, const std::string& file = Settings
     char name[48];
     std::snprintf(name, sizeof(name), "/game-%016llx-mode.txt", static_cast<unsigned long long>(title_id));
     std::string text;
-    return !(Settings::ReadFile(Settings::Folder(file) + name, text) && text == "1 handheld\n");
+    return !(Storage::Read(Settings::Folder(file) + name, text) == Storage::ReadResult::Ok &&
+             text == "1 handheld\n");
 }
 
 inline bool SaveGameDocked(uint64_t title_id, bool docked, const std::string& file = SettingsFile()) {

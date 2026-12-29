@@ -30,7 +30,7 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "settings_store.h"
+#include "storage_io.h"
 #include "storage_paths.h"
 
 namespace Eden::SaveSync {
@@ -69,8 +69,10 @@ inline std::string Text(const Json& object, const char* key) {
 // The file as JSON; null when there is none, a discarded value when it is no JSON object.
 inline Json Load(const std::string& file, bool* exists) {
     std::string text;
-    *exists = Settings::ReadFile(file, text);
+    const auto status = Storage::Read(file, text);
+    *exists = status != Storage::ReadResult::Missing;
     if (!*exists) return Json{};
+    if (status == Storage::ReadResult::Error) return Json(Json::value_t::discarded);
     Json document = Json::parse(text, nullptr, false);
     return document.is_object() ? document : Json(Json::value_t::discarded);
 }
@@ -152,7 +154,7 @@ inline bool Reconcile(const std::vector<Owner>& owners, const std::string& file 
     if (exists && document == before) return true;
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ignored);
-    return Settings::WriteFile(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+    return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
 }
 
 // Sets what a profile's entry says about its server (pairing, Settings > Save sync): `fields`
@@ -174,7 +176,7 @@ inline bool SetEntry(const std::string& profile, const Json& fields, const std::
             entry["token"] = "";
         }
         for (const auto& [key, value] : fields.items()) entry[key] = value;
-        return Settings::WriteFile(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+        return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
     }
     return false;
 }

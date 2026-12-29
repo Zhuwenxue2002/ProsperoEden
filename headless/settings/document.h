@@ -55,6 +55,7 @@
 #include <nlohmann/json.hpp>
 
 #include "../file_names.h"
+#include "../storage_io.h"
 #include "../storage_paths.h"
 
 namespace Eden {
@@ -68,33 +69,9 @@ inline std::string Folder(const std::string& file) {
     return slash == std::string::npos ? std::string{"."} : file.substr(0, slash);
 }
 
-// Only use the text if the entire file was read successfully.
-inline bool ReadFile(const std::string& path, std::string& text) {
-    FILE* file = std::fopen(path.c_str(), "rb");
-    if (!file) return false;
-    text.clear();
-    char buffer[4096];
-    for (std::size_t count; (count = std::fread(buffer, 1, sizeof(buffer), file)) > 0;) text.append(buffer, count);
-    const bool ok = !std::ferror(file);
-    std::fclose(file);
-    return ok;
-}
-
-inline bool WriteFile(const std::string& path, std::string_view contents) {
-    const std::string temporary = path + ".tmp";
-    FILE* file = std::fopen(temporary.c_str(), "wb");
-    if (!file) return false;
-    bool ok = std::fwrite(contents.data(), 1, contents.size(), file) == contents.size();
-    if (std::fflush(file) != 0) ok = false;
-    if (std::fclose(file) != 0) ok = false;
-    if (ok && std::rename(temporary.c_str(), path.c_str()) == 0) return true;
-    std::remove(temporary.c_str());
-    return false;
-}
-
 // The whole file, every profile's part included: for the code that keeps the profiles (profiles.h).
 inline bool WriteWhole(const Json& document, const std::string& file) {
-    return WriteFile(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+    return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
 }
 
 inline std::string TitleKey(uint64_t title_id) {
@@ -105,7 +82,7 @@ inline std::string TitleKey(uint64_t title_id) {
 inline Json Legacy(const std::string& folder) {
     Json document = Json::object();
     std::string text;
-    if (ReadFile(folder + "/settings.txt", text)) {
+    if (Storage::Read(folder + "/settings.txt", text) == Storage::ReadResult::Ok) {
         int version, hud, volume, mute, logging, backend = 1;
         char extra;
         std::istringstream input(text);
@@ -118,16 +95,16 @@ inline Json Legacy(const std::string& folder) {
             document["diagnostics"] = {{"detailed_logging", logging != 0}};
         }
     }
-    if (ReadFile(folder + "/last-game.txt", text) && ValidRomPath(text))
+    if (Storage::Read(folder + "/last-game.txt", text) == Storage::ReadResult::Ok && ValidRomPath(text))
         document["library"]["last_game"] = text;
-    if (ReadFile(folder + "/recent-games.txt", text)) {
+    if (Storage::Read(folder + "/recent-games.txt", text) == Storage::ReadResult::Ok) {
         Json recent = Json::array();
         std::istringstream lines(text);
         for (std::string line; std::getline(lines, line) && recent.size() < 4;)
             if (ValidRomPath(line)) recent.push_back(line);
         if (!recent.empty()) document["library"]["recent"] = recent;
     }
-    if (ReadFile(folder + "/assets-dir.txt", text)) {
+    if (Storage::Read(folder + "/assets-dir.txt", text) == Storage::ReadResult::Ok) {
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
         if (ValidAssetsDir(text)) document["game_files"] = text;
     }
@@ -137,7 +114,9 @@ inline Json Legacy(const std::string& folder) {
 // The whole settings file; the first read after an update builds it from the earlier text files.
 inline Json LoadWhole(const std::string& file) {
     std::string text;
-    if (ReadFile(file, text)) {
+    const auto result = Storage::Read(file, text);
+    if (result == Storage::ReadResult::Error) return Json::object();
+    if (result == Storage::ReadResult::Ok) {
         Json document = Json::parse(text, nullptr, false);
         return document.is_object() ? document : Json::object();
     }

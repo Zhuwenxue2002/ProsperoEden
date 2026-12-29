@@ -4,7 +4,7 @@
 #include "remote.h"
 
 #include "backends.h"
-#include "file_io.h"
+#include "storage_io.h"
 #include "file_names.h"
 #include "ftp.h"
 #include "json_fields.h"
@@ -188,19 +188,6 @@ std::string Size(std::uint64_t bytes) {
     return text;
 }
 
-// Written beside, then moved into place: a reader never sees half a file.
-bool WriteFile(const std::string& path, const std::string& data) {
-    const std::string staged = path + ".new";
-    std::FILE* file = std::fopen(staged.c_str(), "wb");
-    if (!file) return false;
-    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
-    if (std::fclose(file) != 0 || !written || std::rename(staged.c_str(), path.c_str()) != 0) {
-        (void)std::remove(staged.c_str());
-        return false;
-    }
-    return true;
-}
-
 std::uint64_t Unsigned(const Json& object, const char* key) {
     const auto found = object.find(key);
     if (found == object.end()) return 0;
@@ -301,13 +288,13 @@ void SaveCatalog(const Shared& s, const SourceState& state) {
     const Json games = CatalogGames(state.games);
     const std::string folder = s.paths.config + "/" + state.key;
     MakeFolders(folder);
-    if (!WriteFile(folder + "/catalog.json", Json{{"signature", state.signature}, {"games", games}}.dump()))
+    if (!Storage::Replace(folder + "/catalog.json", Json{{"signature", state.signature}, {"games", games}}.dump()))
         Log("could not write the game list of " + state.name);
 }
 
 void LoadCatalog(Shared& s, SourceState& state) {
     state.games.clear();
-    const Json catalog = Json::parse(ReadFile(s.paths.config + "/" + state.key + "/catalog.json"), nullptr, false);
+    const Json catalog = Json::parse(Storage::ReadOrEmpty(s.paths.config + "/" + state.key + "/catalog.json"), nullptr, false);
     // A list from another entry (another server, other settings) is not this one's.
     if (!catalog.is_object() || Text(catalog, "signature") != state.signature) return;
     const auto games = catalog.find("games");
@@ -349,11 +336,11 @@ void LoadCatalog(Shared& s, SourceState& state) {
 void SaveQueue(Shared& s) {
     Json entries = Json::array();
     for (const Entry& entry : s.queue) entries.push_back({{"source", entry.source}, {"id", entry.id}});
-    if (!WriteFile(s.paths.config + "/queue.json", entries.dump())) Log("could not write queue.json");
+    if (!Storage::Replace(s.paths.config + "/queue.json", entries.dump())) Log("could not write queue.json");
 }
 
 void LoadQueue(Shared& s) {
-    const Json entries = Json::parse(ReadFile(s.paths.config + "/queue.json"), nullptr, false);
+    const Json entries = Json::parse(Storage::ReadOrEmpty(s.paths.config + "/queue.json"), nullptr, false);
     if (!entries.is_array()) return;
     for (const Json& item : entries) {
         if (!item.is_object() || Text(item, "source").empty() || Text(item, "id").empty()) continue;

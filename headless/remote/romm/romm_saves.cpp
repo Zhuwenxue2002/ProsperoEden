@@ -2,7 +2,7 @@
 // The RomM backend of the save stores; see romm_saves.h.
 #include "romm_saves.h"
 
-#include "remote/file_io.h"
+#include "storage_io.h"
 #include "remote/http.h"
 #include "remote/json_fields.h"
 #include "remote/romm/romm_client.h"
@@ -33,7 +33,7 @@ constexpr int kKept = 10;
 bool WriteStateFile(const std::string& file, const std::string& text) {
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ignored);
-    return WriteWhole(file, text);
+    return Storage::Replace(file, text);
 }
 
 bool SaveDevice(const std::string& file, const Client& client, const std::string& user, const std::string& device) {
@@ -57,7 +57,7 @@ std::string Detail(const Client& client, const Client::Answer& answer, const std
 // folders (folder: a profile's).
 std::string ConsoleId(const std::string& folder) {
     const std::string file = std::filesystem::path(folder).parent_path().string() + "/console-id";
-    std::string id = ReadFile(file);
+    std::string id = Storage::ReadOrEmpty(file);
     while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back()))) id.pop_back();
     if (id.size() == 16) return id;
     // Unlike any other console's is all it needs to be: the time, to the nanosecond, mixed.
@@ -275,7 +275,7 @@ class RommSaves final : public SaveStore {
     // server forgot the one it had.
     bool Device(bool again, std::string* error) {
         const std::string state_file = folder_ + "/romm-device.json";
-        const Json state = Json::parse(ReadFile(state_file), nullptr, false);
+        const Json state = Json::parse(Storage::ReadOrEmpty(state_file), nullptr, false);
         if (!again && state.is_object() && Text(state, "url") == client_->url() && Text(state, "user") == user_ &&
             !Text(state, "device_id").empty()) {
             device_ = Text(state, "device_id");
