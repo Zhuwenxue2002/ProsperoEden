@@ -25,7 +25,6 @@ import tarfile
 import tempfile
 import time
 import urllib.request
-import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / 'tools/deps.json').read_text())
@@ -50,15 +49,14 @@ def items(names=()):
 
 
 def eden_commit(item):
-    """The build consumes both the saved tarball and its unpacked mirror."""
+    """The prepare step unpacks this archive once into the build cache."""
     upstream = json.loads((ROOT / 'UPSTREAM.json').read_text())
     commit = upstream['eden_commit']
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         fail('UPSTREAM.json: eden_commit must be a full commit ID')
     archive = f'eden-{commit[:8]}.tar.gz'
     if (not item['url'].endswith(f'/{commit}.tar.gz') or
-            item['save'] != f'.deps/{archive}' or item['extract'] != '.deps' or
-            item['creates'] != f'.deps/mirror-{commit}/CMakeLists.txt'):
+            item['kind'] != 'file' or item['save'] != f'.deps/{archive}'):
         fail(f'tools/deps.json: Eden URL and archive paths must match {commit} in UPSTREAM.json')
     if item['sha256'] != upstream['archives'].get(archive):
         fail(f'{archive}: SHA-256 differs between tools/deps.json and UPSTREAM.json')
@@ -73,15 +71,16 @@ def pin(name, key='commit'):
 
 
 def location(item):
-    key = {'git': 'path', 'files': 'dest'}.get(item['kind'])
-    return (ROOT / item[key]).resolve() if key else (ROOT / item['creates']).resolve()
+    key = {'git': 'path', 'files': 'dest', 'file': 'save', 'archive': 'creates'}[item['kind']]
+    return (ROOT / item[key]).resolve()
 
 
 def present(item):
-    if 'save' in item and not (ROOT / item['save']).is_file():
-        return False
-    marker = item.get('creates')
-    return (ROOT / marker).exists() if marker else location(item).exists()
+    path = location(item)
+    if item['kind'] == 'files':
+        # A previous download may have stopped after writing just the first file.
+        return all((path / entry['name']).is_file() for entry in item['files'])
+    return path.is_dir() if item['kind'] == 'git' else path.is_file()
 
 
 def digest(path, algorithm):
@@ -133,43 +132,21 @@ def extract(archive, destination, strip, only=()):
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = pathlib.Path(tempfile.mkdtemp(prefix='.deps-', dir=destination.parent))
     try:
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as zipped:
-                for member in zipped.infolist():
-                    parts = pathlib.PurePosixPath(member.filename).parts[strip:]
-                    if not parts:
-                        continue
-                    relative = pathlib.PurePosixPath(*parts)
-                    if only and not any(str(relative) == keep or
-                                        str(relative).startswith(keep.rstrip('/') + '/')
-                                        for keep in only):
-                        continue
-                    target = staging.joinpath(*relative.parts)
-                    if member.is_dir():
-                        target.mkdir(parents=True, exist_ok=True)
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with zipped.open(member) as source, open(target, 'wb') as output:
-                        shutil.copyfileobj(source, output)
-                    mode = member.external_attr >> 16
-                    if mode:
-                        target.chmod(mode)
-        else:
-            with tarfile.open(archive) as tar:
-                members = []
-                for member in tar.getmembers():
-                    parts = pathlib.PurePosixPath(member.name).parts[strip:]
-                    if not parts:
-                        continue
-                    member.name = str(pathlib.PurePosixPath(*parts))
-                    if only and not any(member.name == keep or
-                                        member.name.startswith(keep.rstrip('/') + '/')
-                                        for keep in only):
-                        continue
-                    members.append(member)
-                # Python 3.11.0-3.11.3 has no extraction filters; the archive's hash was checked.
-                safe = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
-                tar.extractall(staging, members=members, **safe)
+        with tarfile.open(archive) as tar:
+            members = []
+            for member in tar.getmembers():
+                parts = pathlib.PurePosixPath(member.name).parts[strip:]
+                if not parts:
+                    continue
+                member.name = str(pathlib.PurePosixPath(*parts))
+                if only and not any(member.name == keep or
+                                    member.name.startswith(keep.rstrip('/') + '/')
+                                    for keep in only):
+                    continue
+                members.append(member)
+            # Python 3.11.0-3.11.3 has no extraction filters; the archive's hash was checked.
+            safe = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
+            tar.extractall(staging, members=members, **safe)
         destination.mkdir(parents=True, exist_ok=True)
         for entry in staging.iterdir():
             target = destination / entry.name
@@ -214,6 +191,19 @@ def fetch_git(item):
         subprocess.run(item['setup'], cwd=path, check=True)
 
 
+def fetch_file(entry, target, cache_name):
+    if target.is_file():
+        return
+    algorithm, expected = pinned_hash(entry)
+    cached = download(entry['url'], algorithm, expected, cache_name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Make the completed file visible in one step, including across filesystems.
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        partial = pathlib.Path(staging) / target.name
+        shutil.copyfile(cached, partial)
+        partial.rename(target)
+
+
 def fetch(item):
     kind = item['kind']
     if kind == 'git':
@@ -223,31 +213,19 @@ def fetch(item):
         return
     if kind == 'archive':
         algorithm, expected = pinned_hash(item)
-        name = pathlib.PurePosixPath(item.get('save') or f'{item["name"]}-{expected[:12]}.tar.gz').name
-        archive = download(item['url'], algorithm, expected, name)
-        if 'save' in item:
-            saved = ROOT / item['save']
-            if not saved.exists():
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(archive, saved)
-        if not (ROOT / item['creates']).exists():
-            extract(archive, ROOT / item['extract'], item.get('strip', 0), item.get('only', ()))
+        archive = download(item['url'], algorithm, expected, f'{item["name"]}-{expected[:12]}.tar.gz')
+        extract(archive, ROOT / item['extract'], item.get('strip', 0), item.get('only', ()))
+    elif kind == 'file':
+        target = ROOT / item['save']
+        fetch_file(item, target, target.name)
     elif kind == 'files':
-        destination = ROOT / item['dest']
-        destination.mkdir(parents=True, exist_ok=True)
         for entry in item['files']:
-            target = destination / entry['name']
-            if target.exists():
-                continue
-            algorithm, expected = pinned_hash(entry)
-            # A file may sit in a folder of its input (src/ui/theme.cpp).
-            target.parent.mkdir(parents=True, exist_ok=True)
             cached = f'{item["name"]}-{entry["name"].replace("/", "-")}'
-            shutil.copyfile(download(entry['url'], algorithm, expected, cached), target)
+            fetch_file(entry, ROOT / item['dest'] / entry['name'], cached)
     else:
         fail(f'{item["name"]}: unknown kind {kind}')
     if not present(item):
-        fail(f'{item["name"]}: fetched, but {item["creates"]} is still missing')
+        fail(f'{item["name"]}: incomplete input at {location(item)}')
 
 
 def revision(path):
@@ -287,27 +265,22 @@ def clean():
     """Removes the fetched inputs inside this repository's .deps; sibling checkouts stay."""
     deps = (ROOT / '.deps').resolve()
     for item in MANIFEST['items']:
-        targets = []
-        if item['kind'] == 'files':
-            targets.append(ROOT / item['dest'])
-        elif item['kind'] == 'archive':
-            if 'save' in item:
-                targets.append(ROOT / item['save'])
-            extract = pathlib.PurePosixPath(item['extract'])
-            if extract == pathlib.PurePosixPath('.deps'):
-                top = pathlib.PurePosixPath(item['creates']).relative_to(extract).parts[0]
-                targets.append(ROOT / extract / top)
-            else:
-                targets.append(ROOT / extract)
-        for target in targets:
-            target = target.resolve()
-            if deps not in target.parents or not target.exists():
-                continue
-            print(f'deps: removing {os.path.relpath(target, ROOT)}')
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
-                target.unlink()
+        if item['kind'] == 'git':
+            continue
+        if item['kind'] == 'archive':
+            target = ROOT / item['extract']
+            if target == ROOT / '.deps':
+                top = pathlib.PurePosixPath(item['creates']).relative_to('.deps').parts[0]
+                target /= top
+        else:
+            target = ROOT / item['dest' if item['kind'] == 'files' else 'save']
+        if deps not in target.resolve().parents or not target.exists():
+            continue
+        print(f'deps: removing {os.path.relpath(target, ROOT)}')
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
 
 
 def main(argv):

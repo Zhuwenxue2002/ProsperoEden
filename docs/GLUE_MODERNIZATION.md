@@ -5,7 +5,7 @@
 ## 升级 Eden 时从哪里开始
 
 1. 对照上游两个提交的文件清单，先看 [`tools/eden-patches/`](../tools/eden-patches/)，再用变更的文件名在 `headless/` 和 `tools/` 搜索。上游改动还可能影响目标定义、模块文件集和头文件优先级。
-2. 同步 [`UPSTREAM.json`](../UPSTREAM.json) 的完整提交号、归档名和 SHA-256，以及 [`tools/deps.json`](../tools/deps.json) 中 Eden 的 URL、摘要、保存路径和解压路径。构建脚本通过 [`deps.py`](../tools/deps.py) 读取并核对两份清单。更新 README 和构建说明里的当前版本。
+2. 同步 [`UPSTREAM.json`](../UPSTREAM.json) 的完整提交号、归档名和 SHA-256，以及 [`tools/deps.json`](../tools/deps.json) 中 Eden 的 URL、摘要、保存路径。构建脚本通过 [`deps.py`](../tools/deps.py) 读取并核对两份清单。更新 README 和构建说明里的当前版本。
 3. 从打过补丁的 Eden 源码核对每个受影响的适配。[准备步骤](../tools/prepare-build.sh) 解包后按文件名应用 [补丁](../tools/apply-eden-patches.sh)，CMake 和 Python 可能在此基础上继续派生。优先使用上游接口和 PE 现有实现，需要改上游源码时把差异留在相应适配里。
 4. 按下表检查启用条件、派生文件和最终消费者。若上游已接手相同逻辑，连同失效的匹配、生成路径和对应检查一起清理。保留已有的 PS5 功能和 Linux 宿主分支。
 

@@ -50,7 +50,7 @@ Inside this repository, in `.deps/`:
 
 - **Eden** at commit `db6678994b3e10eba37c7d7b39601c7224f966c1` (GitHub mirror archive), with
   Eden's own hash-pinned packages, which its configure step downloads. `tools/deps.py` checks the
-  commit, saved archive, extracted path and digest against `UPSTREAM.json`. See the
+  commit, archive name and digest against `UPSTREAM.json`. Only `make prepare` unpacks Eden. See the
   [glue maintenance guide](GLUE_MODERNIZATION.md) for the upgrade checklist. The PS5 frontend in
   `headless/` replaces and derives sources at configure time (`headless/inject.cmake`). This
   fork also patches a few of Eden's files when `make prepare` extracts them

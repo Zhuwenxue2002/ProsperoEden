@@ -372,14 +372,14 @@ repeated game changes, save loading and exit. Check both Vulkan and OpenGL.
 ## The pin sweep, so nothing is missed
 
 Update both Eden manifests together. `tools/deps.py` checks their agreement before fetching
-Eden, reporting status or giving a build script the commit or either archive path.
+Eden, reporting status or giving a build script the commit or saved archive path.
 
 | File | What to change |
 |---|---|
-| `tools/deps.json` | `url` (the archive for that commit), `sha256`, `save`, `extract`, `creates` |
+| `tools/deps.json` | `url` (the archive for that commit), `sha256`, `save` |
 | `UPSTREAM.json` | `eden_commit`, and the archive's name and digest under `archives` |
 
-The prepare step, dev-checkout reuse and native queue probe use the same pins. Keep the current
+The native queue probe reads the source tree unpacked by the prepare step. Keep the current
 version in `README.md` and `docs/BUILDING.md` in sync. Preserve historical rebase notes.
 
 **Take the digest from the URL the manifest pins, byte for byte.** The same commit served as

@@ -4,9 +4,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from deps import ROOT as root, pin
+from deps import ROOT as root
 
-eden_src = (root / pin('eden', 'creates')).parent / 'src'
+eden_src = Path((root / '.local/headless-cache').read_text().strip()) / 'source/src'
 source=(root/'headless/gpu_native_probe.inc').read_text()
 code=r"""
 #include <cassert>
