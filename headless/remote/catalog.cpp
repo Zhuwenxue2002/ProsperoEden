@@ -200,4 +200,87 @@ std::string TitleKey(const Game& game) {
     return "file:" + Lower(BaseName(game.file));
 }
 
+namespace Catalog {
+Index::Index(std::vector<Game> games, Names names) : names_(std::move(names)) {
+    std::unordered_map<std::string, unsigned> suffix;
+    titles_.reserve(games.size());
+    for (auto& game : games) {
+        if (game.identified && game.normal_name.empty()) game.normal_name = NormalName(game.name);
+        std::vector<std::string> keys;
+        keys.reserve(3 + game.ids.size());
+        keys.push_back("file:" + Lower(BaseName(game.file)));
+        if (!game.title_id.empty()) keys.push_back("title:" + game.title_id);
+        if (game.identified && !game.normal_name.empty()) keys.push_back("name:" + game.normal_name);
+        for (const auto& [provider, id] : game.ids) keys.push_back("provider:" + provider + ":" + id);
+
+        // A title can share several keys with another. Keep the earliest
+        // valid match and never merge two games from the same source.
+        std::size_t index = titles_.size();
+        for (const auto& key : keys) {
+            const auto found = candidates_.find(key);
+            if (found == candidates_.end()) continue;
+            for (const auto i : found->second) {
+                if (i >= index) continue;
+                const auto& group = titles_[i].games;
+                if (std::none_of(group.begin(), group.end(), [&](const Game& g) { return g.source == game.source; }) &&
+                    SameGame(group.front(), game))
+                    index = i;
+            }
+        }
+        if (index == titles_.size()) {
+            const auto base = TitleKey(game);
+            auto key = base;
+            while (!by_key_.try_emplace(key, index).second)
+                key = base + "#" + std::to_string(++suffix[base] + 1);
+            titles_.push_back({std::move(key), {}});
+        }
+        auto& group = titles_[index].games;
+        by_source_.try_emplace(std::pair{game.source, game.id}, index, group.size());
+        group.push_back(std::move(game));
+        for (const auto& key : keys) {
+            auto& bucket = candidates_[key];
+            if (bucket.empty() || bucket.back() != index) bucket.push_back(index);
+        }
+    }
+}
+
+std::string Index::SourceName(const std::string& source) const {
+    const auto found = names_.find(source);
+    return found == names_.end() ? source : found->second;
+}
+
+const Title* Index::ByKey(const std::string& key) const {
+    const auto found = by_key_.find(key);
+    return found == by_key_.end() ? nullptr : &titles_[found->second];
+}
+
+std::pair<const Title*, const Game*> Index::BySource(const std::string& source, const std::string& id) const {
+    const auto found = by_source_.find({source, id});
+    if (found == by_source_.end()) return {};
+    const auto& [i, j] = found->second;
+    return {&titles_[i], &titles_[i].games[j]};
+}
+
+std::size_t Index::Match(std::uint64_t title_id, const std::string& name, const std::string& file) const {
+    if (titles_.empty()) return 0;
+    const auto normal = NormalName(name);
+    std::size_t index = titles_.size();
+    const auto consider = [&](const std::string& key) {
+        const auto found = candidates_.find(key);
+        if (found == candidates_.end()) return;
+        for (const auto i : found->second) {
+            if (i >= index) continue;
+            const auto& group = titles_[i].games;
+            if (std::any_of(group.begin(), group.end(), [&](const Game& game) {
+                    return SameAsLocal(game, title_id, normal, file);
+                }))
+                index = i;
+        }
+    };
+    consider("file:" + Lower(BaseName(file)));
+    if (title_id) consider("title:" + FileNames::TitleName(title_id));
+    if (!normal.empty()) consider("name:" + normal);
+    return index;
+}
+} // namespace Catalog
 } // namespace Eden::Remote

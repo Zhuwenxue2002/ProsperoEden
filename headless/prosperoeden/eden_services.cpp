@@ -250,14 +250,6 @@ std::string RefreshTitle(const std::string& filename, int language) {
     return title;
 }
 
-// The names of the download sources, by their keys.
-std::map<std::string, std::string> SourceNames() {
-    std::map<std::string, std::string> names;
-    if (Eden::FilesystemAccess())
-        for (const Eden::Remote::SourceStatus& source : Eden::Remote::Current().sources) names[source.key] = source.name;
-    return names;
-}
-
 // "6.4 GB", "512.0 MB".
 std::string SizeLabel(double bytes) {
     char size[32];
@@ -550,9 +542,11 @@ std::vector<pe::ui::Game> EdenServices::games() {
         const std::lock_guard lock(scanned_lock_);
         scanned_valid_ = false;
     }
+    const auto catalog = Eden::Remote::Library();
+    const auto& titles = catalog->Titles();
     // The launcher reads the list beside its menu (pe/ui/library.cpp), so the metadata reader
     // is used by one thread at a time.
-    const std::lock_guard lock(bridge_);
+    std::unique_lock lock(bridge_);
     std::vector<pe::ui::Game> games;
     (void)mkdir(Eden::ConfigDir().c_str(), 0777);
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
@@ -560,23 +554,16 @@ std::vector<pe::ui::Game> EdenServices::games() {
     const std::vector<std::string> files = GameFiles();
     eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                      Eden::AssetsPath("keys").c_str());
-    // The download sources' games, each title once: one that is on the console can be downloaded
-    // again, and is deleted from the console in its settings.
-    const std::vector<Eden::Remote::Title> titles = Titles();
     // The home screen shows the last game: what the scan reads of it is kept for another language.
     const auto settings = Eden::Settings::Load(Eden::SettingsFile());
     const int language_default = Eden::Settings::SystemLanguage(settings);
     const std::string last_file = Eden::Settings::ReadLastGame(settings);
-    const std::map<std::string, std::string> names = SourceNames();
     games.reserve(files.size() + titles.size());
     std::vector<bool> local(titles.size(), false);
     const auto sources_of = [&](const Eden::Remote::Title& title) {
         std::vector<std::string> sources;
         sources.reserve(title.games.size());
-        for (const Eden::Remote::Game& game : title.games) {
-            const auto label = names.find(game.source);
-            sources.push_back(label != names.end() ? label->second : game.source);
-        }
+        for (const auto& game : title.games) sources.push_back(catalog->SourceName(game.source));
         return sources;
     };
     for (const std::string& file : files) {
@@ -585,7 +572,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
         struct stat info {};
         if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
         pe::ui::Game game;
-        game.name = CleanTitle(std::filesystem::path(file).filename().string());
+        game.name = CleanTitle(file);
         game.format = format;
         game.size = SizeLabel(static_cast<double>(info.st_size));
         game.file = file;
@@ -636,18 +623,13 @@ std::vector<pe::ui::Game> EdenServices::games() {
         }
         games.push_back(std::move(game));
     }
-    // Which games of the console a title is: by title ID, by name or by file (Remote::SameAsLocal).
-    for (pe::ui::Game& game : games) {
-        const std::string normal_name = Eden::Remote::NormalName(game.name);
-        for (std::size_t i = 0; i < titles.size(); ++i)
-            if (std::any_of(titles[i].games.begin(), titles[i].games.end(), [&](const Eden::Remote::Game& entry) {
-                    return Eden::Remote::SameAsLocal(entry, game.title_id, normal_name, game.file);
-                })) {
-                game.sources = sources_of(titles[i]);
-                game.key = titles[i].key;
-                local[i] = true;
-                break;
-            }
+    lock.unlock(); // Catalog matching and sorting do not use the metadata reader.
+    for (auto& game : games) {
+        const auto i = catalog->Match(game.title_id, game.name, game.file);
+        if (i == titles.size()) continue;
+        game.sources = sources_of(titles[i]);
+        game.key = titles[i].key;
+        local[i] = true;
     }
     // The titles that are not on the console (yet); one that is shows as above.
     for (std::size_t i = 0; i < titles.size(); ++i) {
@@ -740,45 +722,23 @@ void EdenServices::refresh_sources() {
     if (Eden::FilesystemAccess()) Eden::Remote::Refresh();
 }
 
-std::vector<Eden::Remote::Title> EdenServices::Titles() {
-    if (!Eden::FilesystemAccess()) return {};
-    const std::lock_guard lock(titles_lock_);
-    RefreshTitles();
-    return titles_;
-}
-
-void EdenServices::RefreshTitles() {
-    const std::uint64_t generation = Eden::Remote::Current().generation;
-    if (generation != titles_generation_) {
-        titles_ = Eden::Remote::Titles();
-        titles_generation_ = generation;
-    }
-}
-
-std::string EdenServices::TitleKeyOf(const std::string& source, const std::string& id) {
-    const std::lock_guard lock(titles_lock_);
-    RefreshTitles();
-    for (const Eden::Remote::Title& title : titles_)
-        for (const Eden::Remote::Game& game : title.games)
-            if (game.source == source && game.id == id) return title.key;
-    return {};
-}
-
 bool EdenServices::download(const pe::ui::Game& game, int source, bool first) {
-    // The title on its sources, in the order of Game::sources.
-    for (const Eden::Remote::Title& title : Titles())
-        if (title.key == game.key && source >= 0 && source < static_cast<int>(title.games.size()))
-            return Eden::Remote::Enqueue(title.games[static_cast<std::size_t>(source)].source,
-                                         title.games[static_cast<std::size_t>(source)].id, first);
-    return false;
+    if (!Eden::FilesystemAccess() || source < 0) return false;
+    const auto catalog = Eden::Remote::Library();
+    const auto* title = catalog->ByKey(game.key);
+    const auto index = static_cast<std::size_t>(source);
+    if (!title || index >= title->games.size()) return false;
+    const auto& entry = title->games[index];
+    return Eden::Remote::Enqueue(entry.source, entry.id, first);
 }
 
 bool EdenServices::cancel_download(const std::string& key) {
     if (!Eden::FilesystemAccess()) return false;
-    for (const Eden::Remote::Title& title : Titles())
-        if (title.key == key)
-            for (const Eden::Remote::Game& game : title.games)
-                if (Eden::Remote::Cancel(game.source, game.id)) return true;
+    const auto catalog = Eden::Remote::Library();
+    const auto* title = catalog->ByKey(key);
+    if (!title) return false;
+    for (const auto& game : title->games)
+        if (Eden::Remote::Cancel(game.source, game.id)) return true;
     return false;
 }
 
@@ -788,7 +748,8 @@ std::vector<pe::ui::Download> EdenServices::downloads() {
     // Asked four times a second: nothing more is read while the queue is empty.
     const std::vector<Eden::Remote::Download> queue = Eden::Remote::Downloads();
     if (queue.empty()) return list;
-    const std::map<std::string, std::string> names = SourceNames();
+    const auto catalog = Eden::Remote::Library();
+    list.reserve(queue.size());
     for (const Eden::Remote::Download& entry : queue) {
         pe::ui::Download download;
         static_assert(static_cast<int>(pe::ui::DownloadState::verifying) == static_cast<int>(Eden::Remote::State::verifying) &&
@@ -798,17 +759,16 @@ std::vector<pe::ui::Download> EdenServices::downloads() {
         download.total = entry.total;
         download.rate = entry.rate;
         download.error = entry.error;
-        download.source = names.contains(entry.source) ? names.at(entry.source) : entry.source;
-        Eden::Remote::Game game;
-        if (Eden::Remote::Find(entry.source, entry.id, &game)) {
-            download.name = game.name.empty() ? CleanTitle(game.file) : game.name;
-            download.file = game.file;
-            download.cover = game.cover;
+        download.source = catalog->SourceName(entry.source);
+        const auto [title, game] = catalog->BySource(entry.source, entry.id);
+        if (game) {
+            download.key = title->key;
+            download.name = game->name.empty() ? CleanTitle(game->file) : game->name;
+            download.file = game->file;
+            download.cover = game->cover;
         } else {
             download.name = entry.id;
         }
-        // Its title: the game as the Library lists it.
-        download.key = TitleKeyOf(entry.source, entry.id);
         list.push_back(std::move(download));
     }
     return list;
@@ -838,19 +798,19 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
     // The game, what came with it from its sources, and every update and DLC of it in updates/
     // (also one put there by hand), found by the title IDs the files hold.
     std::vector<std::string> files{rom};
-    for (const Eden::Remote::Title& title : Titles())
-        if (title.key == game.key)
-            for (const Eden::Remote::Game& entry : title.games)
-                for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) {
-                    // A source names a file; the one with that name on the console may have been
-                    // put there by hand and hold another game. Check it like the game's own file.
-                    if (eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
-                        Eden::Report("library",
-                                     (path + " holds another game or could not be checked; kept").c_str());
-                        continue;
-                    }
-                    files.push_back(std::move(path));
+    const auto catalog = Eden::Remote::Library();
+    if (const auto* title = catalog->ByKey(game.key))
+        for (const auto& entry : title->games)
+            for (std::string& path : Eden::Remote::Files(entry.source, entry.id)) {
+                // A source names a file; the one with that name on the console may have been
+                // put there by hand and hold another game. Check it like the game's own file.
+                if (eden_game_file_deletable(path.c_str(), title_id, keys.c_str()) == 0) {
+                    Eden::Report("library",
+                                 (path + " holds another game or could not be checked; kept").c_str());
+                    continue;
                 }
+                files.push_back(std::move(path));
+            }
     const std::string folder = GameFolderOf(game.file);
     (void)eden_game_addon_files(title_id, Eden::AssetsPath("updates").c_str(),
                                 folder.empty() ? nullptr : folder.c_str(), keys.c_str(),

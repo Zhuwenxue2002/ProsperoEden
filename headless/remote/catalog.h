@@ -4,9 +4,12 @@
 
 #include "remote/source.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Eden::Remote {
@@ -16,6 +19,7 @@ struct Part {
     std::string name;       // its file name, also on the console
     std::uint64_t size = 0; // 0 when not known
     bool update = false;    // an update or DLC, not the game's file
+    bool operator==(const Part&) const = default;
 };
 
 // A game on a source.
@@ -34,6 +38,7 @@ struct Game {
     std::map<std::string, std::string> ids;
     bool identified = false;
     std::string normal_name; // NormalName(name), kept for comparing
+    bool operator==(const Game&) const = default;
 };
 
 // The same game on several sources: one title, which can be downloaded from any of them.
@@ -73,5 +78,27 @@ bool GameFileName(const std::string& name);
 std::string BaseName(const std::string& path);
 std::string PathComponent(const std::string& name);
 std::string NormalTitleId(const std::string& text);
+
+// An immutable view of one catalog refresh. Keys select candidates only.
+// SameGame and SameAsLocal still decide, in the original source order.
+class Index {
+public:
+    using Names = std::map<std::string, std::string>;
+    explicit Index(std::vector<Game> games, Names names = {});
+
+    const std::vector<Title>& Titles() const { return titles_; }
+    std::string SourceName(const std::string& source) const;
+    const Title* ByKey(const std::string& key) const;
+    std::pair<const Title*, const Game*> BySource(const std::string& source, const std::string& id) const;
+    // Return Titles().size() when no title matches.
+    std::size_t Match(std::uint64_t title_id, const std::string& name, const std::string& file) const;
+
+private:
+    Names names_;
+    std::vector<Title> titles_;
+    std::unordered_map<std::string, std::size_t> by_key_;
+    std::map<std::pair<std::string, std::string>, std::pair<std::size_t, std::size_t>> by_source_;
+    std::unordered_map<std::string, std::vector<std::size_t>> candidates_;
+};
 } // namespace Catalog
 } // namespace Eden::Remote

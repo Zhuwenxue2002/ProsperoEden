@@ -15,7 +15,10 @@
 #include <thread>
 #include <vector>
 
-namespace Eden::Remote { void CheckSaveSync(); }
+namespace Eden::Remote {
+void CheckCatalog();
+void CheckSaveSync();
+}
 
 namespace {
 namespace fs = std::filesystem;
@@ -284,6 +287,7 @@ void CheckSettings() {
 int main() {
     CheckBackup();
     CheckArchive();
+    Eden::Remote::CheckCatalog();
     Eden::Remote::CheckSaveSync();
     CheckTransfers();
     CheckPending();

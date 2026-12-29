@@ -5,7 +5,6 @@
 
 #include "mods.h"
 #include "pe/ui/services.hpp"
-#include "remote/remote.h"
 
 #include <atomic>
 #include <chrono>
@@ -176,16 +175,6 @@ private:
     Eden::Mods::Places ModPlaces(std::uint64_t title_id);
     std::mutex game_folders_lock_;
     std::map<std::uint64_t, std::string> game_folders_;
-    // The download sources' games as titles (Remote::Titles), read again when their lists changed:
-    // the menu asks for its downloads four times a second.
-    std::vector<Eden::Remote::Title> Titles();
-    // The key of the title a source's game is in, without copying the titles.
-    std::string TitleKeyOf(const std::string& source, const std::string& id);
-    void RefreshTitles(); // with titles_lock_ held
-    std::mutex titles_lock_;
-    std::vector<Eden::Remote::Title> titles_;
-    std::uint64_t titles_generation_ = 0;
-
     // The save sync (remote/save_sync.h): one at a time, on a thread of its own. Before a game
     // starts it syncs that game; after one ended, every game still waiting for that (pending.json).
     void StartSync(std::vector<Eden::SaveSync::Job> jobs, bool before);

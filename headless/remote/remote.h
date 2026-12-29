@@ -31,7 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -97,12 +97,9 @@ void Refresh();
 void Changed();
 
 Status Current();
-// Every source's games, in the order of sources.json.
-std::vector<Game> Games();
-// The same, as titles: each game once, with every source that has it.
-std::vector<Title> Titles();
-// One game of a source; false when it has no such game.
-bool Find(const std::string& source, const std::string& id, Game* game);
+// Reuse one immutable snapshot for library scans, queue polling and actions.
+// It remains valid across a source refresh while the caller holds it.
+std::shared_ptr<const Catalog::Index> Library();
 std::vector<Download> Downloads();
 
 // Puts a game in the download queue: first (it is played as soon as it is there) or last. A game
