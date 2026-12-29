@@ -46,7 +46,7 @@ struct Memory {
 
 int MemoryTake(void* user, const void* data, std::size_t size) {
     Memory& memory = *static_cast<Memory*>(user);
-    if (memory.body.size() + size > memory.limit) return 0;
+    if (size > memory.limit - memory.body.size()) return 0;
     memory.body.append(static_cast<const char*>(data), size);
     return 1;
 }
@@ -241,7 +241,7 @@ bool Client::Platform(const Stopped& stopped, std::int64_t* id, std::string* err
     for (const Json& item : platforms)
         if (item.is_object() && (Lower(Text(item, "slug")) == platform_ || Lower(Text(item, "fs_slug")) == platform_))
             *id = Number(item, "id");
-    if (*id == 0) {
+    if (*id <= 0) {
         *error = "The server has no \"" + platform_ + "\" platform";
         return false;
     }
@@ -292,9 +292,10 @@ bool ParsePage(const std::string& text, std::vector<SourceGame>* games, std::siz
     if (total) *total = static_cast<std::size_t>(std::max<std::int64_t>(Number(json, "total"), 0));
     if (listed) *listed = items->size();
     for (const Json& item : *items) {
-        if (!item.is_object() || Flag(item, "missing_from_fs") || Number(item, "id") <= 0) continue;
+        const auto id = Number(item, "id");
+        if (id <= 0 || Flag(item, "missing_from_fs")) continue;
         SourceGame game;
-        game.id = std::to_string(Number(item, "id"));
+        game.id = std::to_string(id);
         game.name = Text(item, "name");
         if (game.name.empty()) game.name = Text(item, "fs_name_no_ext");
         if (game.name.empty()) game.name = Text(item, "fs_name");
@@ -305,17 +306,22 @@ bool ParsePage(const std::string& text, std::vector<SourceGame>* games, std::siz
         for (const auto& [field, provider] : kProviders) {
             const auto found = item.find(field);
             if (found == item.end()) continue;
-            if (found->is_number_integer() && found->get<std::int64_t>() > 0) game.ids[provider] = std::to_string(found->get<std::int64_t>());
-            else if (found->is_string() && !found->get<std::string>().empty()) game.ids[provider] = found->get<std::string>();
+            if (found->is_number_unsigned() && found->get<std::uint64_t>() > 0)
+                game.ids[provider] = std::to_string(found->get<std::uint64_t>());
+            else if (found->is_number_integer() && found->get<std::int64_t>() > 0)
+                game.ids[provider] = std::to_string(found->get<std::int64_t>());
+            else if (found->is_string() && !found->get_ref<const std::string&>().empty())
+                game.ids[provider] = found->get_ref<const std::string&>();
         }
         // RomM says what each file is (its category): the game, its updates and DLC are kept, the
         // rest (manuals, mods, soundtracks...) stays on the server. A file without a category is the
         // game when it is at the top of the ROM, as RomM itself takes it.
         if (const auto files = item.find("files"); files != item.end() && files->is_array()) {
             for (const Json& entry : *files) {
-                if (!entry.is_object() || Number(entry, "id") <= 0) continue;
+                const auto file_id = Number(entry, "id");
+                if (file_id <= 0) continue;
                 SourceFile file;
-                file.id = std::to_string(Number(entry, "id"));
+                file.id = std::to_string(file_id);
                 file.name = Text(entry, "file_name");
                 file.size = JsonFields::FileSize(entry);
                 std::string category = Lower(Text(entry, "category"));

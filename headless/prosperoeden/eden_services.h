@@ -177,6 +177,7 @@ private:
     // then whether it was approved, until it was, or the code expired, or it is cancelled.
     std::thread pair_thread_;
     std::mutex pair_lock_;
+    std::condition_variable pair_changed_;
     pe::ui::PairingStatus pair_;
     std::chrono::steady_clock::time_point pair_until_;
     std::atomic<bool> pair_stop_{false};

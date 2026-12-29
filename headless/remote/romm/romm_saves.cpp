@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <random>
 #include <utility>
 
@@ -35,8 +36,10 @@ bool WriteStateFile(const std::string& file, const std::string& text) {
     return Storage::Replace(file, text);
 }
 
-bool SaveDevice(const std::string& file, const Client& client, const std::string& user, const std::string& device) {
-    const Json state = {{"url", client.url()}, {"user", user}, {"device_id", device}};
+bool SaveDevice(const std::string& file, const std::string& url, const std::string& user, const std::string& device) {
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    const Json state = {{"url", url}, {"user", user}, {"device_id", device}};
     return WriteStateFile(file, state.dump(2) + "\n");
 }
 
@@ -54,11 +57,19 @@ std::string Detail(const Client& client, const Client::Answer& answer, const std
 
 // What tells this console apart from others of the user: made once, kept beside the profiles'
 // folders (folder: a profile's).
-std::string ConsoleId(const std::string& folder) {
+std::string ConsoleId(const std::string& folder, std::string* error) {
+    // Pairing and a pending sync can both need this file on the first launch.
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
     const std::string file = std::filesystem::path(folder).parent_path().string() + "/console-id";
-    std::string id = Storage::ReadOrEmpty(file);
-    while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back()))) id.pop_back();
-    if (id.size() == 16) return id;
+    std::string id;
+    if (Storage::Read(file, id, 64) != Storage::ReadResult::Missing) {
+        while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back()))) id.pop_back();
+        if (id.size() == 16 && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isxdigit(c); }))
+            return id;
+        *error = "Cannot read a valid console ID from " + file;
+        return {};
+    }
     // Unlike any other console's is all it needs to be: the time, to the nanosecond, mixed.
     std::uint64_t mixed = static_cast<std::uint64_t>(std::chrono::system_clock::now().time_since_epoch().count()) ^
                           (static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) << 17);
@@ -66,7 +77,10 @@ std::string ConsoleId(const std::string& folder) {
     char text[17];
     std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(mixed));
     id = text;
-    (void)WriteStateFile(file, id + "\n");
+    if (!WriteStateFile(file, id + "\n")) {
+        *error = "Cannot write " + file;
+        return {};
+    }
     return id;
 }
 
@@ -94,8 +108,12 @@ class RommSaves final : public SaveStore {
         std::string body;
         if (!client_->Get("/api/heartbeat", stopped, &body, error)) return false;
         const Json heartbeat = Json::parse(body, nullptr, false);
-        const Json system = heartbeat.is_object() ? heartbeat.value("SYSTEM", Json::object()) : Json::object();
-        const std::string version = system.is_object() ? Text(system, "VERSION") : std::string{};
+        if (!heartbeat.is_object()) {
+            *error = "The server's heartbeat cannot be read";
+            return false;
+        }
+        const auto system = heartbeat.find("SYSTEM");
+        const std::string version = system == heartbeat.end() ? std::string{} : Text(*system, "VERSION");
         too_old_.clear();
         if (!CanSync(version)) {
             too_old_ = version;
@@ -108,13 +126,18 @@ class RommSaves final : public SaveStore {
         // answer now ends the sync instead of making it someone else.
         Client::Answer answer;
         if (!client_->Send(nullptr, "/api/users/me", {}, &answer, error, stopped_)) return false;
-        if (answer.status >= 500) {
+        if (answer.status != 200 && answer.status != 403) {
             *error = Detail(*client_, answer, "/api/users/me");
             return false;
         }
+        user_.clear();
         if (answer.status == 200) {
             const Json me = Json::parse(answer.body, nullptr, false);
-            user_ = me.is_object() ? Text(me, "username") : std::string{};
+            user_ = Text(me, "username");
+            if (user_.empty()) {
+                *error = "The server's user information cannot be read";
+                return false;
+            }
         }
         return Device(false, error);
     }
@@ -173,18 +196,26 @@ class RommSaves final : public SaveStore {
             return false;
         }
         const Json* newest = nullptr;
+        std::pair<std::int64_t, std::int64_t> newest_key;
         for (const Json& save : slot) {
             if (!save.is_object() || Text(save, "slot") != kSlot || Text(save, "emulator") != kEmulator) continue;
-            const auto key = [](const Json& s) { return std::pair{ParseTime(Text(s, "updated_at")), Number(s, "id")}; };
-            if (newest == nullptr || key(save) > key(*newest)) newest = &save;
+            const auto key = std::pair{ParseTime(Text(save, "updated_at")), Number(save, "id")};
+            if (key.second <= 0) {
+                *error = "The server returned an invalid save ID";
+                return false;
+            }
+            if (!newest || key > newest_key) {
+                newest = &save;
+                newest_key = key;
+            }
         }
         if (newest == nullptr) {
             plan->action = local.present ? SaveAction::upload : SaveAction::none;
             return true;
         }
-        plan->remote = std::to_string(Number(*newest, "id"));
+        plan->remote = std::to_string(newest_key.second);
         plan->remote_hash = Text(*newest, "content_hash");
-        plan->remote_updated = ParseTime(Text(*newest, "updated_at"));
+        plan->remote_updated = newest_key.first;
         plan->remote_size = JsonFields::FileSize(*newest);
         if (!local.present) plan->action = SaveAction::download;
         else if (local.hash == plan->remote_hash) plan->action = SaveAction::none;
@@ -241,7 +272,8 @@ class RommSaves final : public SaveStore {
         Client::Answer answer;
         if (done && !confirm_.empty()) {
             const Json payload = {{"device_id", device_}, {"content_hash", downloaded_hash}};
-            done = client_->Send("POST", "/api/saves/" + confirm_ + "/downloaded", payload.dump(), &answer, error);
+            done = client_->Send("POST", "/api/saves/" + confirm_ + "/downloaded", payload.dump(), &answer,
+                                 error, stopped_);
             if (done && answer.status != 200) {
                 *error = Detail(*client_, answer, "/api/saves");
                 done = false;
@@ -249,11 +281,11 @@ class RommSaves final : public SaveStore {
             if (done) ++done_;
         }
         if (!done && failed_ == 0) failed_ = 1;
-        if (session_ > 0) {
+        if (session_ > 0 && !(stopped_ && stopped_())) {
             const Json payload = {{"operations_completed", done_}, {"operations_failed", failed_}};
             std::string ignored;
             (void)client_->Send("POST", "/api/sync/sessions/" + std::to_string(session_) + "/complete", payload.dump(),
-                                &answer, &ignored);
+                                &answer, &ignored, stopped_);
         }
         session_ = 0;
         done_ = failed_ = 0;
@@ -275,14 +307,24 @@ class RommSaves final : public SaveStore {
     // server forgot the one it had.
     bool Device(bool again, std::string* error) {
         const std::string state_file = folder_ + "/romm-device.json";
-        const Json state = Json::parse(Storage::ReadOrEmpty(state_file), nullptr, false);
-        if (!again && state.is_object() && Text(state, "url") == client_->url() && Text(state, "user") == user_ &&
-            !Text(state, "device_id").empty()) {
-            device_ = Text(state, "device_id");
-            return true;
+        std::string contents;
+        if (Storage::Read(state_file, contents) != Storage::ReadResult::Missing) {
+            const Json state = Json::parse(contents, nullptr, false);
+            if (!state.is_object() || Text(state, "url").empty() || !state.contains("device_id") ||
+                !state["device_id"].is_string() || !state.contains("user") || !state["user"].is_string()) {
+                *error = "Cannot read the device registration in " + state_file;
+                return false;
+            }
+            if (!again && Text(state, "url") == client_->url() && Text(state, "user") == user_ &&
+                !Text(state, "device_id").empty()) {
+                device_ = Text(state, "device_id");
+                return true;
+            }
         }
+        const auto id = ConsoleId(folder_, error);
+        if (id.empty()) return false;
         const Json payload = {{"name", "ProsperoEden (PS5)"}, {"platform", "ps5"}, {"client", "ProsperoEden"},
-                              {"hostname", "prosperoeden-" + ConsoleId(folder_)}, {"sync_mode", "api"},
+                              {"hostname", "prosperoeden-" + id}, {"sync_mode", "api"},
                               {"allow_existing", true}};
         Client::Answer answer;
         if (!client_->Send("POST", "/api/devices", payload.dump(), &answer, error, stopped_)) return false;
@@ -292,7 +334,7 @@ class RommSaves final : public SaveStore {
             return false;
         }
         device_ = Text(made, "device_id");
-        if (!SaveDevice(state_file, *client_, user_, device_)) {
+        if (!SaveDevice(state_file, client_->url(), user_, device_)) {
             *error = "Cannot write " + state_file;
             return false;
         }
@@ -326,16 +368,20 @@ class RommSaves final : public SaveStore {
     std::string confirm_;      // the server's copy downloaded, to be taken as this console's
 };
 
+Json PairServer(const Json& settings) {
+    Json server = {{"url", Text(settings, "url")}};
+    if (const auto platform = Text(settings, "platform"); !platform.empty()) server["platform"] = platform;
+    return server;
+}
+
 bool PairStart(const nlohmann::json& settings, const std::string& folder, PairingStart* start, std::string* error,
                const Stopped& stopped) {
     // Asked of the server without a sign-in: the entry needs its address only.
-    Json entry = settings.is_object() ? settings : Json::object();
-    entry.erase("token");
-    entry.erase("username");
-    entry.erase("password");
-    std::unique_ptr<Client> client = Client::Make(entry, "save-sync.json", error);
+    std::unique_ptr<Client> client = Client::Make(PairServer(settings), "save-sync.json", error);
     if (!client) return false;
-    const Json payload = {{"client_device_identifier", "prosperoeden-" + ConsoleId(folder)},
+    const auto id = ConsoleId(folder, error);
+    if (id.empty()) return false;
+    const Json payload = {{"client_device_identifier", "prosperoeden-" + id},
                           {"name", "ProsperoEden (PS5)"},
                           {"client", "ProsperoEden"},
                           {"platform", "ps5"},
@@ -371,10 +417,7 @@ bool PairStart(const nlohmann::json& settings, const std::string& folder, Pairin
 PairingResult PairPoll(const nlohmann::json& settings, const std::string& folder, const PairingStart& start,
                        const Stopped& stopped) {
     PairingResult result;
-    Json entry = settings.is_object() ? settings : Json::object();
-    entry.erase("token");
-    entry.erase("username");
-    entry.erase("password");
+    Json entry = PairServer(settings);
     std::unique_ptr<Client> client = Client::Make(entry, "save-sync.json", &result.error);
     if (!client) return result;
     Client::Answer answer;
@@ -412,7 +455,15 @@ PairingResult PairPoll(const nlohmann::json& settings, const std::string& folder
         const Json user = Json::parse(me.body, nullptr, false);
         result.user = user.is_object() ? Text(user, "username") : std::string{};
     }
-    (void)SaveDevice(folder + "/romm-device.json", *client, result.user, Text(body, "device_id"));
+    if (stopped && stopped()) {
+        result.error = "Stopped";
+        return result;
+    }
+    if (const auto device = Text(body, "device_id"); !device.empty()) {
+        result.remember_device = [folder, url = client->url(), user = result.user, device] {
+            return SaveDevice(folder + "/romm-device.json", url, user, device);
+        };
+    }
     result.state = PairingState::approved;
     result.entry = {{"type", "romm"}, {"url", client->url()}, {"token", token}};
     if (entry.contains("platform")) result.entry["platform"] = entry["platform"]; // the source's, if it names one

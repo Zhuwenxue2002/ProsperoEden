@@ -399,8 +399,8 @@ void EdenServices::ResumePendingSaves() {
 
 void EdenServices::StopSaveWorkers() {
     stop_save_sync();
+    cancel_pairing();
     if (sync_thread_.joinable()) sync_thread_.join();
-    pair_stop_ = true;
     if (pair_thread_.joinable()) pair_thread_.join();
 }
 
@@ -625,13 +625,17 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
         pair_.stage = pe::ui::PairingStage::asking;
         pair_.profile = profile.name;
         pair_.server = source.name;
+        pair_stop_ = false;
     }
-    pair_stop_ = false;
     KeepSaveSyncFile(profiles); // the profile's entry is there to be filled in
     pair_thread_ = std::thread([this, key = profile.Key(), name = profile.name, source] {
         const std::string folder = SyncFolder() + "/" + key;
         const auto fail = [&](std::string error, bool denied = false, bool expired = false) {
             const std::lock_guard lock(pair_lock_);
+            if (pair_stop_) {
+                pair_ = {};
+                return;
+            }
             pair_.stage = pe::ui::PairingStage::failed;
             pair_.error = std::move(error);
             pair_.denied = denied;
@@ -642,49 +646,34 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
         Eden::Remote::PairingStart start;
         std::string error;
         const auto stopped = [this] { return pair_stop_.load(); };
-        if (!source.pairing->start(source.settings, folder, &start, &error, stopped)) {
+        if (!source.pairing->start(source.settings, folder, &start, &error, stopped)) return fail(error);
+        {
+            const std::lock_guard lock(pair_lock_);
             if (pair_stop_) {
-                const std::lock_guard lock(pair_lock_);
                 pair_ = {};
                 return;
             }
-            return fail(error);
-        }
-        if (pair_stop_) {
-            const std::lock_guard lock(pair_lock_);
-            pair_ = {};
-            return;
-        }
-        {
-            const std::lock_guard lock(pair_lock_);
             pair_.stage = pe::ui::PairingStage::waiting;
             pair_.code = start.user_code;
             pair_.address = start.address;
             pair_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(start.expires_in);
         }
-        int interval = start.interval;
         for (;;) {
-            // Waits the interval, looking now and then whether it is cancelled.
-            for (int tenth = 0; tenth < interval * 10; ++tenth) {
-                if (pair_stop_) {
-                    const std::lock_guard lock(pair_lock_);
+            // Wake on cancellation or expiry, even after the server asks us
+            // to wait longer than the remaining lifetime of the code.
+            {
+                std::unique_lock lock(pair_lock_);
+                const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(start.interval);
+                if (pair_changed_.wait_until(lock, std::min(next, pair_until_), stopped)) {
                     pair_ = {};
                     return;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            if (std::chrono::steady_clock::now() > pair_until_) return fail({}, false, true);
-            start.interval = interval; // slow_down adds to the interval used so far
+            if (std::chrono::steady_clock::now() >= pair_until_) return fail({}, false, true);
             const Eden::Remote::PairingResult result = source.pairing->poll(source.settings, folder, start, stopped);
-            // Cancelled while it asked: not linked, whatever the answer.
-            if (pair_stop_) {
-                const std::lock_guard lock(pair_lock_);
-                pair_ = {};
-                return;
-            }
             switch (result.state) {
             case Eden::Remote::PairingState::pending:
-                interval = std::max(1, result.interval);
+                start.interval = std::max(1, result.interval);
                 continue;
             case Eden::Remote::PairingState::denied:
                 return fail({}, true);
@@ -695,8 +684,19 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
             case Eden::Remote::PairingState::approved: {
                 Eden::SaveSync::Json fields = result.entry;
                 if (!result.user.empty()) fields["__server_user"] = result.user;
-                if (!Eden::SaveSync::SetEntry(key, fields)) return fail("save-sync.json cannot be written");
-                const std::lock_guard lock(pair_lock_);
+                // Serialize the final stop check and the local commit with
+                // cancel_pairing(). No network calls take place under this lock.
+                std::unique_lock lock(pair_lock_);
+                if (pair_stop_) {
+                    pair_ = {};
+                    return;
+                }
+                if (!Eden::SaveSync::SetEntry(key, fields)) {
+                    lock.unlock();
+                    return fail("save-sync.json cannot be written");
+                }
+                if (result.remember_device && !result.remember_device())
+                    Eden::Report("save sync", "Sign-in saved, but the device cache could not be updated.");
                 pair_.stage = pe::ui::PairingStage::done;
                 pair_.user = result.user;
                 Eden::Report("save sync", ("paired " + name + " with " + source.name + " as " + result.user).c_str());
@@ -718,9 +718,12 @@ pe::ui::PairingStatus EdenServices::pairing() {
 }
 
 void EdenServices::cancel_pairing() {
-    pair_stop_ = true;
-    const std::lock_guard lock(pair_lock_);
-    if (pair_.stage == pe::ui::PairingStage::done || pair_.stage == pe::ui::PairingStage::failed) pair_ = {};
+    {
+        const std::lock_guard lock(pair_lock_);
+        pair_stop_ = true;
+        if (pair_.stage == pe::ui::PairingStage::done || pair_.stage == pe::ui::PairingStage::failed) pair_ = {};
+    }
+    pair_changed_.notify_all();
 }
 
 bool EdenServices::unlink_profile(int profile_index) {

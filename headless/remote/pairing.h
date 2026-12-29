@@ -36,6 +36,9 @@ struct PairingResult {
     nlohmann::json entry; // approved: what the profile's entry in save-sync.json gets ("token", ...)
     std::string user;     // approved: who it signed in as, when the server says
     int interval = 0;     // pending: the seconds to wait now (more when it asked too often)
+    // Polling may finish after cancellation. Only the caller that actually
+    // saved the sign-in should update the backend's device cache.
+    std::function<bool()> remember_device;
 };
 
 struct Pairing {

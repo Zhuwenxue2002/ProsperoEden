@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -19,9 +20,11 @@ inline std::string Text(const auto& object, const char* key) {
 inline std::int64_t Number(const nlohmann::json& object, const char* key) {
     const auto found = object.find(key);
     if (found == object.end()) return 0;
-    if (found->is_number_integer()) return found->get<std::int64_t>();
-    if (found->is_number_unsigned()) return static_cast<std::int64_t>(found->get<std::uint64_t>());
-    return 0;
+    // nlohmann also reports unsigned values as integers.
+    if (found->is_number_unsigned() &&
+        found->get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        return 0;
+    return found->is_number_integer() ? found->get<std::int64_t>() : 0;
 }
 
 inline std::uint64_t FileSize(const nlohmann::json& file) {
