@@ -57,11 +57,10 @@ class Md5State {
     bool valid_{};
 };
 
-bool FileMd5(const std::string& path, std::string* hash) {
+bool FileMd5(const std::string& path, std::vector<char>& buffer, std::string* hash) {
     FILE* file = std::fopen(path.c_str(), "rb");
     if (file == nullptr) return false;
     Md5State md5;
-    std::vector<char> buffer(64 * 1024);
     for (std::size_t count; (count = std::fread(buffer.data(), 1, buffer.size(), file)) > 0;) md5.Add(buffer.data(), count);
     const bool ok = !std::ferror(file);
     std::fclose(file);
@@ -168,7 +167,7 @@ class Reader {
     bool open_ = false;
 };
 
-// Hashing and unpacking skip different entries. Only check a file after that decision.
+// Apply the same limit to files we install and metadata we only hash.
 bool ValidSize(const mz_zip_archive_file_stat& stat, std::string* error) {
     if (stat.m_uncomp_size <= kMostEntry) return true;
     *error = "A file in the save data is too large";
@@ -203,9 +202,10 @@ bool List(const std::string& folder, const std::string& root, Lister lister, Fol
 bool Hash(const Folder& files, std::string* hash, std::string* error) {
     std::vector<std::pair<std::string, std::string>> lines;
     lines.reserve(files.files.size());
+    std::vector<char> buffer(64 * 1024);
     for (const auto& [name, path] : files.files) {
         std::string md5;
-        if (!FileMd5(path, &md5)) {
+        if (!FileMd5(path, buffer, &md5)) {
             *error = "Cannot read " + path;
             return false;
         }
@@ -234,36 +234,14 @@ bool Pack(const Folder& files, const std::string& path, std::string* error) {
     return ok;
 }
 
-bool HashZip(const std::string& path, std::string* hash, std::string* error) {
-    Reader reader(path);
-    std::vector<std::pair<std::string, std::string>> lines;
-    const auto hash_file = [&](mz_uint index, const mz_zip_archive_file_stat& stat) {
-        const std::string name = stat.m_filename;
-        if (name.ends_with("/")) return true;
-        if (!ValidSize(stat, error)) return false;
-        Md5State md5;
-        if (!mz_zip_reader_extract_to_callback(reader.zip(), index, Md5Take, &md5, 0)) {
-            *error = "The save data's zip is damaged";
-            return false;
-        }
-        lines.emplace_back(name, md5.Hex());
-        if (lines.back().second.empty()) {
-            *error = "Cannot hash " + name;
-            return false;
-        }
-        return true;
-    };
-    if (!reader.ForEach(hash_file, error)) return false;
-    std::sort(lines.begin(), lines.end());
-    return ContentHash(lines, hash, error);
-}
-
-bool Unpack(const std::string& path, const std::string& folder, const std::string& root, std::string* error) {
+bool Unpack(const std::string& path, const std::string& folder, const std::string& root,
+            Unpacked* hashes, std::string* error) {
     Reader reader(path);
     struct Item {
         mz_uint index;
+        std::string original;
         std::string place;
-        bool folder;
+        bool directory;
     };
     std::vector<Item> items;
     const auto collect = [&](mz_uint index, const mz_zip_archive_file_stat& stat) {
@@ -273,36 +251,33 @@ bool Unpack(const std::string& path, const std::string& folder, const std::strin
             *error = "The save data's zip has a file outside its folder (" + name + ")";
             return false;
         }
-        if (place.empty()) return true; // "./": the folder itself
-        // What a Mac's zip program adds of its own: none of the game's.
+        if (!ValidSize(stat, error)) return false;
+        // Metadata still counts towards the server's hash but has no destination.
         const std::string leaf = place.substr(place.rfind('/') + 1);
         if (place == "__MACOSX" || place.starts_with("__MACOSX/") || leaf == ".DS_Store" || leaf.starts_with("._"))
-            return true;
-        if (!ValidSize(stat, error)) return false;
-        items.push_back({index, place, name.ends_with("/") || stat.m_is_directory});
+            place.clear();
+        items.push_back({index, name, std::move(place), name.ends_with("/") || stat.m_is_directory});
         return true;
     };
     if (!reader.ForEach(collect, error)) return false;
-    // The title's folder as the only thing at its top: its contents are the save data. A zip
-    // whose save data is one folder of the game's own (no title folder) keeps it.
+    // Strip the title only when all files belong to it. JKSV stores files
+    // directly at the top and can include its own metadata alongside them.
     const auto lower_root = FileNames::Lower(root);
     const bool one_top = !root.empty() && std::all_of(items.begin(), items.end(), [&](const Item& item) {
+        if (item.place.empty()) return true;
         const auto slash = item.place.find('/');
-        return (slash != std::string::npos || item.folder) &&
+        return (slash != std::string::npos || item.directory) &&
                FileNames::Lower(item.place.substr(0, slash)) == lower_root;
     });
-    // Validate the actual destinations after stripping the title directory
-    // and skipping JKSV metadata. A metadata-only zip must never replace a save.
     std::set<std::string_view> files;
     for (Item& item : items) {
         if (one_top) {
             const auto slash = item.place.find('/');
             if (slash == std::string::npos) item.place.clear();
             else item.place.erase(0, slash + 1);
-        } else if (item.place == ".nx_save_meta.bin") {
-            item.place.clear();
         }
-        if (!item.folder && !item.place.empty() && !files.insert(item.place).second) {
+        if (item.place == ".nx_save_meta.bin") item.place.clear();
+        if (!item.directory && !item.place.empty() && !files.insert(item.place).second) {
             *error = "The save data's zip repeats " + item.place;
             return false;
         }
@@ -311,35 +286,50 @@ bool Unpack(const std::string& path, const std::string& folder, const std::strin
         *error = "The save data's zip has no files";
         return false;
     }
-    std::error_code ignored;
-    if (std::filesystem::exists(folder, ignored)) {
-        *error = folder + " is there already";
+    std::error_code ec;
+    if (!std::filesystem::create_directories(folder, ec)) {
+        *error = "Cannot make a new folder at " + folder;
         return false;
     }
-    std::filesystem::create_directories(folder, ignored);
-    if (ignored) {
-        *error = "Cannot make " + folder;
-        return false;
-    }
+    // Read back the staged files once and use their digests for both names.
+    // Only discarded metadata has to be hashed straight from the archive.
+    std::vector<std::pair<std::string, std::string>> archive, console;
+    std::vector<char> buffer(64 * 1024);
+    archive.reserve(items.size());
+    console.reserve(files.size());
     for (const Item& item : items) {
-        const std::string& place = item.place;
-        if (place.empty()) continue;
-        const std::string target = folder + "/" + place;
-        if (item.folder) {
-            std::filesystem::create_directories(target, ignored);
-            if (ignored) {
+        const std::string target = folder + "/" + item.place;
+        if (item.directory) {
+            if (!item.place.empty()) std::filesystem::create_directories(target, ec);
+            if (ec) {
                 *error = "Cannot make " + target;
                 return false;
             }
             continue;
         }
-        std::filesystem::create_directories(std::filesystem::path(target).parent_path(), ignored);
-        if (ignored || !mz_zip_reader_extract_to_file(reader.zip(), item.index, target.c_str(), 0)) {
-            *error = "Cannot unpack " + place;
-            return false;
+        std::string md5;
+        if (item.place.empty()) {
+            Md5State state;
+            if (!mz_zip_reader_extract_to_callback(reader.zip(), item.index, Md5Take, &state, 0) ||
+                (md5 = state.Hex()).empty()) {
+                *error = "Cannot read " + item.original;
+                return false;
+            }
+        } else {
+            std::filesystem::create_directories(std::filesystem::path(target).parent_path(), ec);
+            if (ec || !mz_zip_reader_extract_to_file(reader.zip(), item.index, target.c_str(), 0) ||
+                !FileMd5(target, buffer, &md5)) {
+                *error = "Cannot unpack and verify " + item.place;
+                return false;
+            }
+            console.emplace_back(root + "/" + item.place, md5);
         }
+        archive.emplace_back(item.original, std::move(md5));
     }
-    return true;
+    std::sort(archive.begin(), archive.end());
+    std::sort(console.begin(), console.end());
+    return ContentHash(archive, &hashes->archive_hash, error) &&
+           ContentHash(console, &hashes->console_hash, error);
 }
 
 } // namespace Eden::Remote::SaveArchive

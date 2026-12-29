@@ -498,7 +498,7 @@ void EdenServices::StartSync(Eden::SaveSync::Jobs jobs, bool before) {
                 result.message = "Cannot read the game's title ID. Check the game files drive.";
             } else {
                 const std::string& profile = item.job.profile;
-                const std::string title = Eden::Remote::TitleFolder(item.game.title_id);
+                const std::string title = Eden::FileNames::TitleName(item.game.title_id);
                 Eden::Remote::SyncPlaces places;
                 places.save = Eden::UserDir() + "/nand/user/save/0000000000000000/" + profile + "/" + title;
                 places.store = SyncFolder() + "/" + profile;

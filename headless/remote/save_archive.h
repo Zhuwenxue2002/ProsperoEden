@@ -36,12 +36,17 @@ bool List(const std::string& folder, const std::string& root, Lister lister, Fol
 bool Hash(const Folder& files, std::string* hash, std::string* error);
 // Packs them into the zip `path`.
 bool Pack(const Folder& files, const std::string& path, std::string* error);
-// The content hash of a zip, as RomM tells it.
-bool HashZip(const std::string& path, std::string* hash, std::string* error);
+// RomM names files as stored in the zip. On the console the title is the
+// root and metadata is omitted, so a JKSV archive has two distinct hashes.
+struct Unpacked {
+    std::string archive_hash;
+    std::string console_hash;
+};
 // Unpacks a zip into `folder`, which must not exist yet. A zip with `root` (the title ID) as its
 // only top folder (as Pack makes it) gives what is in that folder; any other zip (JKSV's, files at
 // its top) gives what it holds as it is, without JKSV's .nx_save_meta.bin. Entries that would end
 // up outside the folder make it fail.
-bool Unpack(const std::string& path, const std::string& folder, const std::string& root, std::string* error);
+bool Unpack(const std::string& path, const std::string& folder, const std::string& root,
+            Unpacked* hashes, std::string* error);
 
 } // namespace Eden::Remote::SaveArchive

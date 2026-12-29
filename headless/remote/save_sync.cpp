@@ -3,17 +3,15 @@
 #include "save_sync.h"
 
 #include "file_names.h"
-#include "remote/save_backup.h"
 #include "remote/backends.h"
-#include "storage_io.h"
+#include "remote/catalog.h"
 #include "remote/json_fields.h"
-#include "remote/remote.h"
+#include "remote/save_backup.h"
+#include "storage_io.h"
 
-#include <algorithm>
-#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace Eden::Remote {
@@ -52,53 +50,66 @@ struct InStep {
     std::string game;
 };
 
-nlohmann::json SyncedFile(const std::string& folder, const std::string& server) {
-    std::ifstream in(folder + "/synced.json");
-    nlohmann::json synced = nlohmann::json::parse(in, nullptr, false);
-    if (!synced.is_object() || !synced.contains("server") || synced["server"] != server || !synced.contains("games") ||
-        !synced["games"].is_object())
-        synced = {{"server", server}, {"games", nlohmann::json::object()}};
-    return synced;
+bool LoadSynced(const std::string& path, const std::string& server, nlohmann::json* synced) {
+    std::string text;
+    const auto status = Storage::Read(path, text);
+    if (status == Storage::ReadResult::Error) return false;
+    if (status == Storage::ReadResult::Ok) {
+        *synced = nlohmann::json::parse(text, nullptr, false);
+        if (!synced->is_object() || !synced->contains("server") || !synced->at("server").is_string() ||
+            !synced->contains("games") || !synced->at("games").is_object()) return false;
+        if (synced->at("server") == server) return true;
+    }
+    *synced = {{"server", server}, {"games", nlohmann::json::object()}};
+    return true;
 }
 
-InStep Synced(const std::string& folder, const std::string& server, const std::string& title) {
-    const nlohmann::json synced = SyncedFile(folder, server);
-    const auto found = synced["games"].find(title);
-    if (found == synced["games"].end() || !found->is_object()) return {};
+InStep Synced(const nlohmann::json& synced, const std::string& title) {
+    const auto& games = synced.at("games");
+    const auto found = games.find(title);
+    if (found == games.end() || !found->is_object()) return {};
     using JsonFields::Text;
     return {Text(*found, "console"), Text(*found, "store"), Text(*found, "game")};
 }
 
-void KeepSynced(const std::string& folder, const std::string& server, const std::string& title, const InStep& now) {
-    nlohmann::json synced = SyncedFile(folder, server);
+bool KeepSynced(const std::string& path, nlohmann::json& synced, const std::string& title, const InStep& now) {
     const nlohmann::json entry = {{"console", now.console}, {"store", now.store}, {"game", now.game}};
-    if (synced["games"].contains(title) && synced["games"][title] == entry) return;
-    synced["games"][title] = entry;
-    (void)Storage::Replace(folder + "/synced.json", synced.dump(2) + "\n");
+    auto& recorded = synced["games"][title];
+    if (recorded == entry) return true;
+    recorded = entry;
+    return Storage::Replace(path, synced.dump(2) + "\n");
 }
 
-// Unpack beside the destination, then swap complete folders.
-bool Replace(const std::string& zip, const SyncPlaces& places, const std::string& title, std::string* error) {
+// Verify both the download and the files written to disk before touching the
+// live save. Cancellation during unpacking leaves the original in place.
+bool Replace(const std::string& zip, const SyncPlaces& places, const std::string& title,
+             const std::string& expected, const Stopped& stopped, InStep* now, std::string* error) {
     const std::string incoming = places.save + ".incoming";
     Remove(incoming);
-    if (SaveArchive::Unpack(zip, incoming, title, error) &&
-        SaveBackup::Install(incoming, places, title, error)) return true;
+    SaveArchive::Unpacked hashes;
+    if (SaveArchive::Unpack(zip, incoming, title, &hashes, error)) {
+        if (stopped && stopped()) {
+            *error = "Save sync cancelled";
+        } else if (!expected.empty() && hashes.archive_hash != FileNames::Lower(expected)) {
+            *error = "The downloaded save does not match the server's copy";
+        } else if (SaveBackup::Install(incoming, places, title, error)) {
+            now->console = std::move(hashes.console_hash);
+            now->store = std::move(hashes.archive_hash);
+            return true;
+        }
+    }
     Remove(incoming);
     return false;
 }
 
 } // namespace
 
-std::string TitleFolder(std::uint64_t title_id) {
-    return FileNames::TitleName(title_id);
-}
-
 SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings, const SyncGame& game,
                         const SyncPlaces& places, const SyncChooser& choose, const Stopped& stopped) {
     if (game.title_id == 0) return Failed("The game's title ID is not known");
     std::string error;
     // An offline server must not prevent recovery of a local save.
-    const std::string title = TitleFolder(game.title_id);
+    const std::string title = FileNames::TitleName(game.title_id);
     if (!SaveBackup::Recover(places, title, &error)) return Failed(error);
     std::unique_ptr<SaveStore> store = MakeSaveStore(type, settings, places.store, &error);
     if (!store) return Failed(error);
@@ -127,6 +138,7 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     if (!SaveArchive::List(places.save, title, places.lister, &folder, &error)) return Failed(error, user);
     std::error_code made;
     fs::create_directories(places.work, made);
+    if (made) return Failed("Cannot create " + places.work, user);
     const std::string packed = places.work + "/" + title + ".zip";
     const std::string fetched = places.work + "/" + title + "-store.zip";
     Remove(packed);
@@ -141,16 +153,19 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     }
     const std::string server = store->address() + " " + user;
 
+    const auto state_path = places.store + "/synced.json";
+    nlohmann::json state;
+    if (!LoadSynced(state_path, server, &state)) return Failed("Cannot read " + state_path, user);
     SavePlan plan;
     if (!store->compare(*found, local, &plan, &error)) {
-        store->finish(false);
+        store->finish(false, {}, &error);
         return Failed(error, user);
     }
     // What changed since this console's last sync, by the save data itself: the console's (its
     // hash is not the one it last had in step) and the store's (its copy's hash is not that one).
     // A store may only compare times when it no longer knows what this console had (RomM: when
     // another device's version came in since, or the console was registered again).
-    InStep synced = Synced(places.store, server, title);
+    InStep synced = Synced(state, title);
     if (!synced.game.empty() && synced.game != found->id) synced = {};
     bool overwrite = false;
     if (local.present && !plan.remote_hash.empty() && plan.action != SaveAction::none) {
@@ -210,18 +225,16 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
         now = {local.hash, local.hash == plan.remote_hash ? local.hash : synced.store, {}};
     if (action == SaveAction::upload && done) now = {local.hash, local.hash, {}};
     if (action == SaveAction::download) {
-        done = store->download(*found, plan, fetched, &error) && Replace(fetched, places, title, &error);
-        // What the console has now, as its folder is hashed: a zip packed another way (JKSV's,
-        // its files at the top) has another hash than the folder it unpacks to.
-        SaveArchive::Folder unpacked;
-        if (done && SaveArchive::List(places.save, title, places.lister, &unpacked, &error) &&
-            SaveArchive::Hash(unpacked, &now.console, &error))
-            now.store = plan.remote_hash;
+        done = store->download(*found, plan, fetched, &error) &&
+               Replace(fetched, places, title, plan.remote_hash, stopped, &now, &error);
         result.outcome = SyncOutcome::downloaded;
     }
     now.game = found->id;
-    if (done && !now.console.empty() && !now.store.empty()) KeepSynced(places.store, server, title, now);
-    store->finish(done);
+    if (done && !now.console.empty() && !now.store.empty() && !KeepSynced(state_path, state, title, now)) {
+        done = false;
+        error = "Cannot write " + state_path;
+    }
+    done = store->finish(done, action == SaveAction::download ? now.store : std::string{}, &error);
     Remove(packed);
     Remove(fetched);
     if (!done) return Failed(error, user);

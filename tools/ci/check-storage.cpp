@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+namespace Eden::Remote { void CheckSaveSync(); }
+
 namespace {
 namespace fs = std::filesystem;
 namespace Storage = Eden::Storage;
@@ -72,7 +74,8 @@ void CheckBackup() {
 }
 
 void CheckArchive() {
-    std::string error, local, packed;
+    std::string error, local;
+    Archive::Unpacked hashes;
     fs::create_directories("source/nested");
     assert(Storage::Replace("source/data", "main"));
     assert(Storage::Replace("source/nested/extra", "more"));
@@ -80,20 +83,27 @@ void CheckArchive() {
     assert(Archive::List("source", title, List, &files, &error));
     assert(Archive::Hash(files, &local, &error));
     assert(Archive::Pack(files, "save.zip", &error));
-    assert(Archive::HashZip("save.zip", &packed, &error));
-    assert(!packed.empty() && packed == local);
-    assert(Archive::Unpack("save.zip", "extracted", title, &error));
+    assert(Archive::Unpack("save.zip", "extracted", title, &hashes, &error));
+    assert(!local.empty() && hashes.archive_hash == local && hashes.console_hash == local);
     assert(Storage::ReadOrEmpty("extracted/data") == "main");
     assert(Storage::ReadOrEmpty("extracted/nested/extra") == "more");
 
     files = {};
     files.files = {{".nx_save_meta.bin", "source/data"}};
     assert(Archive::Pack(files, "meta.zip", &error));
-    assert(!Archive::Unpack("meta.zip", "empty", title, &error));
+    assert(!Archive::Unpack("meta.zip", "empty", title, &hashes, &error));
     assert(!fs::exists("empty"));
+    files.files.emplace_back("data", "source/data");
+    files.files.emplace_back("nested/extra", "source/nested/extra");
+    std::string jksv;
+    assert(Archive::Hash(files, &jksv, &error));
+    assert(Archive::Pack(files, "jksv.zip", &error));
+    assert(Archive::Unpack("jksv.zip", "jksv", title, &hashes, &error));
+    assert(jksv != local && hashes.archive_hash == jksv && hashes.console_hash == local);
+    assert(!fs::exists("jksv/.nx_save_meta.bin"));
     files.files = {{"data", "source/data"}, {"./data", "source/nested/extra"}};
     assert(Archive::Pack(files, "repeat.zip", &error));
-    assert(!Archive::Unpack("repeat.zip", "ambiguous", title, &error));
+    assert(!Archive::Unpack("repeat.zip", "ambiguous", title, &hashes, &error));
     assert(!fs::exists("ambiguous"));
 }
 
@@ -274,6 +284,7 @@ void CheckSettings() {
 int main() {
     CheckBackup();
     CheckArchive();
+    Eden::Remote::CheckSaveSync();
     CheckTransfers();
     CheckPending();
     CheckHistory();

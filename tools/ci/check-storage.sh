@@ -12,5 +12,6 @@ cc -c "$root"/third_party/miniz/{miniz,miniz_tdef,miniz_tinfl,miniz_zip}.c
 c++ -std=c++20 -pthread -Wall -Wextra -Werror -I"$root/headless" -I"${json%/*}" \
     -isystem "$root/third_party/miniz" "$root/tools/ci/check-storage.cpp" \
     "$root/headless/remote/save_backup.cpp" "$root/headless/remote/save_archive.cpp" \
-    ./*.o -lcrypto -o check-storage
+    "$root/headless/remote/catalog.cpp" "$root/headless/remote/save_sync.cpp" \
+    "$root/tools/ci/check-save-sync.cpp" ./*.o -lcrypto -o check-storage
 ./check-storage

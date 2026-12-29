@@ -6,7 +6,6 @@
 #include "remote/http.h"
 #include "remote/json_fields.h"
 #include "remote/romm/romm_client.h"
-#include "remote/save_archive.h"
 
 #include <algorithm>
 #include <cctype>
@@ -230,35 +229,36 @@ class RommSaves final : public SaveStore {
         }
         // Not taken as this console's version until it is unpacked (finish).
         if (!client_->Download("/api/saves/" + plan.remote + "/content?device_id=" + device_ + "&optimistic=false",
-                               path, error, stopped_) ||
-            !SaveArchive::HashZip(path, &confirm_hash_, error)) {
+                               path, error, stopped_)) {
             ++failed_;
             return false;
         }
         confirm_ = plan.remote;
-        ++done_;
         return true;
     }
 
-    void finish(bool done) override {
+    bool finish(bool done, const std::string& downloaded_hash, std::string* error) override {
         Client::Answer answer;
-        std::string error;
         if (done && !confirm_.empty()) {
-            const Json payload = {{"device_id", device_}, {"content_hash", confirm_hash_}};
-            if (!client_->Send("POST", "/api/saves/" + confirm_ + "/downloaded", payload.dump(), &answer, &error) ||
-                answer.status != 200)
+            const Json payload = {{"device_id", device_}, {"content_hash", downloaded_hash}};
+            done = client_->Send("POST", "/api/saves/" + confirm_ + "/downloaded", payload.dump(), &answer, error);
+            if (done && answer.status != 200) {
+                *error = Detail(*client_, answer, "/api/saves");
                 done = false;
+            }
+            if (done) ++done_;
         }
         if (!done && failed_ == 0) failed_ = 1;
         if (session_ > 0) {
             const Json payload = {{"operations_completed", done_}, {"operations_failed", failed_}};
+            std::string ignored;
             (void)client_->Send("POST", "/api/sync/sessions/" + std::to_string(session_) + "/complete", payload.dump(),
-                                &answer, &error);
+                                &answer, &ignored);
         }
         session_ = 0;
         done_ = failed_ = 0;
         confirm_.clear();
-        confirm_hash_.clear();
+        return done;
     }
 
   private:
@@ -324,7 +324,6 @@ class RommSaves final : public SaveStore {
     int done_ = 0;
     int failed_ = 0;
     std::string confirm_;      // the server's copy downloaded, to be taken as this console's
-    std::string confirm_hash_;
 };
 
 bool PairStart(const nlohmann::json& settings, const std::string& folder, PairingStart* start, std::string* error,

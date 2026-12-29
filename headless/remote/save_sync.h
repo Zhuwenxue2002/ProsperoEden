@@ -68,7 +68,4 @@ struct SyncResult {
 SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings, const SyncGame& game,
                         const SyncPlaces& places, const SyncChooser& choose, const Stopped& stopped);
 
-// The name of a game's save folder and its zip: its title ID as 16 capital hex digits.
-std::string TitleFolder(std::uint64_t title_id);
-
 } // namespace Eden::Remote
