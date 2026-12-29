@@ -44,7 +44,4 @@ bool HashZip(const std::string& path, std::string* hash, std::string* error);
 // up outside the folder make it fail.
 bool Unpack(const std::string& path, const std::string& folder, const std::string& root, std::string* error);
 
-// MD5 of bytes, as 32 lower-case hex digits.
-std::string Md5(const void* data, std::size_t size);
-
 } // namespace Eden::Remote::SaveArchive

@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <set>
+#include <string_view>
 #include <sys/stat.h>
 
 namespace Eden::Remote::SaveArchive {
@@ -25,23 +27,24 @@ constexpr std::uint64_t kMostEntry = 512ull << 20;
 class Md5State {
   public:
     Md5State() : context_(EVP_MD_CTX_new()) {
-        if (context_ != nullptr) EVP_DigestInit_ex(context_, EVP_md5(), nullptr);
+        valid_ = context_ && EVP_DigestInit_ex(context_, EVP_md5(), nullptr) == 1;
     }
     ~Md5State() { EVP_MD_CTX_free(context_); }
     Md5State(const Md5State&) = delete;
     Md5State& operator=(const Md5State&) = delete;
 
     void Add(const void* data, std::size_t size) {
-        if (context_ != nullptr) EVP_DigestUpdate(context_, data, size);
+        if (valid_ && EVP_DigestUpdate(context_, data, size) != 1) valid_ = false;
     }
 
     // 32 lower-case hex digits; empty when OpenSSL could not do it.
     std::string Hex() {
         unsigned char digest[EVP_MAX_MD_SIZE];
         unsigned int length = 0;
-        if (context_ == nullptr || EVP_DigestFinal_ex(context_, digest, &length) != 1) return {};
+        if (!valid_ || EVP_DigestFinal_ex(context_, digest, &length) != 1 || length != 16) return {};
         static const char digits[] = "0123456789abcdef";
         std::string hex;
+        hex.reserve(length * 2);
         for (unsigned int i = 0; i < length; ++i) {
             hex += digits[digest[i] >> 4];
             hex += digits[digest[i] & 15];
@@ -51,6 +54,7 @@ class Md5State {
 
   private:
     EVP_MD_CTX* context_;
+    bool valid_{};
 };
 
 bool FileMd5(const std::string& path, std::string* hash) {
@@ -61,19 +65,27 @@ bool FileMd5(const std::string& path, std::string* hash) {
     for (std::size_t count; (count = std::fread(buffer.data(), 1, buffer.size(), file)) > 0;) md5.Add(buffer.data(), count);
     const bool ok = !std::ferror(file);
     std::fclose(file);
-    if (ok) *hash = md5.Hex();
-    return ok;
+    if (!ok) return false;
+    *hash = md5.Hex();
+    return !hash->empty();
 }
 
 // RomM's hash of a zip's contents, from its lines (name, MD5 of its bytes) in the order of names.
-std::string ContentHash(std::vector<std::pair<std::string, std::string>> lines) {
-    std::sort(lines.begin(), lines.end());
-    std::string combined;
-    for (const auto& [name, md5] : lines) {
-        if (!combined.empty()) combined += '\n';
-        combined += name + ":" + md5;
+bool ContentHash(const std::vector<std::pair<std::string, std::string>>& sorted,
+                 std::string* hash, std::string* error) {
+    Md5State combined;
+    bool first = true;
+    for (const auto& [name, md5] : sorted) {
+        if (!first) combined.Add("\n", 1);
+        first = false;
+        combined.Add(name.data(), name.size());
+        combined.Add(":", 1);
+        combined.Add(md5.data(), md5.size());
     }
-    return Md5(combined.data(), combined.size());
+    *hash = combined.Hex();
+    if (!hash->empty()) return true;
+    *error = "Cannot compute the save data's content hash";
+    return false;
 }
 
 bool Walk(const std::string& folder, const std::string& name, Lister lister, Folder* files, std::string* error) {
@@ -138,6 +150,12 @@ class Reader {
                 *error = "The save data's zip is damaged";
                 return false;
             }
+            // miniz truncates a long name in file_stat. Never hash or write a
+            // different path from the one in the central directory.
+            if (mz_zip_reader_get_filename(&zip_, index, nullptr, 0) != std::strlen(stat.m_filename) + 1) {
+                *error = "The save data's zip has an invalid or overlong file name";
+                return false;
+            }
             if (!visit(index, stat)) return false;
         }
         return true;
@@ -164,12 +182,6 @@ size_t Md5Take(void* user, mz_uint64, const void* data, size_t size) {
 
 } // namespace
 
-std::string Md5(const void* data, std::size_t size) {
-    Md5State md5;
-    md5.Add(data, size);
-    return md5.Hex();
-}
-
 bool List(const std::string& folder, const std::string& root, Lister lister, Folder* files, std::string* error) {
     *files = Folder{};
     struct stat info {};
@@ -190,16 +202,16 @@ bool List(const std::string& folder, const std::string& root, Lister lister, Fol
 
 bool Hash(const Folder& files, std::string* hash, std::string* error) {
     std::vector<std::pair<std::string, std::string>> lines;
+    lines.reserve(files.files.size());
     for (const auto& [name, path] : files.files) {
         std::string md5;
         if (!FileMd5(path, &md5)) {
             *error = "Cannot read " + path;
             return false;
         }
-        lines.emplace_back(name, md5);
+        lines.emplace_back(name, std::move(md5));
     }
-    *hash = ContentHash(std::move(lines));
-    return true;
+    return ContentHash(lines, hash, error); // List already sorted these by archive name.
 }
 
 bool Pack(const Folder& files, const std::string& path, std::string* error) {
@@ -235,11 +247,15 @@ bool HashZip(const std::string& path, std::string* hash, std::string* error) {
             return false;
         }
         lines.emplace_back(name, md5.Hex());
+        if (lines.back().second.empty()) {
+            *error = "Cannot hash " + name;
+            return false;
+        }
         return true;
     };
     if (!reader.ForEach(hash_file, error)) return false;
-    *hash = ContentHash(std::move(lines));
-    return true;
+    std::sort(lines.begin(), lines.end());
+    return ContentHash(lines, hash, error);
 }
 
 bool Unpack(const std::string& path, const std::string& folder, const std::string& root, std::string* error) {
@@ -269,21 +285,29 @@ bool Unpack(const std::string& path, const std::string& folder, const std::strin
     if (!reader.ForEach(collect, error)) return false;
     // The title's folder as the only thing at its top: its contents are the save data. A zip
     // whose save data is one folder of the game's own (no title folder) keeps it.
-    using FileNames::Lower;
-    std::string top;
-    bool one_top = !items.empty() && !root.empty();
-    for (const Item& item : items) {
-        const std::string first = item.place.substr(0, item.place.find('/'));
-        const bool inside = item.place.find('/') != std::string::npos || item.folder;
-        if (!inside || Lower(first) != Lower(root)) {
-            one_top = false;
-            break;
+    const auto lower_root = FileNames::Lower(root);
+    const bool one_top = !root.empty() && std::all_of(items.begin(), items.end(), [&](const Item& item) {
+        const auto slash = item.place.find('/');
+        return (slash != std::string::npos || item.folder) &&
+               FileNames::Lower(item.place.substr(0, slash)) == lower_root;
+    });
+    // Validate the actual destinations after stripping the title directory
+    // and skipping JKSV metadata. A metadata-only zip must never replace a save.
+    std::set<std::string_view> files;
+    for (Item& item : items) {
+        if (one_top) {
+            const auto slash = item.place.find('/');
+            if (slash == std::string::npos) item.place.clear();
+            else item.place.erase(0, slash + 1);
+        } else if (item.place == ".nx_save_meta.bin") {
+            item.place.clear();
         }
-        top = first;
+        if (!item.folder && !item.place.empty() && !files.insert(item.place).second) {
+            *error = "The save data's zip repeats " + item.place;
+            return false;
+        }
     }
-    // A zip without a file is not save data: unpacked, it would put an empty folder in the place
-    // of the console's own.
-    if (std::none_of(items.begin(), items.end(), [](const Item& item) { return !item.folder; })) {
+    if (files.empty()) {
         *error = "The save data's zip has no files";
         return false;
     }
@@ -298,13 +322,8 @@ bool Unpack(const std::string& path, const std::string& folder, const std::strin
         return false;
     }
     for (const Item& item : items) {
-        std::string place = item.place;
-        if (one_top) {
-            if (place == top) continue;
-            place = place.substr(top.size() + 1);
-        } else if (place == ".nx_save_meta.bin") {
-            continue; // JKSV's own, not the game's
-        }
+        const std::string& place = item.place;
+        if (place.empty()) continue;
         const std::string target = folder + "/" + place;
         if (item.folder) {
             std::filesystem::create_directories(target, ignored);
