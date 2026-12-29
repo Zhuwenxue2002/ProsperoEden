@@ -10,7 +10,8 @@ cd "$work"
 json=$(python3 -B "$root/tools/deps.py" path nlohmann-json)
 cc -c "$root"/third_party/miniz/{miniz,miniz_tdef,miniz_tinfl,miniz_zip}.c
 sources=(
-    "$root"/tools/ci/check-{storage,save-sync,catalog,directory,cover,romm,remote}.cpp
+    "$root"/tools/ci/check-{storage,save-sync,catalog,directory,cover,romm,remote,haptics}.cpp
+    "$root/headless/pad_haptics.cpp"
     "$root"/headless/remote/{save_backup,save_archive,catalog,catalog_cache,save_sync,download_files}.cpp
     "$root"/headless/remote/{remote,ftp,stream_check}.cpp
     "$root"/headless/remote/romm/{romm_client,romm_saves}.cpp

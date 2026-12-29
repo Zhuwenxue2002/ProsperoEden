@@ -43,15 +43,7 @@ public:
     bool IsVibrationEnabled(const PadIdentifier&) override { return true; }
     // Per-player DualSense levels when changed: motor bytes plus the perceptual amplitudes
     // (same curve) and HD frequencies the audio-haptics path plays.
-    struct Rumble {
-        u8 large = 0;
-        u8 small = 0;
-        float large_amplitude = 0.0f;
-        float small_amplitude = 0.0f;
-        float large_hz = 55.0f;
-        float small_hz = 190.0f;
-    };
-    bool TakeRumble(std::size_t player, Rumble& rumble);
+    bool TakeRumble(std::size_t player, HapticLevels& levels);
 private:
     PadIdentifier Identifier(std::size_t player) const;
     struct Sides {

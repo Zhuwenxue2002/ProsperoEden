@@ -87,7 +87,7 @@ void PadEngine::SetMotionAtRest(std::size_t player) {
 Common::Input::DriverResult PadEngine::SetVibration(const PadIdentifier& identifier,
                                                     const Common::Input::VibrationStatus& vibration) {
     // The handheld controller (index 8) is played on player 1's DualSense.
-    const std::size_t player = identifier.port == 8 ? 0 : identifier.port;
+    const std::size_t player = identifier.port == kHandheld ? 0 : identifier.port;
     if (player >= kPlayers) return Common::Input::DriverResult::InvalidParameters;
     std::scoped_lock lock(rumble_mutex);
     auto& sides = rumble[player];
@@ -95,41 +95,36 @@ Common::Input::DriverResult PadEngine::SetVibration(const PadIdentifier& identif
     sides.changed = true;
     return Common::Input::DriverResult::Success;
 }
-bool PadEngine::TakeRumble(std::size_t player, Rumble& out) {
+bool PadEngine::TakeRumble(std::size_t player, HapticLevels& out) {
     if (player >= kPlayers) return false;
-    std::scoped_lock lock(rumble_mutex);
-    auto& sides = rumble[player];
-    if (!sides.changed) return false;
-    sides.changed = false;
+    Sides sides;
+    {
+        std::scoped_lock lock(rumble_mutex);
+        if (!rumble[player].changed) return false;
+        sides = rumble[player];
+        rumble[player].changed = false;
+    }
     // Both routes share the perceptual amplitude curve of Eden's SDL driver, which lifts the
     // middle of the range where human intensity perception compresses it, so falling back
     // does not change the feel. Each band follows the side that asks for more of it after
     // the curve (ties go to the left).
     const auto curve = [](float amplitude, Common::Input::VibrationAmplificationType type) {
         const float factor = type == Common::Input::VibrationAmplificationType::Linear ? 0.5f : 0.35f;
+        if (!std::isfinite(amplitude)) return 0.0f;
         amplitude = std::clamp(amplitude, 0.0f, 1.0f);
         return (amplitude + std::pow(amplitude, factor)) * 0.5f;
     };
-    const auto level = [&](float amplitude, Common::Input::VibrationAmplificationType type) {
-        return static_cast<u8>(std::lround(curve(amplitude, type) * 255.0f));
+    using Vibration = Common::Input::VibrationStatus;
+    const auto pick = [&](float Vibration::*amplitude, float Vibration::*frequency,
+                          float& strength, float& hz, std::uint8_t& motor) {
+        const float left = curve(sides.left.*amplitude, sides.left.type);
+        const float right = curve(sides.right.*amplitude, sides.right.type);
+        strength = std::max(left, right);
+        hz = (right > left ? sides.right : sides.left).*frequency;
+        motor = static_cast<std::uint8_t>(std::lround(strength * 255.0f));
     };
-    out.large = std::max(level(sides.left.low_amplitude, sides.left.type),
-                         level(sides.right.low_amplitude, sides.right.type));
-    out.small = std::max(level(sides.left.high_amplitude, sides.left.type),
-                         level(sides.right.high_amplitude, sides.right.type));
-    const auto pick = [&](const Common::Input::VibrationStatus& left,
-                          const Common::Input::VibrationStatus& right, float Common::Input::VibrationStatus::*amplitude,
-                          float Common::Input::VibrationStatus::*frequency, float& out_amplitude, float& out_hz) {
-        const float left_curved = curve(left.*amplitude, left.type);
-        const float right_curved = curve(right.*amplitude, right.type);
-        const auto& winner = right_curved > left_curved ? right : left;
-        out_amplitude = std::max(left_curved, right_curved);
-        out_hz = winner.*frequency;
-    };
-    pick(sides.left, sides.right, &Common::Input::VibrationStatus::low_amplitude,
-         &Common::Input::VibrationStatus::low_frequency, out.large_amplitude, out.large_hz);
-    pick(sides.left, sides.right, &Common::Input::VibrationStatus::high_amplitude,
-         &Common::Input::VibrationStatus::high_frequency, out.small_amplitude, out.small_hz);
+    pick(&Vibration::low_amplitude, &Vibration::low_frequency, out.large_amplitude, out.large_hz, out.large);
+    pick(&Vibration::high_amplitude, &Vibration::high_frequency, out.small_amplitude, out.small_hz, out.small);
     return true;
 }
 
@@ -183,11 +178,10 @@ void Pad::OpenSlot(std::size_t player, int user) {
     // than silently treating every click as the left half.
     if (slots[player].touch_width == 0) touch_split_unknown = true;
     slots[player].haptics = std::make_unique<HapticStream>();
-    const bool haptics = slots[player].haptics->Ensure(user, handle);
-    const auto haptic_stats = slots[player].haptics->GetStats();
+    const auto haptic_stats = slots[player].haptics->Ensure(user, handle);
     slots[player].last_haptic_stats = haptic_stats;
     LOG_INFO(Input, "EDEN_PAD_HAPTICS player={} route={} port={} format={}", player + 1,
-             haptics ? "pcm" : "motors", haptic_stats.port,
+             haptic_stats.Active() ? "pcm" : "motors", haptic_stats.port,
              haptic_stats.float_format ? "f32" : "s16");
     const int vibration_mode = haptic_stats.vibration_mode;
     // Motion reports are on by default; failures only lose the feature.
@@ -284,14 +278,8 @@ bool Pad::Poll() {
     for (std::size_t player = 0; player < kMaxPlayers; ++player) {
         const int handle = slots[player].handle;
         if (handle < 0) continue;
-        PadEngine::Rumble rumble;
-        if (engine->TakeRumble(player, rumble)) {
-            const HapticLevels levels{.large = rumble.large,
-                                      .small = rumble.small,
-                                      .large_amplitude = rumble.large_amplitude,
-                                      .small_amplitude = rumble.small_amplitude,
-                                      .large_hz = rumble.large_hz,
-                                      .small_hz = rumble.small_hz};
+        HapticLevels levels;
+        if (engine->TakeRumble(player, levels)) {
             const int result = slots[player].haptics->Submit(levels);
             ++rumble_updates;
             if (result < 0) { ++rumble_errors; rumble_last_error = result; }
@@ -311,13 +299,12 @@ bool Pad::Poll() {
             circle_samples += ps5::pad::is_usable(samples[i]) && (samples[i].buttons & ps5::pad::kButtonCircle);
         }
         Consume(player, {samples.data(), static_cast<std::size_t>(count)});
-        slots[player].haptics->RetryTick();
-        const auto haptic_stats = slots[player].haptics->GetStats();
+        const auto haptic_stats = slots[player].haptics->Ensure(slots[player].user, handle);
         auto& last_haptic_stats = slots[player].last_haptic_stats;
         if (haptic_stats.fallbacks != last_haptic_stats.fallbacks)
             LOG_INFO(Input, "EDEN_PAD_HAPTIC_FALLBACK player={} outputs={} errors={}", player + 1,
                      haptic_stats.outputs, haptic_stats.output_errors);
-        if (haptic_stats.active && !last_haptic_stats.active)
+        if (haptic_stats.Active() && !last_haptic_stats.Active())
             LOG_INFO(Input, "EDEN_PAD_HAPTICS player={} route=pcm port={} format={}", player + 1,
                      haptic_stats.port, haptic_stats.float_format ? "f32" : "s16");
         last_haptic_stats = haptic_stats;
