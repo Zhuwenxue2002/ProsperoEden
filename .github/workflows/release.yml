@@ -128,9 +128,6 @@ jobs:
       - name: Fetch dependencies
         run: make deps
 
-      - name: Check storage, catalog, artwork and session settings
-        run: bash tools/ci/check-storage.sh
-
       # After `make deps`: a restored RADV folder would otherwise stand in for the git checkout
       # it lives in, and deps.py would not fetch that checkout. With the driver go the Payload
       # SDK and zlib its build sets up beside it: the final link takes libraries from that SDK.
@@ -167,6 +164,9 @@ jobs:
           else
             echo "::notice title=ccache::No snapshot to start from; this run compiles everything."
           fi
+
+      - name: Check PE storage, remote services, artwork, settings and haptics
+        run: bash tools/ci/check-pe.sh
 
       - name: Build and package
         id: build

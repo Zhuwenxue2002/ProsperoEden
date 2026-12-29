@@ -161,6 +161,10 @@ cache). It builds with as many jobs as the runner has cores (`JOBS` and `RADV_BU
 for RADV, whose build otherwise runs 24).
 
 The workflow caches downloads, ccache, the PS5 FFmpeg installation and RADV with its SDK.
+Before cross-compilation, [the runner checks](../tools/ci/check-pe.sh) exercise PE file
+operations, settings, remote services, artwork and haptics with temporary data and simulated
+devices. Their objects use a separate ccache namespace. The release step resets the statistics
+so the reported hit rate covers only the release build.
 The FFmpeg key includes the source and boilerplate pins, build script, compiler wrapper,
 Clang and NASM versions. Preparation checks the completion marker, static libraries
 and codec header. On a miss it builds directly from the pinned source in `.deps`.
