@@ -3,6 +3,7 @@
 #include "save_sync.h"
 
 #include "file_names.h"
+#include "remote/save_backup.h"
 #include "remote/backends.h"
 #include "storage_io.h"
 #include "remote/json_fields.h"
@@ -10,7 +11,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -20,9 +20,6 @@ namespace Eden::Remote {
 namespace {
 
 namespace fs = std::filesystem;
-
-// The backups of a game's replaced save data that are kept.
-constexpr std::size_t kBackups = 3;
 
 SyncResult Result(SyncOutcome outcome, std::string message = {}, const std::string& user = {}) {
     SyncResult result;
@@ -80,93 +77,14 @@ void KeepSynced(const std::string& folder, const std::string& server, const std:
     (void)Storage::Replace(folder + "/synced.json", synced.dump(2) + "\n");
 }
 
-// Where a replacement that is under way says which backup holds the console's save data
-// (Replace): beside the backups, removed once the new save data is in place.
-std::string ReplacingNote(const SyncPlaces& places, const std::string& title) {
-    return places.backups + "/" + title + ".replacing";
-}
-
-// A replacement that did not end (the app was closed or the console lost power between moving the
-// console's save data away and putting the new one in): the save data goes back to its place.
-// Without this the game would start as new, and that new save data would be the one synced.
-void Recover(const SyncPlaces& places, const std::string& title) {
-    const std::string note = ReplacingNote(places, title);
-    std::string backup;
-    {
-        std::ifstream in(note);
-        if (!in) return;
-        std::getline(in, backup);
-    }
-    std::error_code status;
-    if (!backup.empty() && !fs::exists(places.save, status) && fs::exists(backup, status) &&
-        std::rename(backup.c_str(), places.save.c_str()) == 0)
-        std::fprintf(stderr, "[ProsperoEden] save sync: a replacement of %s did not end; the console's save data is back in its place\n", title.c_str());
-    (void)std::remove(note.c_str());
-}
-
-// The store's copy, unpacked, in place of the console's; the console's goes to the backups first
-// and comes back when the new one cannot be put in place.
+// Unpack beside the destination, then swap complete folders.
 bool Replace(const std::string& zip, const SyncPlaces& places, const std::string& title, std::string* error) {
-    Recover(places, title);
     const std::string incoming = places.save + ".incoming";
     Remove(incoming);
-    if (!SaveArchive::Unpack(zip, incoming, title, error)) {
-        Remove(incoming);
-        return false;
-    }
-    std::error_code status;
-    const bool had = fs::exists(places.save, status);
-    std::string backup;
-    if (had) {
-        char stamp[32];
-        const std::time_t now = std::time(nullptr);
-        std::tm utc{};
-        gmtime_r(&now, &utc);
-        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &utc);
-        const std::string folder = places.backups + "/" + title;
-        // A backup of the same second keeps its name: this one gets another.
-        backup = folder + "/" + stamp;
-        for (int n = 2; fs::exists(backup, status); ++n) backup = folder + "/" + stamp + "-" + std::to_string(n);
-        std::error_code made;
-        fs::create_directories(folder, made);
-        // Which backup it is, written down before the save data leaves its place (Recover).
-        if (made || !Storage::Replace(ReplacingNote(places, title), backup + "\n") ||
-            std::rename(places.save.c_str(), backup.c_str()) != 0) {
-            (void)std::remove(ReplacingNote(places, title).c_str());
-            Remove(incoming);
-            *error = "Cannot move the console's save data to " + backup;
-            return false;
-        }
-    } else {
-        std::error_code made;
-        fs::create_directories(fs::path(places.save).parent_path(), made);
-    }
-    if (std::rename(incoming.c_str(), places.save.c_str()) != 0) {
-        const bool back = !had || std::rename(backup.c_str(), places.save.c_str()) == 0;
-        if (back) (void)std::remove(ReplacingNote(places, title).c_str());
-        Remove(incoming);
-        *error = back ? "Cannot put the save data in place" :
-                        "Cannot put the save data in place; the console's own is in " + backup;
-        return false;
-    }
-    (void)std::remove(ReplacingNote(places, title).c_str());
-    if (had) {
-        // Older backups go only now that the new save data is in place. The newest few stay, by
-        // when they were made (not by their names: the console's clock may have been set back
-        // since). This one is the newest whatever its name.
-        const std::string folder = places.backups + "/" + title;
-        fs::last_write_time(backup, fs::file_time_type::clock::now(), status);
-        std::vector<std::string> names;
-        if (places.lister(folder, &names)) {
-            std::vector<std::pair<fs::file_time_type, std::string>> kept;
-            for (const std::string& name : names)
-                if (folder + "/" + name != backup) kept.emplace_back(fs::last_write_time(folder + "/" + name, status), name);
-            std::sort(kept.begin(), kept.end());
-            for (std::size_t index = 0; index + kBackups < kept.size() + 1; ++index)
-                Remove(folder + "/" + kept[index].second);
-        }
-    }
-    return true;
+    if (SaveArchive::Unpack(zip, incoming, title, error) &&
+        SaveBackup::Install(incoming, places, title, error)) return true;
+    Remove(incoming);
+    return false;
 }
 
 } // namespace
@@ -179,6 +97,9 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
                         const SyncPlaces& places, const SyncChooser& choose, const Stopped& stopped) {
     if (game.title_id == 0) return Failed("The game's title ID is not known");
     std::string error;
+    // An offline server must not prevent recovery of a local save.
+    const std::string title = TitleFolder(game.title_id);
+    if (!SaveBackup::Recover(places, title, &error)) return Failed(error);
     std::unique_ptr<SaveStore> store = MakeSaveStore(type, settings, places.store, &error);
     if (!store) return Failed(error);
     if (!store->prepare(stopped, &error)) {
@@ -202,9 +123,6 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     }
     if (found == nullptr) return Result(SyncOutcome::no_game, {}, user);
 
-    // The console's save data, packed; put back first when a replacement did not end.
-    const std::string title = TitleFolder(game.title_id);
-    Recover(places, title);
     SaveArchive::Folder folder;
     if (!SaveArchive::List(places.save, title, places.lister, &folder, &error)) return Failed(error, user);
     std::error_code made;

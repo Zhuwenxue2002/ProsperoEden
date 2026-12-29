@@ -76,6 +76,7 @@ if(EDEN_PS5_OPENGL)
         "${EDEN_PORT_DIR}/remote/ftp.cpp"
         "${EDEN_PORT_DIR}/remote/stream_check.cpp"
         "${EDEN_PORT_DIR}/remote/save_archive.cpp"
+        "${EDEN_PORT_DIR}/remote/save_backup.cpp"
         "${EDEN_PORT_DIR}/remote/save_sync.cpp"
         "${EDEN_PORT_DIR}/remote/romm/romm_client.cpp"
         "${EDEN_PORT_DIR}/remote/romm/romm_saves.cpp"
