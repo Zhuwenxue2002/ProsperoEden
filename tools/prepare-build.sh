@@ -10,17 +10,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 step() { echo "== $*"; }
 
-# Thousands of small files: keep the build cache on a native Linux filesystem, one per checkout.
-cache_parent="${XDG_CACHE_HOME:-$HOME/.cache}"
-if [[ ! -f .local/headless-cache ]] || [[ ! -d "$(cat .local/headless-cache)" ]]; then
-    scratch="$cache_parent/ps5-eden-headless.$(printf '%s' "$root" | sha256sum | cut -c1-12)"
-    mkdir -p .local "$scratch"
-    printf '%s\n' "$root" > "$scratch/owner"
-    printf '%s\n' "$scratch" > .local/headless-cache
-fi
-scratch=$(cat .local/headless-cache)
-[[ "$(cat "$scratch/owner")" == "$root" ]] || { echo "Build cache $scratch belongs to another checkout" >&2; exit 1; }
-
+scratch=$(bash tools/prepare-cache.sh)
 eden="$scratch/source"
 eden_commit=$(python3 tools/deps.py pin eden)
 eden_saved=$(python3 tools/deps.py pin eden save)
@@ -43,12 +33,6 @@ printf '%s\n' 'ps5-headless' > "$eden/GIT-REFSPEC"
 # build calls the same helper, so a clean cache cannot build an unpatched tree.
 step "Eden patches"
 bash tools/apply-eden-patches.sh "$eden" "$eden_archive"
-# Optional: seed Eden's package cache from another checkout's (CI reuses a development cache).
-if [[ -n ${EDEN_CPM_CACHE_SEED:-} && ! -d $eden/.cache/cpm ]]; then
-    step "Eden package cache from $EDEN_CPM_CACHE_SEED"
-    mkdir -p "$eden/.cache"
-    cp -a "$EDEN_CPM_CACHE_SEED" "$eden/.cache/cpm"
-fi
 # The FFmpeg source Eden pins, where Eden's package cache keeps it.
 ffmpeg_source="$eden/.cache/cpm/ffmpeg/946fcce07b"
 if [[ ! -f $ffmpeg_source/configure ]]; then
@@ -63,7 +47,7 @@ if [[ ! -f $scratch/sdk/.complete ]]; then
     cp -a ../ps5-native-app-boilerplate/.deps/native/ps5-payload-sdk/target "$scratch/sdk/"
     touch "$scratch/sdk/.complete"
 fi
-if [[ ! -f $scratch/ffmpeg-native/install/lib/libavcodec.a ]]; then
+if [[ ! -f $scratch/ffmpeg-native/install/.complete ]]; then
     step "FFmpeg for the PS5"
     bash tools/build-headless-ffmpeg.sh
 fi

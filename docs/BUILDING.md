@@ -150,7 +150,7 @@ crashes on request, to try it on a console: write `segv`, `thread`, `abort` or `
 
 ## Release workflow
 
-`.github/workflows/release.yml` runs `tools/ci/build-release.sh` (`make release`) on a
+`.github/workflows/release.yml` runs `make release` on a
 GitHub-hosted runner (`ubuntu-24.04`), without a container. Ubuntu 24.04 lacks part of what the
 build needs, so `tools/ci/setup-ubuntu-24.04.sh` installs the packages in
 `tools/ci/ubuntu-24.04-packages.txt` with LLVM 21 from apt.llvm.org (the same LLVM versions as a
@@ -160,10 +160,11 @@ runner image carries (.NET, Android, GHC, parts of the tool cache) for
 disk space, and builds with as many jobs as the runner has cores (`JOBS`, and `RADV_BUILD_JOBS`
 for RADV, whose build otherwise runs 24).
 
-The workflow caches downloads, ccache and the RADV driver with its SDK. The RADV cache
-key covers the dependency pins, WSI script and build tools. After restore, `make prepare`
-checks Mesa and the patch receipts, including shared helpers and WSI `.inc` files. A
-change outside the cache key may cause repeated rebuilds until the key changes.
+The workflow caches downloads, ccache, the PS5 FFmpeg installation and RADV with its SDK.
+The FFmpeg key includes the source and boilerplate pins, build script, compiler wrapper,
+Clang and NASM versions. Only a completed installation is reused. The RADV key covers
+the dependency manifest, build tools, isolation script and all patch inputs in PE.
+After restore, `make prepare` still checks Mesa and the patch receipts.
 When the build step reaches its 315-minute limit, the workflow still tries to save
 ccache for the next run. If no ccache is restored, it looks for `ccache-u24.tar` on the
 `build-cache` release. A manual run on `main` with “snapshot” selected supplies the

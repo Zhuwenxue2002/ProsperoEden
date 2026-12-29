@@ -21,7 +21,7 @@
 | 渲染与后处理 | [video](../headless/cmake/video.cmake) 按条件引入 [Vulkan](../headless/vulkan.cmake) 和 [ReShade](../headless/cmake/reshade.cmake)。Vulkan 派生从 [prepare-vulkan-port.py](../tools/prepare-vulkan-port.py) 进入 [vulkan_port](../tools/vulkan_port/) |
 | 联机和平台差异 | [multiplayer_packets](../headless/multiplayer_packets.cmake) 先派生联机代码。[platform](../headless/cmake/platform.cmake) 在 PS5 路径继续处理其中的 `socket_network.cpp` 和 `network_interface.cpp`，并选择可执行目标 |
 | 前端与配置 | [frontend](../headless/cmake/frontend.cmake)、[launcher](../headless/cmake/launcher.cmake) 组装前端。[settings_store.h](../headless/settings_store.h) 保留配置入口，[document.h](../headless/settings/document.h) 管读写、迁移和用户隔离，[choices.h](../headless/settings/choices.h) 管选项映射，[library.h](../headless/settings/library.h) 管最近游戏、目录、模组和金手指 |
-| RADV 补丁和缓存 | [radv_patches.py](../tools/radv_patches.py) 统一保存补丁顺序和构建标记。WSI 先恢复部分 Mesa 源文件，其他补丁随后应用。恢复缓存后仍核对 Mesa 和补丁摘要。只改了 [Release 缓存键](../.github/workflows/release.yml) 未覆盖的输入时，多次构建可能重复重建驱动 |
+| RADV 补丁和缓存 | [radv_patches.py](../tools/radv_patches.py) 统一保存补丁顺序和构建标记。WSI 先恢复部分 Mesa 源文件，其他补丁随后应用。恢复缓存后仍核对 Mesa 和补丁摘要。新增补丁输入时同步核对 [Release 缓存键](../.github/workflows/release.yml)，保存时沿用恢复步骤生成的键 |
 
 ## 审查一次源码派生
 

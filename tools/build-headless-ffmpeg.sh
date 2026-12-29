@@ -22,3 +22,4 @@ bash "$source/configure" --prefix="$scratch/ffmpeg-native/install" \
     --enable-pthreads --disable-shared --enable-static
 make -j"${EDEN_BUILD_JOBS:-$(nproc)}"
 make install
+touch "$scratch/ffmpeg-native/install/.complete"
