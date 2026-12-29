@@ -168,7 +168,11 @@ struct RuntimeLauncher::Impl {
     bool updates_page{}, rollback_confirmation{}, auto_checked{}, commit_started{}, replacement_seen{}, recovery_attempted{};
     float updates_poll{};
     Json updates_status = {{"phase", "idle"}};
+    // The built-in launcher edits this snapshot directly, including on
+    // profile changes. The script API also sees those changes on a switch.
     Preferences cached_preferences;
+    LibraryScan scan;
+    bool scan_again{};
     std::map<std::string, std::pair<float,Json>> query_cache;
     Json query_result;
     Services& services; Textures& covers; Fonts fonts; gfx::GlBatch& batch; audio::Mixer* mixer;
@@ -177,16 +181,21 @@ struct RuntimeLauncher::Impl {
     std::unique_ptr<Launcher> builtin; std::unique_ptr<Pack> pack;
     // Mixer clip references remain valid until the frontend has stopped its audio thread.
     std::vector<std::unique_ptr<Pack>> retired;
-    std::vector<Json> installed; RuntimeCatalog catalog; std::future<std::vector<Game>> scan;
+    std::vector<Json> installed;
+    RuntimeCatalog catalog;
     std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
     std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
     LaunchSync launch_sync{services};
     std::string launch_profile;
     bool first_start{}, picker{}, exit_update{};
-    int picker_row{}, draw_commands{}; float time{}, poll{}, catalog_poll{}; std::uint64_t source_generation{}; gfx::DrawList* drawing{};
-    Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
-        : cached_preferences(s.preferences()), services(s), covers(t), fonts(f), batch(b), mixer(m), data_root(std::move(root)), first_start(first) {
+    int picker_row{}, draw_commands{};
+    float time{}, poll{}, catalog_poll{};
+    gfx::DrawList* drawing{};
+    Impl(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, Preferences initial,
+         std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
+        : cached_preferences(std::move(initial)), services(s), covers(t), fonts(f), batch(b), mixer(m),
+          data_root(std::move(root)), first_start(first) {
         configure_font=std::move(configure);
         auto version=s.version(); if(version.starts_with("v")) version.erase(0,1);
         launcher_updates::Host host; host.version=version; host.capabilities=kCapabilities;
@@ -205,7 +214,14 @@ struct RuntimeLauncher::Impl {
         if (auto* found = catalog.find(file)) return *found;
         throw std::runtime_error("Game is no longer in the library");
     }
-    void refresh() { if (!scan.valid()) scan = std::async(std::launch::async, [&] { return services.games(); }); }
+    void refresh() {
+        if (scan.pending()) {
+            scan_again = true;
+            return;
+        }
+        scan_again = false;
+        scan.start(services, services.sources().generation);
+    }
     void discover() {
         installed.clear(); discovery_error.clear(); const auto root = data_root + "/launchers";
         std::string details;
@@ -452,7 +468,11 @@ struct RuntimeLauncher::Impl {
         try {
             query_cache.clear();
             std::unique_ptr<Pack> candidate;
-            if (id != "builtin") candidate = load_pack(id);
+            if (id != "builtin") {
+                // The pack may query the library from its init callback.
+                if (catalog.empty() && !scan.pending()) refresh();
+                candidate = load_pack(id);
+            }
             if (save && !write_json(data_root + "/config/launcher.json", {{"schema", 1}, {"selected", id}}))
                 throw std::runtime_error("Could not save launcher selection");
 
@@ -469,11 +489,10 @@ struct RuntimeLauncher::Impl {
             next_id.clear();
             if (pack) {
                 pack->live = true;
-                if (catalog.empty()) refresh();
             } else {
-                catalog.release_cached_views();
-                use_theme(services.preferences().theme);
-                builtin = std::make_unique<Launcher>(services, covers, fonts, first_start);
+                catalog = {};
+                scan_again = false;
+                builtin = std::make_unique<Launcher>(services, covers, fonts, first_start, cached_preferences, scan);
                 if (offer.is_object() && offer.contains("version")) builtin->accept_update_offer(offer.get<UpdateOffer>());
             }
             if (save) {
@@ -497,7 +516,7 @@ struct RuntimeLauncher::Impl {
         launch = {{"stage","idle"}}; next_id.clear(); select("builtin",false);
     }
     const Json& query_cached(Pack& p, const std::string& name, const Json& args) {
-        if (name == "library") return catalog.snapshot(scan.valid());
+        if (name == "library") return catalog.snapshot(scan.pending());
         if (name == "translate" || name == "state" || name == "measure" || name == "status" ||
             name == "launchers" || name == "launcher_updates") {
             query_result = query(p, name, args);
@@ -1104,24 +1123,22 @@ struct RuntimeLauncher::Impl {
         text(std::string{tr(faces[binding[0]])}+": "+tr("Confirm")+"    "+tr(faces[binding[1]])+": "+tr("Back")+" / "+tr("Cancel")+"    "+tr(faces[binding[2]])+": "+tr("Rollback")+"    "+tr(faces[binding[3]])+": "+tr("Check")+"    "+tr("Options")+": "+tr("Automatic checks"),1000,22);
     }
     void poll_workers() {
-        if (pack && catalog_poll >= 2.0f) {
+        if (pack && catalog_poll >= 2.0f && !scan.pending()) {
             catalog_poll = 0;
-            const auto sources = services.sources();
-            if (sources.generation != source_generation) {
-                source_generation = sources.generation;
-                refresh();
-            }
+            const auto generation = services.sources().generation;
+            if (generation != scan.generation()) scan.start(services, generation);
         }
 
         const auto ready = [](const auto& task) {
             return task.valid() && task.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
         };
-        if (ready(scan)) {
+        if (pack && scan.pending()) {
             try {
-                catalog.replace(scan.get());
+                if (auto games = scan.take()) catalog.replace(std::move(*games));
             } catch (const std::exception& error) {
                 last_error = error.what();
             }
+            if (!scan.pending() && scan_again) refresh();
         }
         if (ready(directory)) {
             try {
@@ -1161,7 +1178,7 @@ struct RuntimeLauncher::Impl {
         const bool poll_services = poll >= 0.25f;
         if (poll_services) {
             poll = 0;
-            cached_preferences = services.preferences();
+            if (pack) cached_preferences = services.preferences();
         }
         const auto& prefs = cached_preferences;
         look() = {prefs.large_text, prefs.high_contrast, prefs.reduce_motion};
@@ -1200,7 +1217,7 @@ struct RuntimeLauncher::Impl {
                 list.bordered_rect(r,12,i==picker_row?t.row_focus:t.row,i==picker_row?2:0,t.accent);
                 list.text(*fonts.font,fonts.texture,i==0?tr("Built-in launcher"):installed[i-1].value("name",""),300,r.y+52,{28,t.text}); }
             constexpr const char* faces[]{"Cross", "Circle", "Square", "Triangle"};
-            const auto binding=services.preferences().menu_bind;
+            const auto& binding = cached_preferences.menu_bind;
             const auto hints=std::string{tr(faces[binding[0]])}+": "+tr("Select")+"     "+tr(faces[binding[1]])+": "+tr("Back")+"     "+tr(faces[binding[3]])+": "+tr("Updates");
             list.text(*fonts.font,fonts.texture,hints,260,1000,{24,t.meta});
             const auto& error = last_error.empty() ? discovery_error : last_error;
@@ -1209,9 +1226,13 @@ struct RuntimeLauncher::Impl {
     }
 };
 
-RuntimeLauncher::RuntimeLauncher(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first, std::string root, audio::Mixer* m, std::function<void(gfx::Font&)> configure)
-    : impl_(std::make_unique<Impl>(s,t,f,b,first,std::move(root),m,std::move(configure))) {
-    auto& h=*impl_; h.discover(); h.refresh(); std::string selected="builtin";
+RuntimeLauncher::RuntimeLauncher(Services& s, Textures& t, const Fonts& f, gfx::GlBatch& b, bool first,
+                                 Preferences initial, std::string root, audio::Mixer* m,
+                                 std::function<void(gfx::Font&)> configure)
+    : impl_(std::make_unique<Impl>(s,t,f,b,first,std::move(initial),std::move(root),m,std::move(configure))) {
+    auto& h = *impl_;
+    h.discover();
+    std::string selected = "builtin";
     try { selected=read_json(h.data_root+"/config/launcher.json").value("selected","builtin"); }catch(...){}
     if(!h.last_error.empty()) selected="builtin";
     struct stat safe{}; if(stat((h.data_root+"/config/force-builtin-launcher").c_str(),&safe)==0) selected="builtin";
@@ -1226,7 +1247,17 @@ void RuntimeLauncher::press(Key key) {
         } else h.press_updates(menu_key_for(key,h.cached_preferences.menu_bind));
         return;
     }
-    if(h.picker) { key=menu_key_for(key,h.services.preferences().menu_bind); if(key==Key::circle) h.picker=false; else if(key==Key::up || key==Key::down) h.picker_row=std::clamp(h.picker_row+(key==Key::down?1:-1),0,static_cast<int>(h.installed.size())); else if(key==Key::triangle && h.picker_row>0) h.open_updates(h.installed[h.picker_row-1].at("id").get<std::string>()); else if(key==Key::cross) h.select(h.picker_row==0?"builtin":h.installed[h.picker_row-1].at("id").get<std::string>()); return; }
+    if (h.picker) {
+        key = menu_key_for(key, h.cached_preferences.menu_bind);
+        if (key == Key::circle) h.picker = false;
+        else if (key == Key::up || key == Key::down)
+            h.picker_row = std::clamp(h.picker_row + (key == Key::down ? 1 : -1), 0, static_cast<int>(h.installed.size()));
+        else if (key == Key::triangle && h.picker_row > 0)
+            h.open_updates(h.installed[h.picker_row - 1].at("id").get<std::string>());
+        else if (key == Key::cross)
+            h.select(h.picker_row == 0 ? "builtin" : h.installed[h.picker_row - 1].at("id").get<std::string>());
+        return;
+    }
     if(h.pack) { if(!h.call(*h.pack,"input",{{"key",key_name(key)}})) h.fallback(); }
     else if(h.builtin) { h.builtin->press(key); if(h.builtin->take_launcher_picker()) open_picker(); }
 }

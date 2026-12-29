@@ -331,14 +331,15 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         EdenServices services(launch_error, rooms);
         // The launcher's own language: Settings > Appearance > Menu language, else language.txt,
         // else the console's (pe/ui/menu_languages.hpp).
-        const int preferred_language = services.preferences().menu_language;
+        auto preferences = services.preferences();
+        const int preferred_language = preferences.menu_language;
         ApplyInitialLanguage(font, preferred_language);
         std::uint32_t font_texture = batch.create_font_texture(font);
         const pe::ui::Fonts fonts{&font, font_texture};
         pe::ui::Textures textures(batch, services);
         // The look the player chose names the artwork (pe/ui/theme.hpp).
-        pe::ui::use_theme(services.preferences().theme);
-        pe::ui::use_accent(services.preferences().accent);
+        pe::ui::use_theme(preferences.theme);
+        pe::ui::use_accent(preferences.accent);
         if (!textures.load_art(Eden::AppFile("ui")))
             Eden::Report("menu", "Launcher art is incomplete; check the app's ui/art folder");
         // The picture the console is showing now, for the opening.
@@ -366,7 +367,7 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         if (!input_ready) Eden::Report("menu failure", "The controller could not be opened");
         // Once per launch: is a newer release listed? The launcher shows the answer when it comes.
         Eden::UpdateNotice::Start();
-        auto& launcher = runtime.emplace(services, textures, fonts, batch, first_start, Eden::kDataDir,
+        auto& launcher = runtime.emplace(services, textures, fonts, batch, first_start, std::move(preferences), Eden::kDataDir,
                                          audio_ready ? mixer.get() : nullptr, ConfigurePackFont);
         int menu_volume = launcher.menu_volume();
         int applied_menu_language = preferred_language;

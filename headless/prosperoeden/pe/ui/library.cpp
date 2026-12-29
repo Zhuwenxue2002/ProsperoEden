@@ -8,11 +8,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
-#include <future>
 #include <string>
 #include <utility>
 
@@ -73,29 +71,10 @@ std::string changes_text(int changes)
 
 } // namespace
 
-void LibraryPage::start_scan(LibraryService &service)
-{
-    if (!scanning())
-        scan_ = std::async(std::launch::async, [&service] { return service.games(); });
-}
-
-void LibraryPage::wait_for_scan() const
-{
-    if (scanning())
-        scan_.wait();
-}
-
-std::optional<std::vector<Game>> LibraryPage::take_scan(bool wait)
-{
-    if (!scanning() || (!wait && scan_.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
-        return std::nullopt;
-    return scan_.get();
-}
-
 void Launcher::start_scan()
 {
     if (home_.info.setup_ready)
-        library_.start_scan(services_);
+        scan_.start(services_, remote_.sources.generation);
 }
 
 void LibraryPage::update(float dt, float cursor_spring)
@@ -141,7 +120,7 @@ void Launcher::finish_scan(bool wait)
 {
     try
     {
-        if (auto games = library_.take_scan(wait))
+        if (auto games = scan_.take(wait))
             apply_games(std::move(*games));
     }
     catch (const std::exception &error)
@@ -194,7 +173,7 @@ void Launcher::read_home()
 {
     // home() takes the metadata reader's lock, which a scan holds for its whole run: say the text
     // is stale and let the frame update read it once the scan is done, rather than stop the frame.
-    if (library_.scanning())
+    if (scan_.pending())
     {
         home_.text_stale = true;
         return;

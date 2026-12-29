@@ -65,14 +65,6 @@ struct LibraryPage
     void refresh_selection(SettingsService &settings, const Navigation &nav);
     void sync_grid(bool snap, const Navigation &nav);
     void update(float dt, float cursor_spring);
-
-    bool scanning() const { return scan_.valid(); }
-    void start_scan(LibraryService &service);
-    std::optional<std::vector<Game>> take_scan(bool wait);
-    void wait_for_scan() const;
-
-  private:
-    std::future<std::vector<Game>> scan_;
 };
 
 struct GamePage

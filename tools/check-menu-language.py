@@ -80,7 +80,7 @@ def main():
                           r"return \{[^}]*kAccentRowsShown\};", settings)):
         problems.append("the menu language list must open and animate with the scrolling settings dialogs")
     # read_home() waits for the metadata reader, which a scan holds: the frame must not call it.
-    if "home_.text_stale" not in launcher or "if (!library_.scanning())" not in launcher:
+    if "home_.text_stale" not in launcher or "if (!scan_.pending())" not in launcher:
         problems.append("launcher.cpp reads the home text while a scan can hold the metadata reader")
     library = (LAUNCHER / "pe/ui/library.cpp").read_text(encoding="utf-8")
     if "home_.text_stale = true;" not in library:

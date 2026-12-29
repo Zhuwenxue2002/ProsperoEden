@@ -265,7 +265,7 @@ void Launcher::poll_sources(float dt)
             say(fill(tr("{0} game lists could not be read."), {std::to_string(failed.size())}), true);
     }
     // The new list once the one being read is in.
-    if (remote_.rescan && library_.loaded && !library_.scanning())
+    if (remote_.rescan && library_.loaded && !scan_.pending())
     {
         remote_.rescan = false;
         start_scan();

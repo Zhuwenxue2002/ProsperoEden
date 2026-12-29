@@ -20,16 +20,19 @@ constexpr Rect kScreen{0.0f, 0.0f, 1920.0f, 1080.0f};
 
 } // namespace
 
-Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, bool first_start)
-    : services_(services), textures_(textures), fonts_(fonts), first_start_(first_start)
+Launcher::Launcher(Services &services, Textures &textures, const Fonts &fonts, bool first_start,
+                   Preferences &preferences, LibraryScan &scan)
+    : services_(services), prefs_(preferences), scan_(scan), textures_(textures), fonts_(fonts), first_start_(first_start)
 {
     version_ = services_.version();
     clock_ = services_.clock();
-    prefs_ = services_.preferences();
     // The look the player chose; a theme this build does not have leaves the first in use.
     use_theme(prefs_.theme);
     use_accent(prefs_.accent);
     remote_.initialize();
+    // A scan inherited from a pack may predate the latest download.
+    if (scan_.pending() && scan_.generation() != remote_.sources.generation)
+        remote_.rescan = true;
     apply_look();
     users_.read(services_);
     read_home();
@@ -50,7 +53,6 @@ Launcher::~Launcher()
 {
     rooms_.stop();
     game_.close_keyboard();
-    library_.wait_for_scan();
 }
 
 std::vector<Cue> Launcher::take_cues()
@@ -272,13 +274,12 @@ void Launcher::update_background(float dt)
         else
             textures_.clear_game_backdrop();
     }
-    textures_.pump(dt);
 }
 
 void Launcher::poll_pages(float dt)
 {
     finish_scan(false);
-    if (!library_.scanning())
+    if (!scan_.pending())
     {
         // A scan just read this game's metadata: home() says its language, update and DLC from
         // what the scan kept, so this does not read the game again.

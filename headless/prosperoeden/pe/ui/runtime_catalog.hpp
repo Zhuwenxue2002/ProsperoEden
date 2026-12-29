@@ -16,10 +16,6 @@ public:
         if (games.size() > 8192) games.resize(8192);
         games_ = std::move(games);
         ++generation_;
-        release_cached_views();
-    }
-
-    void release_cached_views() {
         index_.clear();
         index_.rehash(0);
         index_valid_ = false;

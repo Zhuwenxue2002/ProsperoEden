@@ -6,6 +6,7 @@
 
 #include "pe/audio/sounds.hpp"
 #include "pe/ui/library_pages.hpp"
+#include "pe/ui/library_scan.hpp"
 #include "pe/ui/multiplayer_page.hpp"
 #include "pe/ui/navigation.hpp"
 #include "pe/ui/network_pages.hpp"
@@ -33,7 +34,8 @@ class Launcher
 {
   public:
     // first_start: the app just opened (false after returning from a game).
-    Launcher(Services &services, Textures &textures, const Fonts &fonts, bool first_start);
+    Launcher(Services &services, Textures &textures, const Fonts &fonts, bool first_start,
+             Preferences &preferences, LibraryScan &scan);
     ~Launcher();
     Launcher(const Launcher &) = delete;
     Launcher &operator=(const Launcher &) = delete;
@@ -51,17 +53,6 @@ class Launcher
 
     // The sounds asked for since the last call.
     std::vector<audio::Cue> take_cues();
-    // Launcher sound level (0-100) as set in Settings > Audio.
-    int menu_volume() const
-    {
-        return prefs_.menu_volume;
-    }
-    // The size the picture is put out at, as set in Settings > Video (Preferences::output). The
-    // frontend opens its display again when it changes, and then names its new font texture.
-    int output() const
-    {
-        return prefs_.output;
-    }
     void set_font_texture(std::uint32_t texture)
     {
         fonts_.texture = texture;
@@ -324,6 +315,8 @@ class Launcher
     void draw_about(Canvas &c);
 
     Services &services_;
+    Preferences &prefs_;
+    LibraryScan &scan_;
     bool launcher_picker_ = false;
     Textures &textures_;
     Fonts fonts_;
@@ -364,7 +357,6 @@ class Launcher
     float opening_ = 0.0f; // seconds since it began
 
     // settings and dialogs
-    Preferences prefs_;
     SettingsPage settings_;
     OptionList options_;
     MappingPage mapping_;
