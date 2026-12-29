@@ -10,14 +10,19 @@ import common.frontend;
 namespace VideoCore { class RendererBase; }
 namespace Core { class System; }
 namespace Eden {
-// Changes the overlay's saved on/off preference; returns the new state.
+// The session persists the new on/off state returned by the overlay.
 bool ToggleHud();
+struct OverlayPreferences {
+    bool enabled, colors;
+    int size, corner, fields;
+    bool reduce_motion;
+};
 // A short line over the game, laid out like the performance overlay. It shows even while the
 // overlay is off, then goes away by itself.
 void ShowHudMessage(std::string text, double seconds = 2.0);
 class GraphicsWindow final : public Core::Frontend::EmuWindow {
 public:
-    explicit GraphicsWindow(bool use_vulkan = false);
+    GraphicsWindow(bool use_vulkan, const OverlayPreferences& prefs);
     ~GraphicsWindow() override;
 #ifdef EDEN_GPU_PROBE
     void RunGpuProbe();

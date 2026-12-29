@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <mutex>
 
 extern "C" int sceAudioOutInit(void);
 
 namespace Eden {
+// Set before opening any game streams. Launcher sounds have their own volume.
+inline std::atomic<int> session_audio_volume{0x8000};
+
 // AudioOut is initialised once per process: the launcher's sounds and each game's audio both need
 // it, and a second sceAudioOutInit reports "already initialised" as an error.
 inline bool AudioOutReady() {

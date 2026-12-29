@@ -24,12 +24,6 @@
 import network;
 #include "loading_scene_glsl.h"
 #include "loading_text_glsl.h"
-namespace Eden::GraphicsPrefs {
-bool LoadingReduceMotion();
-struct HudValues { bool enabled, colors; int size, corner, fields; };
-HudValues SessionHud();
-bool StoreHudEnabled(bool enabled);
-}
 #include "diagnostics.h"
 #include "display_refresh.h"
 #include "graphics.h"
@@ -56,12 +50,9 @@ int RoomPingMilliseconds() {
     const auto member = Network::GetRoomMember().lock();
     return member ? member->GetPingMilliseconds() : -1;
 }
-// What the loading screen's time carries for reduced motion (loading_scene.glsl): 1000 when the
-// player turned it on in Settings > Accessibility, read once.
-double LoadingCalm() {
-    static const double calm = GraphicsPrefs::LoadingReduceMotion() ? 1000.0 : 0.0;
-    return calm;
-}
+// loading_scene.glsl uses a time offset for reduced motion. Set it before
+// starting the GPU thread for each new game, including after a profile switch.
+double loading_time_offset{};
 // What the overlay's line says about the machine (hud.h, HudMachine): how loaded the host's
 // cores are, how busy the GPU thread is, and how much of the memory pool is still free. Read once
 // a picture, which is what the counters inside them are built for (performance.cpp).
@@ -96,8 +87,8 @@ std::atomic<int> hud_corner{0};
 std::atomic<bool> hud_colors{true};
 std::atomic<int> hud_fields{0x2ff};
 // What the session's settings say the overlay should look like, for all of them at once.
-void LoadHudPreferences() {
-    const auto prefs = GraphicsPrefs::SessionHud();
+void ApplyOverlayPreferences(const OverlayPreferences& prefs) {
+    loading_time_offset = prefs.reduce_motion ? 1000.0 : 0.0;
     hud_enabled.store(prefs.enabled, std::memory_order_relaxed);
     // The GPU is only timed while the overlay shows its share.
     Performance::gpu_time_wanted.store(prefs.enabled && (prefs.fields & kHudFieldGpu) != 0, std::memory_order_relaxed);
@@ -383,7 +374,7 @@ public:
     void PresentLoading() {
         const double now = Now();
         if (loading_start < 0) loading_start = now;
-        if (!DrawLoading(now - loading_start + LoadingCalm())) {
+        if (!DrawLoading(now - loading_start + loading_time_offset)) {
             // The scene's shader did not build on this driver: plain text instead.
             const unsigned dots = static_cast<unsigned>(now * 4) % 4;
             char text[16] = "LOADING";
@@ -624,7 +615,6 @@ bool ToggleHud() {
     Performance::gpu_time_wanted.store(
         enabled && (hud_fields.load(std::memory_order_relaxed) & static_cast<int>(kHudFieldGpu)) != 0,
         std::memory_order_relaxed);
-    if (!GraphicsPrefs::StoreHudEnabled(enabled)) Report("settings", "Could not save the HUD setting");
     return enabled;
 }
 HudSnapshot GetVulkanHud() {
@@ -640,7 +630,7 @@ bool LoadingTick(VideoCore::RendererBase& renderer, bool idle) {
         const bool first = vulkan_loading_start < 0;
         if (first) vulkan_loading_start = now;
         if (vulkan_loading_pace.Due(now, idle)) {
-            vulkan_hud = MakeLoadingSnapshot(now - vulkan_loading_start + LoadingCalm());
+            vulkan_hud = MakeLoadingSnapshot(now - vulkan_loading_start + loading_time_offset);
             PresentVulkanLoading(renderer);
             ++vulkan_loading_frames;
             if (first) sceSystemServiceHideSplashScreen();
@@ -650,19 +640,19 @@ bool LoadingTick(VideoCore::RendererBase& renderer, bool idle) {
 #endif
     return current_window_context && current_window_context->LoadingTick(idle);
 }
-GraphicsWindow::GraphicsWindow(bool use_vulkan) : vulkan(use_vulkan) {
+GraphicsWindow::GraphicsWindow(bool use_vulkan, const OverlayPreferences& prefs) : vulkan(use_vulkan) {
     vulkan_loading = vulkan;
     vulkan_loading_start = -1;
     vulkan_loading_frames = 0;
     vulkan_loading_pace = {};
     // The next game's picture is its own; a stale size would say the last one's.
     Hud::ForgetGuestScreen();
-    LoadHudPreferences();
+    ApplyOverlayPreferences(prefs);
 #ifdef EDEN_PS5_VULKAN
     if (vulkan) {
         vulkan_hud_clock = {};
         vulkan_hud_output_clock = {};
-        vulkan_hud = MakeLoadingSnapshot(0);
+        vulkan_hud = MakeLoadingSnapshot(loading_time_offset);
         vulkan_hud_stats_time = vulkan_hud_speed = 0;
         window_info.type = Core::Frontend::WindowSystemType::PS5;
         window_info.render_surface = this;

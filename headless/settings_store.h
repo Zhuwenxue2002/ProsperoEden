@@ -4,7 +4,6 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -334,19 +333,23 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     return Settings::ReadPreferences(Settings::Load(file));
 }
 
+namespace Settings {
 // Games run docked unless the player saved "Handheld" for that title in the launcher.
-inline bool LoadGameDocked(uint64_t title_id, const std::string& file = SettingsFile()) {
+inline bool ReadGameDocked(const Json& document, uint64_t title_id, const std::string& file) {
     if (!title_id) return true;
-    using Settings::Json;
-    const Json document = Settings::Load(file);
-    const Json::json_pointer at("/games/" + Settings::TitleKey(title_id) + "/console_mode");
-    if (document.contains(at)) return Settings::String(document, at) != "handheld";
+    const Json::json_pointer at("/games/" + TitleKey(title_id) + "/console_mode");
+    if (document.contains(at)) return String(document, at) != "handheld";
     // A mode saved by an earlier version, in its own file.
     char name[48];
     std::snprintf(name, sizeof(name), "/game-%016llx-mode.txt", static_cast<unsigned long long>(title_id));
     std::string text;
-    return !(Storage::Read(Settings::Folder(file) + name, text) == Storage::ReadResult::Ok &&
+    return !(Storage::Read(Folder(file) + name, text) == Storage::ReadResult::Ok &&
              text == "1 handheld\n");
+}
+} // namespace Settings
+
+inline bool LoadGameDocked(uint64_t title_id, const std::string& file = SettingsFile()) {
+    return !title_id || Settings::ReadGameDocked(Settings::Load(file), title_id, file);
 }
 
 inline bool SaveGameDocked(uint64_t title_id, bool docked, const std::string& file = SettingsFile()) {
@@ -600,12 +603,18 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
     });
 }
 
-// The settings a session of a game uses: Settings, with what the game does differently.
-inline Preferences PreferencesFor(uint64_t title_id, const std::string& file = SettingsFile()) {
-    const auto document = Settings::Load(file);
-    Preferences result = Settings::ReadPreferences(document);
-    if (!title_id) return result;
-    const GameSettings game = Settings::ReadGameSettings(document, title_id);
+// A shortcut changes only the flag in the scope that supplied it.
+inline bool StoreHudEnabled(uint64_t title_id, bool enabled, const std::string& file = SettingsFile()) {
+    return Settings::Update(file, [&](Settings::Json& document) {
+        if (title_id && Settings::ReadGameSettings(document, title_id).hud >= 0)
+            Settings::GameObject(document, title_id)["fps_overlay"] = enabled;
+        else
+            document["video"]["fps_overlay"] = enabled;
+    });
+}
+
+namespace Settings {
+inline void ApplyGamePreferences(Preferences& result, const GameSettings& game) {
     if (game.renderer >= 0) result.backend = game.renderer == 0 ? GraphicsBackend::OpenGL : GraphicsBackend::Vulkan;
     if (game.resolution >= 0) result.resolution = game.resolution;
     if (game.upscaling_filter >= 0) result.upscaling_filter = game.upscaling_filter;
@@ -625,14 +634,8 @@ inline Preferences PreferencesFor(uint64_t title_id, const std::string& file = S
     if (game.language >= 0) result.language = game.language;
     if (game.own_mapping) result.mapping = game.mapping;
     result.controller = game.controller;
-    return result;
 }
 
-// The game the running session belongs to (0 at the launcher): what the audio and the renderer
-// read their game's settings for.
-inline std::atomic<uint64_t> session_title{0};
-
-namespace Settings {
 inline PerformanceSettings ReadPerformance(const Json& document, uint64_t title_id) {
     PerformanceSettings result;
     const auto read = [&](const std::string& base) {
@@ -657,8 +660,23 @@ inline void WritePerformance(Json& owner, const PerformanceSettings& value) {
 }
 } // namespace Settings
 
-inline PerformanceSettings LoadPerformance(uint64_t title_id, const std::string& file = SettingsFile()) {
-    return Settings::ReadPerformance(Settings::Load(file), title_id);
+struct SessionSettings {
+    Preferences preferences;
+    PerformanceSettings performance;
+    GameSettings game;
+    bool docked;
+};
+
+// All devices and the core see the same profile and game for the lifetime of a launch.
+inline SessionSettings LoadSessionSettings(uint64_t title_id, const std::string& file = SettingsFile()) {
+    const auto document = Settings::Load(file);
+    SessionSettings session{Settings::ReadPreferences(document), Settings::ReadPerformance(document, title_id),
+                            {}, Settings::ReadGameDocked(document, title_id, file)};
+    if (title_id) {
+        session.game = Settings::ReadGameSettings(document, title_id);
+        Settings::ApplyGamePreferences(session.preferences, session.game);
+    }
+    return session;
 }
 
 // Both sections must come from the same profile, even if the file changes during a read.

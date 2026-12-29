@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <exception>
 #include "assets_dir.h"
+#include "audio_out_init.h"
 #include "forwarded_launch.h"
 #include "gpu_failure.h"
 #include "guest_fault.h"
@@ -55,7 +56,7 @@
 #include "error_applet.h"
 #include "keyboard_applet.h"
 #include "load_address.h"
-#include "preferences.h"
+#include "settings_store.h"
 #include "metadata_bridge.h"
 #ifdef EDEN_PS5_OPENGL
 #include "graphics.h"
@@ -1145,7 +1146,7 @@ struct SessionTuning {
     }
 #endif
 
-    void ResetForGame([[maybe_unused]] uint64_t title) {
+    void ResetForGame([[maybe_unused]] bool docked) {
         Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;
         // The exact GPU and DMA levels too, every session: one app run starts many games, and a
         // level the game before lowered ("performance" in the settings file, below) would stay.
@@ -1161,7 +1162,6 @@ struct SessionTuning {
 #else
         Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-        const bool docked = Eden::LoadGameDocked(title);
         Settings::values.use_docked_mode.SetValue(docked ? Settings::ConsoleMode::Docked
                                                        : Settings::ConsoleMode::Handheld);
         Eden::Report("launch", docked ? "Console mode: Docked" : "Console mode: Handheld");
@@ -1176,11 +1176,10 @@ struct SessionTuning {
     }
 
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
-    int ConfigurePerformance(uint64_t title) const {
+    int ConfigurePerformance(const Eden::PerformanceSettings& speed) const {
         // Speed against accuracy ("performance" in the settings file, settings_store.h): each
         // one is off unless chosen there, for every game or for this one. The levels start
         // every session at their exact values (above), so one that is not chosen is off.
-        const auto speed = Eden::LoadPerformance(title);
         Settings::values.use_asynchronous_shaders = speed.async_shaders;
         if (speed.fast_gpu) {
             // Nothing calls UpdateGPUAccuracy() here; set the live value too.
@@ -1309,14 +1308,12 @@ struct GameSession {
     }
 #endif
 
-    Eden::GraphicsBackend SelectBackend(int renderer) const {
+    Eden::GraphicsBackend SelectBackend(Eden::GraphicsBackend preferred) const {
 #ifdef EDEN_DEV_VULKAN
         if (launches.automatic_launch)
             return launches.recovery_opengl ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
 #endif
-        // Library > Game settings take precedence over Settings > Video.
-        if (renderer < 0) return Eden::LoadPreferences().backend;
-        return renderer == 0 ? Eden::GraphicsBackend::OpenGL : Eden::GraphicsBackend::Vulkan;
+        return preferred;
     }
 
     SessionResult RunNative(const std::string& user_dir) {
@@ -1326,10 +1323,15 @@ struct GameSession {
 #ifdef EDEN_DEV_VULKAN
         ConfigureMeasurements();
 #endif
-        // Reading the ID opens and parses the container. Reuse it for this launch.
+        game = std::filesystem::is_regular_file(selected_game);
+        if (!game) throw std::runtime_error("Selected ROM is no longer available");
+        guest = selected_game.c_str();
+        // Resolve the player before reading that profile's settings. Reading
+        // the title ID opens the container, even when it has no usable ID.
+        ConfigureProfile();
         game_title = eden_game_title_id(selected_game.c_str());
-        const auto game_video = Eden::LoadGameSettings(game_title);
-        backend = SelectBackend(game_video.renderer);
+        const auto settings = Eden::LoadSessionSettings(game_title);
+        backend = SelectBackend(settings.preferences.backend);
 #if defined(EDEN_PS5_VULKAN) && !defined(EDEN_DEV_VULKAN)
         // The user-facing diagnostics option controls Eden logs, not synchronous
         // driver traces for every draw. Keep those in explicit development probes.
@@ -1340,12 +1342,6 @@ struct GameSession {
             throw std::runtime_error("Vulkan is not available in this build yet. Select OpenGL in Settings > Video to play.");
 #endif
         Eden::Report("launch", Eden::BackendName(backend));
-        game = std::filesystem::is_regular_file(selected_game);
-        if (!game) throw std::runtime_error("Selected ROM is no longer available");
-        guest = selected_game.c_str();
-        // The audio and the renderer read this game's own settings (Library > Game settings).
-        if (!game_title) game_title = eden_game_title_id(guest);
-        Eden::session_title.store(game_title);
         // The loading screen shows the game's cover: the one the launcher keeps of it, found by
         // the file's name in the game files folder (loading_art.h).
         {
@@ -1360,7 +1356,7 @@ struct GameSession {
             std::filesystem::remove(std::filesystem::path{Eden::LogsDir()} / capture);
         // Firmware and keys stay in the user-provided read-only assets tree.
         std::puts("EDEN_GAME_ASSETS_READY");
-        return Run(user_dir);
+        return Run(user_dir, settings);
     }
 #else
     bool ReadHostArguments(int argc, char** argv) {
@@ -1405,7 +1401,7 @@ struct GameSession {
 #endif
     }
 
-    bool PrepareSessionPaths(const std::string& user_dir) const {
+    bool PrepareSessionPaths(const std::string& user_dir, [[maybe_unused]] bool detailed_logging) const {
         if (!std::filesystem::is_directory(user_dir)) {
             std::fputs("Run from the isolated directory containing user/.\n", stderr);
             return false;
@@ -1426,7 +1422,7 @@ struct GameSession {
             Common::Log::Filter filter;
             filter.SetClassLevel(Common::Log::Class::Service_FS, Common::Log::Level::Info);
 #if defined(PS5_NATIVE) && !defined(EDEN_DEV_PROFILE) && !defined(EDEN_DEV_ROM_ID)
-            if (Eden::LoadPreferences().detailed_logging) filter.ParseFilterString("*:Debug");
+            if (detailed_logging) filter.ParseFilterString("*:Debug");
 #endif
             Common::Log::SetGlobalFilter(filter);
         }
@@ -1590,25 +1586,23 @@ struct GameSession {
     }
 
 #ifdef PS5_NATIVE
-    void ConfigureProfileAndClock() const {
-        if (game) {
-            // Who is playing (profiles.h): Eden opens this user of its list, and the game's
-            // save data is that user's.
-            const auto who = Eden::Profiles::Resolve();
-            if (who.profiles.empty())
-                throw std::runtime_error("Cannot open the player profile. Check profiles.dat and prosperoeden.json before playing.");
-            Settings::values.current_user = who.current;
-            Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
-                                    " (" + std::to_string(who.current + 1) + " of " +
-                                    std::to_string(who.profiles.size()) + ")").c_str());
-        }
+    void ConfigureProfile() const {
+        const auto who = Eden::Profiles::Resolve();
+        if (who.profiles.empty())
+            throw std::runtime_error("Cannot open the player profile. Check profiles.dat and prosperoeden.json before playing.");
+        Settings::values.current_user = who.current;
+        Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
+                                " (" + std::to_string(who.current + 1) + " of " +
+                                std::to_string(who.profiles.size()) + ")").c_str());
+    }
+
+    void ConfigureClock(const Eden::GameSettings& game_settings) const {
         // The game's RNG seed fixes where its code is loaded and nothing else
         // (load_address.h): Eden's own setting stays off, so the random numbers the game
         // is given still differ from start to start.
         Settings::values.rng_seed_enabled.SetValue(false);
         Eden::code_seed = -1;
         if (game && guest) {
-            const auto game_settings = Eden::LoadGameSettings(game_title);
             if (game_settings.rng_seed >= 0) {
                 Eden::code_seed = game_settings.rng_seed;
                 Eden::Report("launch", ("RNG seed: " + std::to_string(game_settings.rng_seed)).c_str());
@@ -1629,7 +1623,7 @@ struct GameSession {
     }
 #endif
 
-    SessionResult Run(const std::string& user_dir);
+    SessionResult Run(const std::string& user_dir, const Eden::SessionSettings& settings);
 };
 
 #ifdef EDEN_PS5_OPENGL
@@ -2154,6 +2148,8 @@ struct GameRun {
 #ifdef EDEN_PS5_OPENGL
         if (pad->TakeHudToggle()) {
             const bool hud_on = Eden::ToggleHud();
+            if (!Eden::StoreHudEnabled(session.game_title, hud_on))
+                Eden::Report("settings", "Could not save the HUD setting");
             HudMessage(hud_on ? "FPS ON" : "FPS OFF", 1.5);
         }
 #else
@@ -2403,12 +2399,13 @@ struct GameRun {
     }
 };
 
-SessionResult GameSession::Run(const std::string& user_dir) {
+SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionSettings& settings) {
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
     Eden::Stall::Arm();
 #endif
     Passed("session_start");
-    if (!PrepareSessionPaths(user_dir)) return SessionResult::invalid_setup;
+    const auto& preferences = settings.preferences;
+    if (!PrepareSessionPaths(user_dir, preferences.detailed_logging)) return SessionResult::invalid_setup;
     Common::Log::Start();
     SCOPE_EXIT { Common::Log::Stop(); };
 #ifdef PS5_NATIVE
@@ -2416,11 +2413,11 @@ SessionResult GameSession::Run(const std::string& user_dir) {
 #endif
     ConfigureRenderer();
     SessionTuning tuning;
-    tuning.ResetForGame(game_title);
-    const auto preferences = Eden::PreferencesFor(game_title);
+    tuning.ResetForGame(settings.docked);
+    Eden::session_audio_volume.store(Eden::AudioVolume(preferences), std::memory_order_relaxed);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
     ApplyVideoSettings(guest, preferences, backend);
-    session_speed_percent = tuning.ConfigurePerformance(game_title);
+    session_speed_percent = tuning.ConfigurePerformance(settings.performance);
     ConfigureModsAndCrashReport(guest, game_title, preferences, backend);
 #endif
     ConfigureSystem();
@@ -2434,7 +2431,9 @@ SessionResult GameSession::Run(const std::string& user_dir) {
         static unsigned memory_session = 0;
         Eden::Performance::ReportSessionMemory("start", ++memory_session);
         Eden::BootTrace::Line("opening the graphics window (%s)", backend == Eden::GraphicsBackend::Vulkan ? "Vulkan" : "OpenGL");
-        Eden::GraphicsWindow window(backend == Eden::GraphicsBackend::Vulkan);
+        Eden::GraphicsWindow window(backend == Eden::GraphicsBackend::Vulkan,
+            {preferences.hud, preferences.hud_colors, preferences.hud_size, preferences.hud_corner,
+             preferences.hud_fields, preferences.reduce_motion});
         Eden::BootTrace::Line("graphics window open");
 #ifdef EDEN_GPU_PROBE
         window.RunGpuProbe();
@@ -2450,7 +2449,7 @@ SessionResult GameSession::Run(const std::string& user_dir) {
         // released the first session's files after their file system).
         FileSys::ManualContentProvider game_contents;
 #ifdef PS5_NATIVE
-        ConfigureProfileAndClock();
+        ConfigureClock(settings.game);
 #endif
         Core::System system;
         SCOPE_EXIT { game_contents.ClearAllEntries(); };
@@ -2566,7 +2565,7 @@ int main(int argc, char** argv) {
 #else
         GameSession session{report};
         if (!session.ReadHostArguments(argc, argv)) return 2;
-        return static_cast<int>(session.Run("user"));
+        return static_cast<int>(session.Run("user", Eden::LoadSessionSettings(session.game_title)));
 #endif
     } catch (const std::exception& error) {
         std::fflush(stdout);

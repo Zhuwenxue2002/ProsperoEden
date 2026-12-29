@@ -20,16 +20,20 @@ end = main.index('#else', begin)
 assert 'ReadDevelopmentSettings();' in main[begin:end]
 release = main[:parser] + main[reset:begin] + main[end:]
 run = release.split('SessionResult GameSession::Run(', 1)[1]
-assert (run.index('tuning.ResetForGame(game_title);') <
-        run.index('Eden::PreferencesFor(game_title);') <
+assert (run.index('const auto& preferences = settings.preferences;') <
+        run.index('tuning.ResetForGame(settings.docked);') <
         run.index('ApplyVideoSettings(guest, preferences, backend);') <
-        run.index('tuning.ConfigurePerformance(game_title);') <
+        run.index('tuning.ConfigurePerformance(settings.performance);') <
         run.index('ConfigureModsAndCrashReport(guest, game_title, preferences, backend);') <
         run.index('Core::System system;'))
 
-assert 'game_title = eden_game_title_id(selected_game.c_str());' in release
-assert 'int ConfigurePerformance(uint64_t title) const {' in release
-assert 'const auto speed = Eden::LoadPerformance(title);' in release
+native = release.split('SessionResult RunNative(', 1)[1].split('bool ReadHostArguments(', 1)[0]
+assert (native.index('ConfigureProfile();') <
+        native.index('game_title = eden_game_title_id(selected_game.c_str());') <
+        native.index('const auto settings = Eden::LoadSessionSettings(game_title);') <
+        native.index('return Run(user_dir, settings);'))
+assert native.count('eden_game_title_id(') == 1
+assert 'int ConfigurePerformance(const Eden::PerformanceSettings& speed) const {' in release
 for statement in (
     'Settings::values.use_asynchronous_shaders = speed.async_shaders;',
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);',
@@ -45,10 +49,10 @@ for statement in (
     assert statement in release, statement
 for guard in ('if (speed.fast_gpu) {', 'if (speed.unsafe_cpu)', 'if (speed.unsafe_dma)'):
     assert guard in release, guard
-# Every session starts at the exact levels, before the settings are read: one app run starts many
+# Every session starts at the exact levels, before the settings are applied: one app run starts many
 # games, and a level the game before lowered would stay for the next one.
 start = release.index('Settings::values.cpu_accuracy = Settings::CpuAccuracy::Auto;')
-read = release.index('const auto speed = Eden::LoadPerformance(title);')
+read = release.index('int ConfigurePerformance(')
 for statement in (
     'Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);',
     'Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;',

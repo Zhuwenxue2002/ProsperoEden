@@ -281,7 +281,44 @@ void CheckHistory() {
     assert(Eden::Settings::ReadRecentGames(settings) == std::vector<std::string>({"A.nsp", "B.xci"}));
     const int language = Eden::Settings::SystemLanguage(settings);
     for (const auto id : {0ULL, 0x0100000000000001ULL, 0x0100000000000002ULL})
-        assert(Eden::Settings::GameLanguage(settings, id, language) == Eden::PreferencesFor(id, file).language);
+        assert(Eden::Settings::GameLanguage(settings, id, language) ==
+               Eden::LoadSessionSettings(id, file).preferences.language);
+}
+
+void CheckSessionSettings() {
+    const std::string file = "session.json";
+    assert(Storage::Replace(file, R"({
+        "video":{"fps_overlay":true},
+        "accessibility":{"reduce_motion":true},
+        "audio":{"volume":50},
+        "performance":{"fast_gpu":true,"async_shaders":true},
+        "games":{"0100000000000001":{
+            "console_mode":"handheld","renderer":"vulkan","fps_overlay":false,"mute":true,
+            "rng_seed":123,"custom_rtc":true,"rtc_offset_minutes":-30,
+            "performance":{"fast_gpu":false}
+        }}
+    })"));
+    const auto id = 0x0100000000000001ULL;
+    const auto session = Eden::LoadSessionSettings(id, file);
+    assert(!session.docked && !session.preferences.hud && session.preferences.reduce_motion);
+    assert(session.preferences.backend == Eden::GraphicsBackend::Vulkan);
+    assert(Eden::AudioVolume(session.preferences) == 0);
+    assert(!session.performance.fast_gpu && session.performance.async_shaders);
+    assert(session.game.rng_seed == 123 && session.game.rtc_enabled && session.game.rtc_offset_minutes == -30);
+    // A title without its own HUD flag changes the global setting. A title
+    // with an override must leave the rest of the profile alone.
+    assert(Eden::StoreHudEnabled(2, false, file));
+    assert(Eden::StoreHudEnabled(id, true, file));
+    assert(Eden::LoadSessionSettings(id, file).preferences.hud);
+    for (const auto other : {0ULL, 2ULL}) {
+        const auto next = Eden::LoadSessionSettings(other, file);
+        assert(next.docked && !next.preferences.hud && next.game.hud == -1);
+        assert(Eden::AudioVolume(next.preferences) == 0x4000);
+        assert(next.performance.fast_gpu && !next.game.rtc_enabled && next.game.rng_seed == -1);
+    }
+    assert(Eden::Settings::Update(file, [](auto& doc) { doc["accessibility"]["reduce_motion"] = false; }));
+    assert(!Eden::LoadSessionSettings(id, file).preferences.reduce_motion);
+    assert(session.preferences.reduce_motion && !session.preferences.hud);
 }
 
 void CheckProfiles() {
@@ -335,11 +372,13 @@ void CheckSettings() {
     history.join();
     mode.join();
     assert(Eden::LoadGameDocked(1, file));
+    assert(Eden::LoadSessionSettings(1, file).docked);
     assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "Second.xci");
     assert(Eden::SaveAssetsDir("/mnt/ext1/games", file));
     assert(Eden::Profiles::Choose(first, 1, file));
     assert(Eden::LoadSavedAssetsDir(file) == "/mnt/ext1/games");
     assert(!Eden::LoadGameDocked(1, file));
+    assert(!Eden::LoadSessionSettings(1, file).docked);
     assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "First.nsp");
 
     for (const std::string input : {"{", "[]", R"({"library":false})"}) {
@@ -361,6 +400,7 @@ int main() {
     CheckDownloads();
     CheckPending();
     CheckHistory();
+    CheckSessionSettings();
     CheckProfiles();
     CheckSettings();
     std::puts("Storage: recovery, rollback, retention, archives, transfers, profiles and settings PASS");

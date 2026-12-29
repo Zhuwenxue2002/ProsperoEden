@@ -15,8 +15,6 @@ namespace Eden {
 using namespace AudioCore::Sink;
 using namespace ps5::native_audio;
 
-int SessionAudioVolume() noexcept;
-
 namespace {
 // Microphone input is not captured on the PS5. Upstream's NullSinkStreamImpl returns an empty
 // vector from ReleaseBuffer, and DeviceSession::ReleaseBuffer then copies buffer.size bytes from
@@ -44,7 +42,7 @@ AudioStream::AudioStream(AudioCore::Host& system, u32 channels, const std::strin
     handle = sceAudioOutOpen(0xff, 0, 0, kAudioOutGrain, kAudioOutRate, kAudioOutStereoS16);
     if (handle < 0) throw std::runtime_error("sceAudioOutOpen failed");
     std::array<int, 8> volumes;
-    volumes.fill(SessionAudioVolume());
+    volumes.fill(session_audio_volume.load(std::memory_order_relaxed));
     if (sceAudioOutSetVolume(handle, 3, volumes.data()) < 0) {
         sceAudioOutClose(handle);
         handle = -1;
