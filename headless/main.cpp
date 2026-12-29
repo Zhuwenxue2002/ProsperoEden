@@ -1857,9 +1857,7 @@ struct GameRun {
             const std::string rom_path = guest_path.starts_with(roms)
                 ? std::string{guest_path.substr(roms.size())}
                 : std::filesystem::path(guest).filename().string();
-            const bool saved_last = Eden::SaveLastGame(rom_path);
-            const bool saved_recent = Eden::SaveRecentGame(rom_path);
-            if (!saved_last || !saved_recent)
+            if (!Eden::RecordPlayedGame(rom_path))
                 Eden::Report("history", "Could not save recent game");
         }
 #endif

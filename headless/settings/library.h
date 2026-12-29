@@ -102,42 +102,41 @@ inline bool SaveCheatOff(uint64_t title_id, std::string_view key, bool off, cons
     return Settings::SetGameListEntry(title_id, "cheats_off", key, off, file);
 }
 
-inline std::string LoadLastGame(const std::string& file = SettingsFile()) {
-    const Settings::Json document = Settings::Load(file);
-    const std::string name = Settings::String(document, Settings::Json::json_pointer("/library/last_game"));
+namespace Settings {
+inline std::string ReadLastGame(const Json& document) {
+    const std::string name = String(document, Json::json_pointer("/library/last_game"));
     return ValidRomPath(name) ? name : std::string{};
 }
 
-inline bool SaveLastGame(std::string_view name, const std::string& file = SettingsFile()) {
-    if (!ValidRomPath(name)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["library"]["last_game"] = std::string(name);
-    return Settings::Write(document, file);
-}
+inline constexpr std::size_t kHistoryLimit = 8;
 
-inline std::vector<std::string> LoadRecentGames(const std::string& file = SettingsFile()) {
-    using Settings::Json;
-    const Json document = Settings::Load(file);
+inline std::vector<std::string> ReadRecentGames(const Json& document) {
     const Json::json_pointer at("/library/recent");
     std::vector<std::string> recent;
     if (!document.contains(at) || !document.at(at).is_array()) return recent;
     for (const auto& entry : document.at(at)) {
         if (!entry.is_string()) continue;
         const std::string name = entry.get<std::string>();
-        if (recent.size() < 8 && ValidRomPath(name) && std::find(recent.begin(), recent.end(), name) == recent.end())
+        if (ValidRomPath(name) && std::find(recent.begin(), recent.end(), name) == recent.end())
             recent.push_back(name);
+        if (recent.size() == kHistoryLimit) break;
     }
     return recent;
 }
 
-inline bool SaveRecentGame(std::string_view name, const std::string& file = SettingsFile()) {
+} // namespace Settings
+
+// The last title and its place in Recents must be published in the same file replacement.
+inline bool RecordPlayedGame(std::string_view name, const std::string& file = SettingsFile()) {
     if (!ValidRomPath(name)) return false;
-    auto recent = LoadRecentGames(file);
+    auto document = Settings::LoadForWrite(file);
+    auto recent = Settings::ReadRecentGames(document);
     std::erase(recent, name);
     recent.insert(recent.begin(), std::string(name));
-    if (recent.size() > 8) recent.resize(8);
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["library"]["recent"] = recent;
+    if (recent.size() > Settings::kHistoryLimit) recent.resize(Settings::kHistoryLimit);
+    auto& library = document["library"];
+    library["last_game"] = std::string(name);
+    library["recent"] = std::move(recent);
     return Settings::Write(document, file);
 }
 

@@ -428,12 +428,15 @@ pe::ui::Home EdenServices::home() {
         home.launch_failed = true;
     }
 
-    home.last_file = Eden::LoadLastGame();
+    const auto settings = Eden::Settings::Load(Eden::SettingsFile());
+    const int language_default = Eden::Settings::SystemLanguage(settings);
+    home.last_file = Eden::Settings::ReadLastGame(settings);
+    auto history = Eden::Settings::ReadRecentGames(settings);
     // A game no longer in the game files folder is not offered: the most recent one that is
     // takes its place (or none).
     if (!home.last_file.empty() && !IsFile(Eden::AssetsPath("roms/" + home.last_file))) {
         home.last_file.clear();
-        for (const auto& name : Eden::LoadRecentGames()) {
+        for (const auto& name : history) {
             if (IsFile(Eden::AssetsPath("roms/" + name))) {
                 home.last_file = name;
                 break;
@@ -465,7 +468,7 @@ pe::ui::Home EdenServices::home() {
     if (home.setup_ready && home.last_exists) {
         ScannedGame facts;
         if (ScannedFacts(home.last_file, &facts)) {
-            const int chosen = Eden::PreferencesFor(facts.title_id).language;
+            const int chosen = Eden::Settings::GameLanguage(settings, facts.title_id, language_default);
             int used = facts.used_language;
             if (chosen != facts.chosen_language) {
                 // Settings > Language chose another one since the scan: read the game for this
@@ -492,7 +495,7 @@ pe::ui::Home EdenServices::home() {
             eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                              Eden::AssetsPath("keys").c_str());
             const uint64_t title_id = eden_game_title_id(last_path.c_str());
-            const int chosen = Eden::PreferencesFor(title_id).language;
+            const int chosen = Eden::Settings::GameLanguage(settings, title_id, language_default);
             const int used = eden_game_language(last_path.c_str(), Eden::AssetsPath("keys").c_str(), title_id,
                                                 Eden::kLanguageSettings[chosen]);
             if (const std::string name = RefreshTitle(home.last_file, used); !name.empty())
@@ -508,9 +511,8 @@ pe::ui::Home EdenServices::home() {
         }
     }
 
-    auto history = Eden::LoadRecentGames();
     if (history.empty() && home.last_exists) {
-        if (!Eden::SaveRecentGame(home.last_file))
+        if (!Eden::RecordPlayedGame(home.last_file))
             Eden::Report("history", "Could not seed recent games from last played game");
         history.push_back(home.last_file);
     }
@@ -562,13 +564,19 @@ std::vector<pe::ui::Game> EdenServices::games() {
     // again, and is deleted from the console in its settings.
     const std::vector<Eden::Remote::Title> titles = Titles();
     // The home screen shows the last game: what the scan reads of it is kept for another language.
-    const std::string last_file = Eden::LoadLastGame();
+    const auto settings = Eden::Settings::Load(Eden::SettingsFile());
+    const int language_default = Eden::Settings::SystemLanguage(settings);
+    const std::string last_file = Eden::Settings::ReadLastGame(settings);
     const std::map<std::string, std::string> names = SourceNames();
+    games.reserve(files.size() + titles.size());
     std::vector<bool> local(titles.size(), false);
     const auto sources_of = [&](const Eden::Remote::Title& title) {
         std::vector<std::string> sources;
-        for (const Eden::Remote::Game& game : title.games)
-            sources.push_back(names.contains(game.source) ? names.at(game.source) : game.source);
+        sources.reserve(title.games.size());
+        for (const Eden::Remote::Game& game : title.games) {
+            const auto label = names.find(game.source);
+            sources.push_back(label != names.end() ? label->second : game.source);
+        }
         return sources;
     };
     for (const std::string& file : files) {
@@ -587,7 +595,7 @@ std::vector<pe::ui::Game> EdenServices::games() {
             // The game's own language (Library > Game settings > Language) or Settings > Language.
             // Read before the name: the Library shows the name in the language the game will use.
             const uint64_t title_id = eden_game_title_id(path.c_str());
-            const int chosen = Eden::PreferencesFor(title_id).language;
+            const int chosen = Eden::Settings::GameLanguage(settings, title_id, language_default);
             const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(), title_id,
                                                 Eden::kLanguageSettings[chosen]);
             char title[513]{};

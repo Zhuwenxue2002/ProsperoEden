@@ -111,7 +111,8 @@ struct Preferences {
     std::string post_processing;         // Settings > Video > Post-processing: a preset's name ("": off)
     bool vibration = true;
     int vibration_strength = 100;        // percent of what a game asks for: 25, 50, 75 or 100
-    int language = 0;                    // index into kLanguageKeys (English (US), Eden's default)
+    static constexpr int kDefaultLanguage = 0;
+    int language = kDefaultLanguage;     // index into kLanguageKeys (English (US), Eden's default)
     int menu_volume = 70;                // the launcher's own sounds, 0 (off) to 100
     bool large_text = false;             // Settings > Accessibility: the launcher's look
     bool high_contrast = false;
@@ -222,6 +223,19 @@ inline bool ValidPostProcessing(std::string_view name) {
 }
 
 namespace Settings {
+// One language lookup for the scan, without decoding video, audio or controls for each ROM.
+inline int SystemLanguage(const Json& document) {
+    int language = Preferences::kDefaultLanguage;
+    ReadChoice(document, "/system/language", kLanguageKeys, language);
+    return language;
+}
+
+inline int GameLanguage(const Json& document, uint64_t title_id, int language) {
+    if (title_id)
+        ReadChoice(document, "/games/" + TitleKey(title_id) + "/language", kLanguageKeys, language);
+    return language;
+}
+
 inline Preferences ReadPreferences(const Json& document) {
     Preferences result;
     result.hud = Bool(document, Json::json_pointer("/video/fps_overlay"), result.hud);
@@ -256,7 +270,7 @@ inline Preferences ReadPreferences(const Json& document) {
     // A strength between the steps is read as the step below it; out of range as the nearest end.
     const int strength = Int(document, Json::json_pointer("/controls/vibration_strength"), result.vibration_strength);
     result.vibration_strength = std::clamp(strength, 25, 100) / 25 * 25;
-    ReadChoice(document, "/system/language", kLanguageKeys, result.language);
+    result.language = SystemLanguage(document);
     const std::string menu_language = String(document, Json::json_pointer("/launcher/menu_language"));
     if (ValidMenuLanguageTag(menu_language)) result.menu_language = menu_language;
     result.update_notices = Bool(document, Json::json_pointer("/system/update_notices"),
