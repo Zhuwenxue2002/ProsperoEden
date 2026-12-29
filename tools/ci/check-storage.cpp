@@ -3,6 +3,8 @@
 #include "remote/save_archive.h"
 #include "remote/save_backup.h"
 #include "ryujinx_saves.h"
+#include "save_sync_config.h"
+#include "save_sync_pending.h"
 #include "settings_store.h"
 #include "storage_io.h"
 
@@ -144,6 +146,51 @@ void CheckTransfers() {
     assert(!fs::exists("exports/single/device"));
 }
 
+void CheckPending() {
+    namespace Sync = Eden::SaveSync;
+    const std::string file = "queue/pending.json";
+    const Sync::Job first{std::string(32, '1'), "Game A/Game A.nsp"};
+    const Sync::Job second{std::string(32, '2'), "Game B.xci"};
+    assert(Sync::ReadPending(file)->empty());
+    assert(Sync::SetPending(file, first, true));
+    assert(Sync::SetPending(file, first, true));
+    assert(Sync::ReadPending(file)->size() == 1);
+    std::thread add([&] { assert(Sync::SetPending(file, second, true)); });
+    std::thread complete([&] { assert(Sync::SetPending(file, first, false)); });
+    add.join();
+    complete.join();
+    const auto jobs = Sync::ReadPending(file);
+    assert(jobs && *jobs == Sync::Jobs{second});
+    assert(Sync::SetPending(file, second, false));
+    assert(!fs::exists(file));
+    for (const std::string malformed : {"[", "{}", "[{}]", R"([{"profile":"?","file":"game.nsp"}])"}) {
+        assert(Storage::Replace(file, malformed));
+        assert(!Sync::ReadPending(file));
+        assert(!Sync::SetPending(file, first, true));
+        assert(!Sync::SetPending(file, second, false));
+        assert(Storage::ReadOrEmpty(file) == malformed);
+    }
+
+    const std::string config = "queue/save-sync.json";
+    assert(Sync::Reconcile({{first.profile, "Player 1"}}, config));
+    const nlohmann::json values = {{"type", "romm"}, {"url", "http://example.invalid"}, {"extra", {1, 2}}};
+    std::thread pair([&] { assert(Sync::SetEntry(first.profile, values, config)); });
+    std::thread rename([&] { assert(Sync::Reconcile({{first.profile, "Renamed"}}, config)); });
+    pair.join();
+    rename.join();
+    const auto data = Sync::Read(config);
+    const auto* profile = Sync::Find(data, first.profile);
+    assert(profile && profile->type == "romm" && profile->profile_name == "Renamed");
+    const nlohmann::json fields = profile->settings;
+    assert(fields["extra"] == values["extra"]);
+    assert(Sync::SetEntry(first.profile, Sync::Json::object(), config));
+    assert(Sync::Read(config).entries.front().type.empty());
+    assert(Storage::Replace(config, "{"));
+    assert(!Sync::SetEntry(first.profile, values, config));
+    assert(!Sync::Reconcile({{first.profile, "Other"}}, config));
+    assert(Storage::ReadOrEmpty(config) == "{");
+}
+
 void CheckHistory() {
     const std::string file = "preferences.json";
     assert(Storage::Replace(file, R"({"system":{"language":"ja"},"games":{"0100000000000001":{"language":"fr"}}})"));
@@ -228,6 +275,7 @@ int main() {
     CheckBackup();
     CheckArchive();
     CheckTransfers();
+    CheckPending();
     CheckHistory();
     CheckProfiles();
     CheckSettings();

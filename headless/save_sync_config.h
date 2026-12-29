@@ -26,10 +26,12 @@
 // profile syncs until it is readable again.
 #pragma once
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include "remote/json_fields.h"
 #include "storage_io.h"
 #include "storage_paths.h"
 
@@ -61,9 +63,12 @@ struct Config {
 };
 
 namespace Detail {
-inline std::string Text(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
+// The pairing thread writes the same file as profile creation and unlinking.
+// Writers lock through replacement. Readers always see a complete file.
+inline std::mutex config_mutex;
+
+inline bool Write(const std::string& file, const Json& document) {
+    return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
 }
 
 // The file as JSON; null when there is none, a discarded value when it is no JSON object.
@@ -103,14 +108,14 @@ inline Config Read(const std::string& file = File()) {
     for (const Json& item : *profiles) {
         if (!item.is_object()) continue;
         Entry entry;
-        entry.profile = Detail::Text(item, "profile");
+        entry.profile = Remote::JsonFields::Text(item, "profile");
         if (entry.profile.empty()) continue;
         // The first entry of a profile is the one that counts.
         bool seen = false;
         for (const Entry& other : config.entries) seen = seen || other.profile == entry.profile;
         if (seen) continue;
-        entry.profile_name = Detail::Text(item, "__profile_name");
-        entry.type = Detail::Text(item, "type");
+        entry.profile_name = Remote::JsonFields::Text(item, "__profile_name");
+        entry.type = Remote::JsonFields::Text(item, "type");
         entry.settings = item;
         config.entries.push_back(std::move(entry));
     }
@@ -128,6 +133,7 @@ inline const Entry* Find(const Config& config, const std::string& profile) {
 // False when it could not be read or written; it is then as it was.
 inline bool Reconcile(const std::vector<Owner>& owners, const std::string& file = File()) {
     bool exists = false;
+    const std::lock_guard lock(Detail::config_mutex);
     const Json before = Detail::Load(file, &exists);
     if (exists && before.is_discarded()) return false;
     Json document = exists ? before : Json::object();
@@ -135,12 +141,13 @@ inline bool Reconcile(const std::vector<Owner>& owners, const std::string& file 
     if (!document.contains("auto")) document["auto"] = true;
     const auto listed = document.find("profiles");
     if (listed != document.end() && !listed->is_array()) return false;
-    const Json old = listed != document.end() ? *listed : Json::array();
+    const Json empty = Json::array();
+    const Json& old = listed != document.end() ? *listed : empty;
     Json profiles = Json::array();
     for (const Owner& owner : owners) {
         Json entry;
         for (const Json& item : old) {
-            if (item.is_object() && Detail::Text(item, "profile") == owner.id) {
+            if (item.is_object() && Remote::JsonFields::Text(item, "profile") == owner.id) {
                 entry = item;
                 break;
             }
@@ -152,9 +159,10 @@ inline bool Reconcile(const std::vector<Owner>& owners, const std::string& file 
     }
     document["profiles"] = std::move(profiles);
     if (exists && document == before) return true;
-    std::error_code ignored;
-    std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ignored);
-    return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+    std::error_code ec;
+    const auto parent = std::filesystem::path(file).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+    return !ec && Detail::Write(file, document);
 }
 
 // Sets what a profile's entry says about its server (pairing, Settings > Save sync): `fields`
@@ -164,11 +172,12 @@ inline bool Reconcile(const std::vector<Owner>& owners, const std::string& file 
 // when the file cannot be read or written, or has no entry of the profile.
 inline bool SetEntry(const std::string& profile, const Json& fields, const std::string& file = File()) {
     bool exists = false;
+    const std::lock_guard lock(Detail::config_mutex);
     Json document = Detail::Load(file, &exists);
     if (!exists || document.is_discarded() || !document.contains("profiles") || !document["profiles"].is_array())
         return false;
     for (Json& entry : document["profiles"]) {
-        if (!entry.is_object() || Detail::Text(entry, "profile") != profile) continue;
+        if (!entry.is_object() || Remote::JsonFields::Text(entry, "profile") != profile) continue;
         for (const char* key : {"token", "username", "password", "__server_user"}) entry.erase(key);
         if (fields.empty()) {
             entry["type"] = "";
@@ -176,7 +185,7 @@ inline bool SetEntry(const std::string& profile, const Json& fields, const std::
             entry["token"] = "";
         }
         for (const auto& [key, value] : fields.items()) entry[key] = value;
-        return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+        return Detail::Write(file, document);
     }
     return false;
 }

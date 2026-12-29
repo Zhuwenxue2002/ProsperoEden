@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+namespace Eden::SaveSync { struct Job; }
+
 class EdenServices final : public pe::ui::Services {
 public:
     // launch_error: why the game chosen last time did not start (empty: nothing to report).
@@ -186,11 +188,7 @@ private:
 
     // The save sync (remote/save_sync.h): one at a time, on a thread of its own. Before a game
     // starts it syncs that game; after one ended, every game still waiting for that (pending.json).
-    struct SyncJob {
-        std::string profile; // its ID
-        std::string file;    // the game's file in roms/
-    };
-    void StartSync(std::vector<SyncJob> jobs, bool before);
+    void StartSync(std::vector<Eden::SaveSync::Job> jobs, bool before);
     std::thread sync_thread_;
     std::mutex sync_lock_;
     std::condition_variable sync_changed_;

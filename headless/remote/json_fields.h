@@ -10,9 +10,10 @@
 
 namespace Eden::Remote::JsonFields {
 
-inline std::string Text(const nlohmann::json& object, const char* key) {
+// Both catalog JSON and the order-preserving, hand-edited sync configuration.
+inline std::string Text(const auto& object, const char* key) {
     const auto found = object.find(key);
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
+    return found != object.end() && found->is_string() ? found->template get<std::string>() : std::string{};
 }
 
 inline std::int64_t Number(const nlohmann::json& object, const char* key) {
