@@ -4,6 +4,7 @@
 #include "remote.h"
 
 #include "backends.h"
+#include "download_queue.h"
 #include "storage_io.h"
 #include "file_names.h"
 #include "ftp.h"
@@ -16,7 +17,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
-#include <deque>
 #include <fstream>
 #include <functional>
 #include <set>
@@ -58,15 +58,7 @@ constexpr std::uint64_t kSpare = 256ull << 20;
 // not hold what was written there.
 constexpr std::uint64_t kRewind = 4u << 20;
 
-struct Entry {
-    std::uint64_t serial = 0; // tells entries apart for the threads
-    std::string source;
-    std::string id;
-    State state = State::queued;
-    std::uint64_t done = 0;
-    std::uint64_t total = 0;
-    std::string error;
-};
+using DownloadQueue::Entry;
 
 struct SourceState {
     std::string key;
@@ -98,7 +90,8 @@ struct Shared {
     bool configured = false;
     std::string error; // about sources.json
     std::vector<std::shared_ptr<SourceState>> sources;
-    std::deque<Entry> queue;
+    DownloadQueue::Entries queue;
+    std::string queue_error;
     // Deleted by the download thread without the lock (a file of gigabytes takes a while), and
     // before it begins another download: one of the same game finds nothing of the old one.
     std::vector<Discard> discards;
@@ -109,6 +102,7 @@ struct Shared {
     std::uint64_t serials = 0;
     bool threads = false;
     bool queue_read = false;
+    bool queue_saved = false;
     std::uint64_t generation = 1;
     std::mutex catalog_build;
     std::shared_ptr<const Catalog::Index> catalog;
@@ -262,23 +256,22 @@ void LoadCatalog(Shared& s, SourceState& state) {
     }
 }
 
-void SaveQueue(Shared& s) {
-    Json entries = Json::array();
-    for (const Entry& entry : s.queue) entries.push_back({{"source", entry.source}, {"id", entry.id}});
-    if (!Storage::Replace(s.paths.config + "/queue.json", entries.dump())) Log("could not write queue.json");
+bool SaveQueue(Shared& s, DownloadQueue::Entries next) {
+    if (!s.queue_read) return false;
+    if (!DownloadQueue::Commit(s.paths.config + "/queue.json", s.queue, std::move(next))) {
+        s.queue_error = "Cannot write queue.json. The download queue is unchanged.";
+        Log(s.queue_error);
+        return false;
+    }
+    s.queue_saved = true;
+    s.queue_error.clear();
+    return true;
 }
 
-void LoadQueue(Shared& s) {
-    const Json entries = Json::parse(Storage::ReadOrEmpty(s.paths.config + "/queue.json"), nullptr, false);
-    if (!entries.is_array()) return;
-    for (const Json& item : entries) {
-        if (!item.is_object() || Text(item, "source").empty() || Text(item, "id").empty()) continue;
-        Entry entry;
-        entry.serial = ++s.serials;
-        entry.source = Text(item, "source");
-        entry.id = Text(item, "id");
-        s.queue.push_back(entry);
-    }
+bool RemoveQueued(Shared& s, std::uint64_t serial) {
+    auto next = s.queue;
+    std::erase_if(next, [serial](const Entry& entry) { return entry.serial == serial; });
+    return SaveQueue(s, std::move(next));
 }
 
 // ---- sources.json ----
@@ -605,7 +598,7 @@ std::uint64_t Present(const Paths& paths, const Game& game) {
 }
 
 // Unfinished downloads of games that are no longer in the queue (cancelled while one was still
-// writing, a queue file that was lost, a source taken out of sources.json): nothing of them is kept.
+// writing, for example). Only a successfully loaded or saved queue authorizes cleanup.
 void RemoveLeftovers(const Shared& s) {
     if (s.lister == nullptr) return;
     const auto names = [&](const std::string& folder) {
@@ -803,15 +796,17 @@ void DownloadThread() {
         if (cancelled) s.cancel.store(0);
         const auto at = std::find_if(s.queue.begin(), s.queue.end(), [&](const Entry& e) { return e.serial == serial; });
         // Cancelled once it was all in place already: it is done, and on the console.
-        if (cancelled && outcome != Outcome::done) {
-            DiscardParts(s, game.source, game.id, &game);
-            if (at != s.queue.end()) s.queue.erase(at);
-            SaveQueue(s);
-        } else if (outcome == Outcome::done) {
-            RemoveStaged(paths, game.source, game.id, {});
-            if (at != s.queue.end()) s.queue.erase(at);
-            SaveQueue(s);
-            ++s.generation;
+        if (cancelled || outcome == Outcome::done) {
+            if (outcome == Outcome::done) ++s.generation;
+            if (at != s.queue.end() && !RemoveQueued(s, serial)) {
+                at->state = State::failed;
+                at->error = s.queue_error;
+                at->done = Present(paths, game);
+            } else if (outcome == Outcome::done) {
+                RemoveStaged(paths, game.source, game.id, {});
+            } else {
+                DiscardParts(s, game.source, game.id, &game);
+            }
         } else if (at != s.queue.end()) {
             at->done = Present(paths, game);
             if (outcome == Outcome::stopped) {
@@ -838,16 +833,24 @@ void Start(const Paths& paths, CoverWriter writer, FolderLister lister) {
     MakeFolders(paths.covers);
     ReadSources(s);
     if (!s.queue_read) {
-        s.queue_read = true;
-        LoadQueue(s);
-        // What each one has on the console already, before its download goes on.
-        for (Entry& entry : s.queue)
+        const auto read = DownloadQueue::Load(paths.config + "/queue.json", s.queue);
+        s.queue_read = read != Storage::ReadResult::Error;
+        s.queue_saved = read == Storage::ReadResult::Ok;
+        if (!s.queue_read) {
+            s.queue_error = "Cannot read queue.json. Repair the queue and reopen the menu to resume downloads.";
+            Log(s.queue_error);
+        } else {
+            s.queue_error.clear();
+        }
+        for (Entry& entry : s.queue) {
+            entry.serial = ++s.serials;
             if (const Game* game = FindGame(s, entry.source, entry.id)) {
                 entry.total = game->size;
                 entry.done = Present(s.paths, *game);
             }
+        }
     }
-    RemoveLeftovers(s);
+    if (s.queue_saved) RemoveLeftovers(s);
     for (Entry& entry : s.queue)
         // One whose download did not end before the menu was away; not the one still in a transfer
         // (Stop does not wait for ever).
@@ -895,7 +898,7 @@ Status Current() {
     const std::lock_guard lock(s.lock);
     Status status;
     status.configured = s.configured;
-    status.error = s.error;
+    status.error = s.queue_error.empty() ? s.error : s.queue_error;
     status.generation = s.generation;
     status.ftp_port = s.ftp.port;
     for (const auto& state : s.sources) {
@@ -965,12 +968,14 @@ bool Enqueue(const std::string& source, const std::string& id, bool first) {
     Shared& s = State_();
     const std::lock_guard lock(s.lock);
     const Game* game = FindGame(s, source, id);
-    if (game == nullptr) return false;
-    auto at = std::find_if(s.queue.begin(), s.queue.end(),
+    if (game == nullptr || !s.queue_read) return false;
+    auto next = s.queue;
+    bool resume = false;
+    auto at = std::find_if(next.begin(), next.end(),
                            [&](const Entry& entry) { return entry.source == source && entry.id == id; });
-    if (at == s.queue.end()) {
+    if (at == next.end()) {
         // The same game from another source is already coming.
-        for (const Entry& entry : s.queue)
+        for (const Entry& entry : next)
             if (const Game* other = FindGame(s, entry.source, entry.id); other && SameGame(*other, *game)) return false;
         Entry entry;
         entry.serial = ++s.serials;
@@ -978,27 +983,28 @@ bool Enqueue(const std::string& source, const std::string& id, bool first) {
         entry.id = id;
         entry.total = game->size;
         entry.done = Present(s.paths, *game);
-        if (first) s.queue.push_front(entry);
-        else s.queue.push_back(entry);
+        if (first) next.push_front(entry);
+        else next.push_back(entry);
     } else {
         if (at->state == State::failed) {
             at->state = State::queued;
             at->error.clear();
         }
         // Cancelled while it downloads, and wanted again before the download stopped: it goes on.
-        if (s.cancel.load() == at->serial) s.cancel.store(0);
+        resume = s.cancel.load() == at->serial;
         // Played now: it comes before the others (the one downloading goes on first).
-        if (first && at->state == State::queued && at != s.queue.begin()) {
+        if (first && at->state == State::queued && at != next.begin()) {
             Entry entry = *at;
-            s.queue.erase(at);
-            const auto after = std::find_if(s.queue.begin(), s.queue.end(),
+            next.erase(at);
+            const auto after = std::find_if(next.begin(), next.end(),
                                             [](const Entry& e) {
                                                 return e.state != State::downloading && e.state != State::verifying;
                                             });
-            s.queue.insert(after, entry);
+            next.insert(after, entry);
         }
     }
-    SaveQueue(s);
+    if (!SaveQueue(s, std::move(next))) return false;
+    if (resume) s.cancel.store(0);
     s.wake.notify_all();
     return true;
 }
@@ -1013,9 +1019,8 @@ bool Cancel(const std::string& source, const std::string& id) {
         s.cancel.store(at->serial); // the download thread removes it and its files
         return true;
     }
+    if (!RemoveQueued(s, at->serial)) return false;
     DiscardParts(s, source, id, FindGame(s, source, id));
-    s.queue.erase(at);
-    SaveQueue(s);
     return true;
 }
 

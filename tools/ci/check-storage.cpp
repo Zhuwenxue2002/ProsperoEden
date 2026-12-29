@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "profiles.h"
+#include "remote/download_queue.h"
 #include "remote/save_archive.h"
 #include "remote/save_backup.h"
 #include "ryujinx_saves.h"
@@ -160,6 +161,32 @@ void CheckTransfers() {
     assert(!fs::exists("exports/single/device"));
 }
 
+void CheckDownloads() {
+    namespace Queue = Eden::Remote::DownloadQueue;
+    const std::string file = "downloads/queue.json";
+    Queue::Entries jobs;
+    assert(Queue::Load(file, jobs) == Storage::ReadResult::Missing);
+    fs::create_directory("downloads");
+    const std::string valid = R"([{"source":"a","id":"1"},{"source":"b","id":"2"}])";
+    assert(Storage::Replace(file, valid));
+    assert(Queue::Load(file, jobs) == Storage::ReadResult::Ok);
+    assert(jobs.size() == 2 && jobs[0].source == "a" && jobs[1].id == "2");
+    assert(Storage::Replace(file, R"([{"source":"a","id":"1"},{}])"));
+    assert(Queue::Load(file, jobs) == Storage::ReadResult::Error && jobs.size() == 2);
+    assert(Storage::Replace(file, valid));
+    auto next = jobs;
+    next.pop_front();
+    fs::create_directory(file + ".tmp");
+    assert(!Queue::Commit(file, jobs, next));
+    assert(jobs.size() == 2 && Storage::ReadOrEmpty(file) == valid);
+    fs::remove(file + ".tmp");
+    assert(Queue::Commit(file, jobs, next));
+    assert(jobs.size() == 1 && jobs.front().source == "b");
+    Queue::Entries reloaded;
+    assert(Queue::Load(file, reloaded) == Storage::ReadResult::Ok);
+    assert(reloaded.size() == 1 && reloaded.front().id == "2");
+}
+
 void CheckPending() {
     namespace Sync = Eden::SaveSync;
     const std::string file = "queue/pending.json";
@@ -292,6 +319,7 @@ int main() {
     Eden::Remote::CheckCatalog();
     Eden::Remote::CheckSaveSync();
     CheckTransfers();
+    CheckDownloads();
     CheckPending();
     CheckHistory();
     CheckProfiles();
