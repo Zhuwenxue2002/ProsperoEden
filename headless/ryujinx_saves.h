@@ -15,7 +15,8 @@
 //
 // Export: the game's saves copied to <folder>/account and <folder>/device.
 #pragma once
-#include <cerrno>
+#include "file_names.h"
+#include "storage_io.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -40,17 +41,6 @@ struct Save {
     fs::path folder;  // bis/user/save/<save ID>/0
 };
 
-inline bool ReadFile(const fs::path& path, std::vector<char>& data) {
-    const int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) return false;
-    data.clear();
-    char buffer[16384];
-    ssize_t count;
-    while ((count = read(fd, buffer, sizeof(buffer))) > 0) data.insert(data.end(), buffer, buffer + count);
-    close(fd);
-    return count == 0;
-}
-
 inline fs::path IndexPath(const fs::path& root) {
     return root / "bis" / "system" / "save" / "8000000000000000" / "0" / "imkvdb.arc";
 }
@@ -74,10 +64,10 @@ inline std::vector<Save> FindSaves(const fs::path& folder, uint64_t title_id, st
         error = "no Ryujinx data";
         return saves;
     }
-    std::vector<char> index;
+    std::string index;
     constexpr std::size_t header = 12, entry = 0x8C;
-    if (!ReadFile(IndexPath(root), index) || index.size() < header || std::memcmp(index.data(), "IMKV", 4) != 0 ||
-        (index.size() - header) % entry != 0) {
+    if (Storage::Read(IndexPath(root).string(), index) != Storage::ReadResult::Ok ||
+        index.size() < header || std::memcmp(index.data(), "IMKV", 4) != 0 || (index.size() - header) % entry != 0) {
         error = "save index unreadable";
         return saves;
     }
@@ -100,6 +90,10 @@ inline std::vector<Save> FindSaves(const fs::path& folder, uint64_t title_id, st
         const fs::path save_folder = root / "bis" / "user" / "save" / name / "0";
         std::error_code status_error;
         if (fs::is_directory(save_folder, status_error)) saves.push_back({kind, save_folder});
+        else if (status_error && status_error != std::errc::no_such_file_or_directory) {
+            error = "cannot read " + save_folder.string();
+            return {};
+        }
     }
     if (saves.empty()) error = "none for this game";
     return saves;
@@ -109,33 +103,39 @@ inline std::vector<fs::directory_entry> ListFolder(const fs::path& folder, std::
 
 // The game's saves in a folder of hand-copied saves: folder/<title ID, 16 hex digits in either
 // case>/. With account/ or device/ inside, those are the two saves; otherwise the folder itself is
-// the account save. Empty folders do not count. Empty with error set when there is none.
+// the account save. An empty result with an error must not fall back to another source.
 inline std::vector<Save> FindFolderSaves(const fs::path& folder, uint64_t title_id, std::string& error) {
-    std::vector<Save> saves;
-    const auto holds_files = [](const fs::path& path) {
-        std::error_code list_error;
-        return !ListFolder(path, list_error).empty() && !list_error;
-    };
-    for (const char* format : {"%016llX", "%016llx"}) {
-        char name[17];
-        std::snprintf(name, sizeof(name), format, static_cast<unsigned long long>(title_id));
+    error.clear();
+    const std::string title = FileNames::TitleName(title_id);
+    const std::string lower = FileNames::Lower(title);
+    for (const auto& name : {title, lower}) {
         const fs::path game = folder / name;
-        std::error_code status_error;
-        if (!fs::is_directory(game, status_error)) continue;
-        const fs::path account = game / "account", device = game / "device";
-        const bool split = fs::is_directory(account, status_error) || fs::is_directory(device, status_error);
-        if (!split) {
-            if (holds_files(game)) saves.push_back({Kind::Account, game});
-        } else {
-            if (fs::is_directory(account, status_error) && holds_files(account))
-                saves.push_back({Kind::Account, account});
-            if (fs::is_directory(device, status_error) && holds_files(device))
-                saves.push_back({Kind::Device, device});
+        std::error_code ec;
+        if (fs::exists(game, ec)) {
+            const auto entries = ListFolder(game, ec);
+            bool split = false;
+            std::vector<Save> saves;
+            for (const auto& entry : entries) {
+                if (ec) break;
+                const auto leaf = entry.path().filename();
+                if (leaf != "account" && leaf != "device") continue;
+                if (!entry.is_directory(ec)) continue;
+                split = true;
+                if (!ListFolder(entry.path(), ec).empty())
+                    saves.push_back({leaf == "account" ? Kind::Account : Kind::Device, entry.path()});
+            }
+            if (!ec && !entries.empty()) {
+                if (!split) saves.push_back({Kind::Account, game});
+                return saves;
+            }
         }
-        if (!saves.empty()) return saves;
+        if (ec) {
+            error = "cannot read " + game.string();
+            return {};
+        }
+        if (title == lower) break;
     }
-    error = "none for this game";
-    return saves;
+    return {};
 }
 
 inline std::vector<fs::directory_entry> ListFolder(const fs::path& folder, std::error_code& error) {
@@ -150,15 +150,46 @@ inline std::vector<fs::directory_entry> ListFolder(const fs::path& folder, std::
 #endif
 }
 
-inline bool CopyFile(const fs::path& from, const fs::path& to) {
+namespace Detail {
+// Remove only a staging folder created by this operation. Two exports in
+// the same second must never share, overwrite or clean up the same files.
+class StagingFolder {
+public:
+    explicit StagingFolder(const fs::path& path) : path_(path) {}
+    StagingFolder(const StagingFolder&) = delete;
+    StagingFolder& operator=(const StagingFolder&) = delete;
+    ~StagingFolder() {
+        std::error_code ignored;
+        if (owned_) fs::remove_all(path_, ignored);
+    }
+
+    bool Create() {
+        std::error_code ec;
+        if (path_.has_parent_path()) fs::create_directories(path_.parent_path(), ec);
+        owned_ = !ec && fs::create_directory(path_, ec);
+        return owned_;
+    }
+    bool Publish(const fs::path& target) {
+        std::error_code ec;
+        if (!owned_ || fs::exists(target, ec) || ec || std::rename(path_.c_str(), target.c_str()) != 0)
+            return false;
+        owned_ = false;
+        return true;
+    }
+
+private:
+    fs::path path_;
+    bool owned_ = false;
+};
+
+inline bool CopyFile(const fs::path& from, const fs::path& to, std::vector<char>& buffer) {
     const int in = open(from.c_str(), O_RDONLY);
     if (in < 0) return false;
-    const int out = open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int out = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (out < 0) {
         close(in);
         return false;
     }
-    std::vector<char> buffer(1 << 20);
     bool ok = true;
     for (;;) {
         const ssize_t count = read(in, buffer.data(), buffer.size());
@@ -182,78 +213,138 @@ inline bool CopyFile(const fs::path& from, const fs::path& to) {
     return close(out) == 0 && ok;
 }
 
-inline bool CopyTree(const fs::path& from, const fs::path& to) {
+inline bool CopyTree(const fs::path& from, const fs::path& to, std::vector<char>& buffer, bool& has_files) {
     std::error_code error;
-    fs::create_directories(to, error);
-    if (error) return false;
     const auto entries = ListFolder(from, error);
-    if (error) return false;
+    if (error || !fs::create_directory(to, error)) return false;
     for (const auto& entry : entries) {
         const fs::path target = to / entry.path().filename();
-        std::error_code type_error;
-        const bool copied = entry.is_directory(type_error) ? CopyTree(entry.path(), target)
-                                                           : CopyFile(entry.path(), target);
-        if (type_error || !copied) return false;
+#if !defined(__PROSPERO__)
+        if (entry.is_symlink(error) || error) return false;
+#endif
+        if (entry.is_directory(error)) {
+            if (!CopyTree(entry.path(), target, buffer, has_files)) return false;
+        } else {
+            if (error || !entry.is_regular_file(error) || !CopyFile(entry.path(), target, buffer)) return false;
+            has_files = true;
+        }
     }
     return true;
 }
 
-// Copies each save into ProsperoEden's folder for its kind (account_folder or device_folder, that is
-// .../save/0000000000000000/<user ID or zeros>/<title ID>). What is already there is first moved
-// to backup_root/<name>-account or -device, so nothing is lost; a failed copy puts it back.
-// replaced, when given, tells whether there was a save to move away.
-inline bool Import(const std::vector<Save>& saves, const fs::path& account_folder, const fs::path& device_folder,
-                   const fs::path& backup_root, const std::string& name, std::string& error,
-                   bool* replaced = nullptr) {
-    if (replaced) *replaced = false;
+struct Transfer {
+    fs::path incoming;
+    fs::path target;
+    fs::path backup;
+    bool had_save = false;
+    bool backed_up = false;
+    bool installed = false;
+};
+
+// Undo the renames in reverse order. Never delete the old backup, even if
+// the device stops accepting writes during rollback.
+inline bool RollBack(std::vector<Transfer>& transfers, std::string& error) {
+    bool restored = true;
+    for (auto it = transfers.rbegin(); it != transfers.rend(); ++it) {
+        if ((it->installed && std::rename(it->target.c_str(), it->incoming.c_str()) != 0) ||
+            (it->backed_up && std::rename(it->backup.c_str(), it->target.c_str()) != 0)) {
+            error += ". Check " + it->target.string();
+            if (it->backed_up) error += " and its backup " + it->backup.string();
+            restored = false;
+        }
+    }
+    return restored;
+}
+} // namespace Detail
+
+enum class ImportResult { Imported, Replaced, Failed, RecoveryNeeded };
+
+// Stage both saves on the destination volume before moving either live
+// directory. The backup layout remains <title>-<timestamp>-account or -device.
+inline ImportResult Import(const std::vector<Save>& saves, const fs::path& account_folder,
+                           const fs::path& device_folder, const fs::path& backup_root,
+                           const std::string& name, std::string& error) {
+    const fs::path stage = backup_root / (name + ".incoming");
+    Detail::StagingFolder staging(stage);
+    if (saves.empty() || !staging.Create()) {
+        error = "cannot stage saves in " + stage.string();
+        return ImportResult::Failed;
+    }
+
+    std::vector<char> buffer(1 << 20);
+    std::vector<Detail::Transfer> transfers;
+    bool replaced = false;
     for (const Save& save : saves) {
         const bool account = save.kind == Kind::Account;
-        const fs::path& target = account ? account_folder : device_folder;
-        const fs::path backup = backup_root / (name + (account ? "-account" : "-device"));
-        std::error_code status_error, create_error;
-        const bool had_save = fs::exists(target, status_error);
-        if (status_error) {
-            error = "cannot read " + target.string();
-            return false;
+        const std::string kind = account ? "account" : "device";
+        auto& item = transfers.emplace_back(Detail::Transfer{
+            stage / kind, account ? account_folder : device_folder, backup_root / (name + "-" + kind)});
+        bool has_files = false;
+        if (!Detail::CopyTree(save.folder, item.incoming, buffer, has_files) || !has_files) {
+            error = "no complete save to copy from " + save.folder.string();
+            return ImportResult::Failed;
         }
-        if (had_save) {
-            fs::create_directories(backup_root, create_error);
-            if (create_error || std::rename(target.c_str(), backup.c_str()) != 0) {
-                error = "cannot back up " + target.string();
-                return false;
-            }
-            if (replaced) *replaced = true;
+        std::error_code ec;
+        if (item.target.has_parent_path()) fs::create_directories(item.target.parent_path(), ec);
+        if (!ec) item.had_save = fs::exists(item.target, ec);
+        if (ec || (item.had_save && (!fs::is_directory(item.target, ec) || fs::exists(item.backup, ec) || ec))) {
+            error = "cannot prepare a backup of " + item.target.string();
+            return ImportResult::Failed;
         }
-        if (!CopyTree(save.folder, target)) {
-            std::error_code cleanup_error;
-            fs::remove_all(target, cleanup_error);
-            if (had_save) std::rename(backup.c_str(), target.c_str());
-            error = "copy failed from " + save.folder.string();
-            return false;
+        replaced |= item.had_save;
+    }
+
+    for (auto& item : transfers) {
+        if (item.had_save) item.backed_up = std::rename(item.target.c_str(), item.backup.c_str()) == 0;
+        if (!item.had_save || item.backed_up)
+            item.installed = std::rename(item.incoming.c_str(), item.target.c_str()) == 0;
+        if (!item.installed) {
+            error = "cannot install " + item.target.string();
+            return Detail::RollBack(transfers, error) ? ImportResult::Failed : ImportResult::RecoveryNeeded;
         }
     }
-    return true;
+    return replaced ? ImportResult::Replaced : ImportResult::Imported;
 }
 
-// Copies the game's saves out: account_folder to target/account and device_folder to
-// target/device, each when it exists and holds anything. False with error set when there is
-// nothing to copy or a copy fails (what was copied is removed again).
 inline bool Export(const fs::path& account_folder, const fs::path& device_folder, const fs::path& target,
                    std::string& error) {
-    bool copied = false;
+    const fs::path stage = target.string() + ".incoming";
+    Detail::StagingFolder staging(stage);
+    bool started = false, copied = false;
+    std::vector<char> buffer;
     for (const bool account : {true, false}) {
         const fs::path& source = account ? account_folder : device_folder;
-        std::error_code status_error, list_error;
-        if (!fs::is_directory(source, status_error) || ListFolder(source, list_error).empty() || list_error) continue;
-        if (!CopyTree(source, target / (account ? "account" : "device"))) {
-            std::error_code cleanup_error;
-            fs::remove_all(target, cleanup_error);
+        std::error_code ec;
+        if (!fs::exists(source, ec) && !ec) continue;
+        if (ec || !fs::is_directory(source, ec)) {
+            error = "cannot read " + source.string();
+            return false;
+        }
+        if (!started) {
+            if (!staging.Create()) {
+                error = "cannot stage " + target.string();
+                return false;
+            }
+            buffer.resize(1 << 20);
+            started = true;
+        }
+        const auto destination = stage / (account ? "account" : "device");
+        bool has_files = false;
+        if (!Detail::CopyTree(source, destination, buffer, has_files)) {
             error = "copy failed from " + source.string();
             return false;
         }
-        copied = true;
+        if (!has_files) fs::remove_all(destination, ec);
+        copied |= has_files;
     }
-    if (!copied) error = "no save yet";
-    return copied;
+    if (!copied) {
+        error = "no save yet";
+        return false;
+    }
+    if (!staging.Publish(target)) {
+        error = "cannot publish " + target.string();
+        return false;
+    }
+    return true;
 }
 } // namespace Eden::RyujinxSaves

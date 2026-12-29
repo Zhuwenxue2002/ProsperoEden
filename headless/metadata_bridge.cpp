@@ -2,10 +2,7 @@
 #include "nacp_names.h"
 #include "metadata_bridge.h"
 #include "assets_dir.h"
-#include "file_names.h"
 #include "diagnostics.h"
-#include "profiles.h"
-#include "ryujinx_saves.h"
 #if defined(__PROSPERO__)
 #include "native_directory.h"
 #endif
@@ -16,7 +13,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -721,109 +717,6 @@ int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, u
     if (update_version && capacity) std::snprintf(update_version, capacity, "%s", found->second.update.c_str());
     if (dlc_count) *dlc_count = found->second.dlc;
     return !found->second.update.empty() || found->second.dlc != 0;
-}
-
-namespace {
-// The save folder name of the profile games use (profiles.h), as Eden's save paths spell it.
-// Without a profile file (no game has run yet) the one existing user save folder is used.
-std::string EdenUserFolder(const std::filesystem::path& saves, std::string& error) {
-    // The chosen profile's (profiles.h): a save goes in and comes out for whoever is playing.
-    std::vector<Eden::Profiles::Profile> profiles;
-    const auto result = Eden::Profiles::ReadProfiles(Eden::Profiles::File(), profiles);
-    if (result != Eden::Storage::ReadResult::Missing) {
-        const int index = Eden::Profiles::CurrentIndex(profiles);
-        if (index >= 0) return profiles[static_cast<std::size_t>(index)].Key();
-        error = "cannot determine the current profile from profiles.dat and prosperoeden.json";
-        return {};
-    }
-    std::error_code list_error;
-    std::vector<std::string> users;
-    for (const auto& entry : Eden::RyujinxSaves::ListFolder(saves, list_error)) {
-        const std::string name = entry.path().filename().string();
-        if (name.size() == 32 && name != std::string(32, '0')) users.push_back(name);
-    }
-    if (!list_error && users.size() == 1) return users.front();
-    error = "start any game once first, so ProsperoEden creates its user";
-    return {};
-}
-} // namespace
-
-namespace {
-struct SaveSource {
-    int kind = EDEN_SAVE_NONE;
-    std::vector<Eden::RyujinxSaves::Save> saves;
-};
-// A save folder copied by hand comes before a Ryujinx data folder: it names the game itself.
-SaveSource FindSaveSource(uint64_t title_id) {
-    std::string error;
-    SaveSource source;
-    source.saves = Eden::RyujinxSaves::FindFolderSaves(Eden::AssetsPath("save-import"), title_id, error);
-    if (!source.saves.empty()) {
-        source.kind = EDEN_SAVE_FOLDER;
-        return source;
-    }
-    source.saves = Eden::RyujinxSaves::FindSaves(Eden::AssetsPath("ryujinx"), title_id, error);
-    if (!source.saves.empty()) source.kind = EDEN_SAVE_RYUJINX;
-    return source;
-}
-using Eden::FileNames::TitleName;
-std::string TimeStamp() {
-    char stamp[32] = "now";
-    const std::time_t now = std::time(nullptr);
-    if (const std::tm* local = std::localtime(&now)) std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", local);
-    return stamp;
-}
-void PutPath(char* path, size_t capacity, const std::string& value) {
-    if (path && capacity) std::snprintf(path, capacity, "%s", value.c_str());
-}
-} // namespace
-
-int eden_save_import_source(uint64_t title_id) {
-    return title_id ? FindSaveSource(title_id).kind : EDEN_SAVE_NONE;
-}
-
-int eden_save_import(uint64_t title_id, char* path, size_t capacity) {
-    namespace fs = std::filesystem;
-    PutPath(path, capacity, "");
-    const SaveSource source = title_id ? FindSaveSource(title_id) : SaveSource{};
-    if (source.saves.empty()) return EDEN_SAVE_NOTHING;
-    std::string error;
-    const fs::path root = fs::path{Eden::UserDir()} / "nand" / "user" / "save" / "0000000000000000";
-    const std::string user = EdenUserFolder(root, error);
-    if (user.empty()) {
-        Eden::Report("save import", error.c_str());
-        return EDEN_SAVE_NO_USER;
-    }
-    const std::string title = TitleName(title_id);
-    const fs::path backups = fs::path{Eden::kDataDir} / "backup" / "save-import";
-    bool replaced = false;
-    if (!Eden::RyujinxSaves::Import(source.saves, root / user / title, root / std::string(32, '0') / title, backups,
-                                    title + "-" + TimeStamp(), error, &replaced)) {
-        Eden::Report("save import", error.c_str());
-        return EDEN_SAVE_FAILED;
-    }
-    if (replaced) PutPath(path, capacity, backups.string());
-    Eden::Report("save import", (title + (source.kind == EDEN_SAVE_FOLDER ? " from save-import" : " from ryujinx")).c_str());
-    return EDEN_SAVE_DONE;
-}
-
-int eden_save_export(uint64_t title_id, char* path, size_t capacity) {
-    namespace fs = std::filesystem;
-    PutPath(path, capacity, "");
-    if (!title_id) return EDEN_SAVE_NOTHING;
-    std::string error;
-    const fs::path root = fs::path{Eden::UserDir()} / "nand" / "user" / "save" / "0000000000000000";
-    const std::string user = EdenUserFolder(root, error);
-    if (user.empty()) return EDEN_SAVE_NOTHING;
-    const std::string title = TitleName(title_id);
-    const fs::path target = fs::path{Eden::AssetsPath("save-export")} / (title + "-" + TimeStamp());
-    if (!Eden::RyujinxSaves::Export(root / user / title, root / std::string(32, '0') / title, target, error)) {
-        Eden::Report("save export", error.c_str());
-        return error == "no save yet" ? EDEN_SAVE_NOTHING : EDEN_SAVE_FAILED;
-    }
-    PutPath(path, capacity, target.string());
-    Eden::Report("save export", target.string().c_str());
-    return EDEN_SAVE_DONE;
 }
 
 const char* eden_startup_error() {

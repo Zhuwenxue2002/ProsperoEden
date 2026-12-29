@@ -155,12 +155,8 @@ if(EDEN_PS5_OPENGL)
     target_link_libraries(eden-headless PRIVATE
         "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}" "${ZLIB_LIBRARY}")
     # The launcher calls OpenGL by name (the SDK's headers), not through glad.
-    set(launcher_definitions "GL_GLEXT_PROTOTYPES=1")
-    if(EXISTS "${EDEN_PORT_DIR}/ryujinx_saves.h")
-        list(APPEND launcher_definitions "EDEN_SAVE_IMPORT=1")
-    endif()
     set_source_files_properties(${launcher_sources}
-        PROPERTIES COMPILE_DEFINITIONS "${launcher_definitions}")
+        PROPERTIES COMPILE_DEFINITIONS "GL_GLEXT_PROTOTYPES=1")
     # Text in the scripts the baked font lacks: the console's own fonts, shaped by HarfBuzz
     # (a pinned source release, tools/deps.json) and drawn through stb_truetype.
     set(harfbuzz_dir "${PORT_ROOT}/.deps/harfbuzz-15.2.0/src")

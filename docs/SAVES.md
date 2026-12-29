@@ -10,7 +10,9 @@ Emulators like Eden keep a save as the files the game wrote, so nothing is conve
 - **Import from Ryujinx.** Copy Ryujinx's data folder (the one that holds `bis/`, or a portable folder around it) to `ryujinx/`. ProsperoEden finds the game's save in it: the first user's, and the device save when there is one.
 - **Export.** Square writes `save-export/<title ID>-<date>-<time>/`, with `account/` and `device/` inside. An exported folder can be imported again: put it in `save-import/` under the title ID.
 
-Cross imports, and asks before it replaces a save. The save it replaces is first moved to `/data/prosperoeden/backup/save-import`, so nothing is lost.
+Press Cross to import and confirm the replacement. ProsperoEden copies both saves to temporary folders before replacing either one. It keeps the previous saves in `/data/prosperoeden/backup/save-import` and tries to restore both if a replacement fails. If the drive becomes unavailable during recovery, keep the backups and check the paths in the error message.
+
+An export appears in `save-export/` once the copy is complete. If an export or backup with the same timestamp already exists, wait a second and try again. Save sync must finish before a manual transfer.
 
 ## Save sync
 

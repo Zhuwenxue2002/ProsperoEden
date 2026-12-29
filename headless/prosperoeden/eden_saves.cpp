@@ -9,12 +9,15 @@
 #include "profiles.h"
 #include "remote/backends.h"
 #include "remote/save_sync.h"
+#include "ryujinx_saves.h"
 #include "save_sync_config.h"
 #include "storage_io.h"
 #include "storage_paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -258,64 +261,141 @@ bool EdenServices::remove_profile(int index) {
     return true;
 }
 
-#ifdef EDEN_SAVE_IMPORT
-// Save transfer (ryujinx_saves.h): a save comes in from save-import/<title ID>/ or a Ryujinx data
-// folder in ryujinx/, and goes out to save-export/, all next to roms/.
+namespace {
+namespace fs = std::filesystem;
+namespace Transfer = Eden::RyujinxSaves;
+
+struct SaveSource {
+    pe::ui::SaveSource kind = pe::ui::SaveSource::none;
+    std::vector<Transfer::Save> saves;
+};
+
+// Prefer a folder named for this title over the Ryujinx save index.
+SaveSource FindSaveSource(std::uint64_t title_id) {
+    if (!title_id) return {};
+    std::string error;
+    auto saves = Transfer::FindFolderSaves(Eden::AssetsPath("save-import"), title_id, error);
+    if (!error.empty()) {
+        Eden::Report("save import", error.c_str());
+        return {};
+    }
+    if (!saves.empty()) return {pe::ui::SaveSource::folder, std::move(saves)};
+    saves = Transfer::FindSaves(Eden::AssetsPath("ryujinx"), title_id, error);
+    if (!saves.empty()) return {pe::ui::SaveSource::ryujinx, std::move(saves)};
+    return {};
+}
+
+std::string TransferName(const std::string& title) {
+    char stamp[32] = "now";
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    if (localtime_r(&now, &local)) std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+    return title + "-" + stamp;
+}
+
+struct SavePaths {
+    fs::path account;
+    fs::path device;
+};
+
+// A missing profile table before the first game has run can use a single
+// existing user directory. A damaged table must never select another user.
+std::optional<SavePaths> TransferPaths(const std::string& title, pe::ui::SaveSyncStage stage,
+                                       std::string* message) {
+    if (stage == pe::ui::SaveSyncStage::working || stage == pe::ui::SaveSyncStage::conflict) {
+        *message = tr("Syncing save data");
+        return std::nullopt;
+    }
+    const fs::path root = fs::path{Eden::UserDir()} / "nand" / "user" / "save" / "0000000000000000";
+    const std::string device(32, '0');
+    std::vector<Eden::Profiles::Profile> profiles;
+    const auto result = Eden::Profiles::ReadProfiles(Eden::Profiles::File(), profiles);
+    std::string user;
+    if (result == Eden::Storage::ReadResult::Missing) {
+        std::error_code ec;
+        for (const auto& entry : Transfer::ListFolder(root, ec)) {
+            const auto name = entry.path().filename().string();
+            if (name.size() != 32 || name == device ||
+                !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isxdigit(c); })) continue;
+            const bool directory = entry.is_directory(ec);
+            if (ec) break;
+            if (!directory) continue;
+            if (!user.empty()) {
+                user.clear();
+                break;
+            }
+            user = name;
+        }
+        if (ec || user.empty()) {
+            *message = tr("Start any game once before importing a save.");
+            return std::nullopt;
+        }
+    } else {
+        const int index = Eden::Profiles::CurrentIndex(profiles);
+        if (index < 0) {
+            Eden::Report("save transfer", "Cannot determine the player from profiles.dat and prosperoeden.json");
+            *message = tr("Could not save. Please try again.");
+            return std::nullopt;
+        }
+        user = profiles[static_cast<std::size_t>(index)].Key();
+    }
+    return SavePaths{root / user / title, root / device / title};
+}
+} // namespace
+
 bool EdenServices::save_transfer_available() { return true; }
 
 pe::ui::SaveSource EdenServices::save_import_source(std::uint64_t title_id) {
-    switch (eden_save_import_source(title_id)) {
-    case EDEN_SAVE_FOLDER: return pe::ui::SaveSource::folder;
-    case EDEN_SAVE_RYUJINX: return pe::ui::SaveSource::ryujinx;
-    default: return pe::ui::SaveSource::none;
-    }
+    return FindSaveSource(title_id).kind;
 }
 
 bool EdenServices::save_import(std::uint64_t title_id, std::string* message) {
-    char backup[256]{};
-    switch (eden_save_import(title_id, backup, sizeof(backup))) {
-    case EDEN_SAVE_DONE:
-        *message = backup[0] ? tr("Imported. The save it replaced was backed up.") : tr("Imported.");
-        return true;
-    case EDEN_SAVE_NOTHING: {
-        const auto title = Eden::FileNames::TitleName(title_id);
+    const auto source = FindSaveSource(title_id);
+    const auto title = Eden::FileNames::TitleName(title_id);
+    if (source.saves.empty()) {
         *message = fill(tr("To import, copy a Ryujinx folder to ryujinx/ or a save to save-import/{0}/, next to roms/."),
                         {title});
         return false;
     }
-    case EDEN_SAVE_NO_USER:
-        *message = tr("Start any game once before importing a save.");
-        return false;
-    default:
-        *message = tr("Import failed. The current save is unchanged.");
+    const auto paths = TransferPaths(title, save_sync().stage, message);
+    if (!paths) return false;
+    const fs::path backups = fs::path{Eden::kDataDir} / "backup" / "save-import";
+    std::string error;
+    const auto result = Transfer::Import(source.saves, paths->account, paths->device, backups, TransferName(title), error);
+    if (result == Transfer::ImportResult::Failed || result == Transfer::ImportResult::RecoveryNeeded) {
+        Eden::Report("save import", error.c_str());
+        *message = result == Transfer::ImportResult::RecoveryNeeded ? error :
+                   tr("Import failed. The current save is unchanged.");
         return false;
     }
+    const char* origin = source.kind == pe::ui::SaveSource::folder ? " from save-import" : " from ryujinx";
+    Eden::Report("save import", (title + origin).c_str());
+    *message = result == Transfer::ImportResult::Replaced ?
+               tr("Imported. The save it replaced was backed up.") : tr("Imported.");
+    return true;
 }
 
 bool EdenServices::save_export(std::uint64_t title_id, std::string* message) {
-    char folder[256]{};
-    switch (eden_save_export(title_id, folder, sizeof(folder))) {
-    case EDEN_SAVE_DONE: {
-        // The end of the path tells it apart: save-export/<title ID>-<date>-<time>.
-        const std::string path = folder;
-        const std::size_t name = path.rfind("save-export/");
-        *message = fill(tr("Exported to {0}."), {name == std::string::npos ? path : path.substr(name)});
-        return true;
-    }
-    case EDEN_SAVE_NOTHING:
+    if (!title_id) {
         *message = tr("This game has no save to export yet.");
         return false;
-    default:
-        *message = tr("Export failed. Check that the game files folder can be written.");
+    }
+    const auto title = Eden::FileNames::TitleName(title_id);
+    const auto paths = TransferPaths(title, save_sync().stage, message);
+    if (!paths) return false;
+    const auto name = TransferName(title);
+    const fs::path target = fs::path{Eden::AssetsPath("save-export")} / name;
+    std::string error;
+    if (!Transfer::Export(paths->account, paths->device, target, error)) {
+        Eden::Report("save export", error.c_str());
+        *message = error == "no save yet" ? tr("This game has no save to export yet.") :
+                   tr("Export failed. Check that the game files folder can be written.");
         return false;
     }
+    *message = fill(tr("Exported to {0}."), {"save-export/" + name});
+    Eden::Report("save export", target.string().c_str());
+    return true;
 }
-#else
-bool EdenServices::save_transfer_available() { return false; }
-pe::ui::SaveSource EdenServices::save_import_source(std::uint64_t) { return pe::ui::SaveSource::none; }
-bool EdenServices::save_import(std::uint64_t, std::string*) { return false; }
-bool EdenServices::save_export(std::uint64_t, std::string*) { return false; }
-#endif
 
 void EdenServices::ResumePendingSaves() {
     if (!Eden::FilesystemAccess()) return;

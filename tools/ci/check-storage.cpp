@@ -2,6 +2,7 @@
 #include "profiles.h"
 #include "remote/save_archive.h"
 #include "remote/save_backup.h"
+#include "ryujinx_saves.h"
 #include "settings_store.h"
 #include "storage_io.h"
 
@@ -94,6 +95,55 @@ void CheckArchive() {
     assert(!fs::exists("ambiguous"));
 }
 
+void CheckTransfers() {
+    namespace Saves = Eden::RyujinxSaves;
+    using Result = Saves::ImportResult;
+    const std::string account = "live/account", device = "live/device";
+    const std::string source = "imports/" + title;
+    std::string error;
+    for (const auto& dir : {account, device, source + "/account", source + "/device"})
+        fs::create_directories(dir);
+    assert(Storage::Replace(account + "/a", "old account"));
+    assert(Storage::Replace(device + "/d", "old device"));
+    assert(Storage::Replace(source + "/account/a", "new account"));
+    assert(Storage::Replace(source + "/device/d", "new device"));
+    auto saves = Saves::FindFolderSaves("imports", 0x0100000000000001ULL, error);
+    assert(saves.size() == 2);
+    if (saves.front().kind == Saves::Kind::Device) std::swap(saves.front(), saves.back());
+    assert(saves.front().kind == Saves::Kind::Account && saves.back().kind == Saves::Kind::Device);
+
+    // A read failure on the second source must leave both live saves alone.
+    fs::rename(source + "/device", "disconnected");
+    assert(Saves::Import(saves, account, device, "history", title, error) == Result::Failed);
+    assert(Storage::ReadOrEmpty(account + "/a") == "old account");
+    assert(Storage::ReadOrEmpty(device + "/d") == "old device");
+    assert(!fs::exists("history/" + title + "-account"));
+    fs::rename("disconnected", source + "/device");
+
+    // Simulate a destination disappearing between preflight and rename:
+    // the first swap moves the nested destination out of the way.
+    fs::create_directory(account + "/nested");
+    assert(Saves::Import(saves, account, account + "/nested", "history", title, error) == Result::Failed);
+    assert(Storage::ReadOrEmpty(account + "/a") == "old account" && fs::exists(account + "/nested"));
+    assert(Saves::Import(saves, account, device, "history", title, error) == Result::Replaced);
+    assert(Storage::ReadOrEmpty(account + "/a") == "new account");
+    assert(Storage::ReadOrEmpty(device + "/d") == "new device");
+    assert(Storage::ReadOrEmpty("history/" + title + "-account/a") == "old account");
+    assert(Storage::ReadOrEmpty("history/" + title + "-device/d") == "old device");
+    assert(Saves::Import(saves, account, device, "history", title, error) == Result::Failed);
+    assert(Storage::ReadOrEmpty("history/" + title + "-account/a") == "old account");
+
+    assert(Saves::Export(account, device, "exports/first", error));
+    assert(Storage::Replace(account + "/a", "later"));
+    assert(!Saves::Export(account, device, "exports/first", error));
+    assert(Storage::ReadOrEmpty("exports/first/account/a") == "new account");
+    assert(Storage::ReadOrEmpty("exports/first/device/d") == "new device");
+    assert(!Saves::Export(account, device + "/d", "exports/partial", error));
+    assert(!fs::exists("exports/partial") && !fs::exists("exports/partial.incoming"));
+    assert(Saves::Export(account, "absent", "exports/single", error));
+    assert(!fs::exists("exports/single/device"));
+}
+
 void CheckHistory() {
     const std::string file = "preferences.json";
     assert(Storage::Replace(file, R"({"system":{"language":"ja"},"games":{"0100000000000001":{"language":"fr"}}})"));
@@ -177,8 +227,9 @@ void CheckSettings() {
 int main() {
     CheckBackup();
     CheckArchive();
+    CheckTransfers();
     CheckHistory();
     CheckProfiles();
     CheckSettings();
-    std::puts("Storage: backup recovery, rollback, retention, archive round trip and profile history PASS");
+    std::puts("Storage: recovery, rollback, retention, archives, transfers, profiles and settings PASS");
 }
