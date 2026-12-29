@@ -63,8 +63,9 @@ target_compile_options(eden-pad PRIVATE -fno-rtti -fwrapv $<$<BOOL:${PS5_NATIVE}
 set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
 set_source_files_properties("${EDEN_PORT_DIR}/pad_haptics.cpp" PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp")
-# A named module for the PS5 audio adapter: see headless/audio.cpp.
-target_sources(audio_core PUBLIC FILE_SET eden_audio_modules TYPE CXX_MODULES BASE_DIRS "${EDEN_PORT_DIR}" FILES "${EDEN_PORT_DIR}/audio_module.ixx")
+# audio.cpp defines the global classes declared by audio_devices.h. Eden's
+# included headers still import common modules.
+set_property(TARGET audio_core PROPERTY CXX_SCAN_FOR_MODULES ON)
 target_include_directories(audio_core PRIVATE "${EDEN_PORT_DIR}" "${device_contracts}")
 file(READ "${PROJECT_SOURCE_DIR}/src/audio_core/sink/sink_details.cpp" sink_source)
 eden_replace_exact(sink_source sink_details.cpp 1

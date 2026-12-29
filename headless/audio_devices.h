@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The PS5 AudioOut sink: Eden's in-process audio output adapter.
 #pragma once
-#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 #include "audio_core/sink/sink.h"
@@ -19,10 +19,9 @@ public:
     void Stop() override;
     void Finalize() override;
     void AppendBuffer(AudioCore::Sink::SinkBuffer&, std::span<s16>) override;
-    bool Healthy() const { return !failed; }
 private:
     int handle = -1;
-    std::atomic<bool> failed = false;
+    bool failed = false;
     bool in_flight = false;
     u64 output_frames = 0;
     u64 nonzero_frames = 0;

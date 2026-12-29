@@ -53,12 +53,19 @@ AudioStream::AudioStream(AudioCore::Host& system, u32 channels, const std::strin
             std::array<s16, kAudioOutGrain * 2> block{};
             std::unique_lock lock(mutex);
             while (!stop.stop_requested()) {
-                if (!wake.wait(lock, stop, [this] { return !IsPaused(); })) break;
+                if (IsPaused() && !wake.wait(lock, stop, [this] { return !IsPaused(); })) break;
                 ProcessAudioOutAndRender(block, kAudioOutGrain);
                 // AudioOut paces complete 256-frame, 48 kHz stereo blocks.
                 in_flight = true;
                 lock.unlock();
                 const int result = sceAudioOutOutput(handle, block.data());
+                // Only this worker updates the counters. Finalize reads them
+                // after joining, so producers need not wait for this scan.
+                if (result >= 0) {
+                    output_frames += kAudioOutGrain;
+                    for (std::size_t frame = 0; frame < kAudioOutGrain; ++frame)
+                        nonzero_frames += block[frame * 2] != 0 || block[frame * 2 + 1] != 0;
+                }
                 lock.lock();
                 in_flight = false;
                 wake.notify_all();
@@ -68,9 +75,6 @@ AudioStream::AudioStream(AudioCore::Host& system, u32 channels, const std::strin
                     LOG_ERROR(Audio_Sink, "PS5 AudioOut output failed");
                     break;
                 }
-                output_frames += kAudioOutGrain;
-                for (std::size_t frame = 0; frame < kAudioOutGrain; ++frame)
-                    nonzero_frames += block[frame * 2] != 0 || block[frame * 2 + 1] != 0;
             }
         });
     } catch (...) {
@@ -99,7 +103,7 @@ void AudioStream::Finalize() {
         const int drain = sceAudioOutOutput(handle, nullptr);
         const int close = sceAudioOutClose(handle);
         LOG_INFO(Audio_Sink, "EDEN_AUDIO_PORT_CLOSED frames={} nonzero={} failed={} drain={} close={}",
-                 output_frames, nonzero_frames, failed.load(), drain, close);
+                 output_frames, nonzero_frames, failed, drain, close);
         handle = -1;
     }
 }
