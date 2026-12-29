@@ -23,13 +23,13 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <random>
 #include <string>
 #include <string_view>
 #include <vector>
 #include "settings/document.h"
+#include "storage_io.h"
 #include "storage_paths.h"
 
 namespace Eden::Profiles {
@@ -73,13 +73,14 @@ inline std::string FitName(std::string_view name) {
     return fitted;
 }
 
-// The profiles of a file, in Eden's order (the file's, without its empty entries). Empty when
-// there is no file yet, or one that is not Eden's.
-inline std::vector<Profile> Read(const std::string& file = File()) {
-    std::vector<Profile> profiles;
-    std::ifstream in(file, std::ios::binary);
-    std::array<char, kFileBytes> data{};
-    if (!in.read(data.data(), data.size())) return profiles;
+// Only a missing file is a first start. Never replace an unreadable or
+// truncated table with a new ID: all existing account saves depend on it.
+inline Storage::ReadResult ReadProfiles(const std::string& file, std::vector<Profile>& profiles) {
+    profiles.clear();
+    std::string data;
+    const auto result = Storage::Read(file, data, kFileBytes);
+    if (result != Storage::ReadResult::Ok) return result;
+    if (data.size() != kFileBytes) return Storage::ReadResult::Error;
     for (std::size_t index = 0; index < kMax; ++index) {
         const char* entry = data.data() + kHeaderBytes + index * kEntryBytes;
         Profile profile;
@@ -92,6 +93,12 @@ inline std::vector<Profile> Read(const std::string& file = File()) {
         std::memcpy(profile.rest.data() + 8, entry + 32 + 8 + kNameBytes, profile.rest.size() - 8);
         profiles.push_back(std::move(profile));
     }
+    return profiles.empty() ? Storage::ReadResult::Error : Storage::ReadResult::Ok;
+}
+
+inline std::vector<Profile> Read(const std::string& file = File()) {
+    std::vector<Profile> profiles;
+    ReadProfiles(file, profiles);
     return profiles;
 }
 
@@ -111,15 +118,9 @@ inline bool Write(const std::vector<Profile>& profiles, const std::string& file 
         std::memcpy(entry + 32 + 8 + kNameBytes, profile.rest.data() + 8, profile.rest.size() - 8);
     }
     std::error_code error;
-    std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
-    const std::string staged = file + ".new";
-    {
-        std::ofstream out(staged, std::ios::binary | std::ios::trunc);
-        if (!out.write(data.data(), data.size()) || !out.flush()) return false;
-    }
-    std::filesystem::rename(staged, file, error);
-    if (error) std::remove(staged.c_str());
-    return !error;
+    const auto parent = std::filesystem::path(file).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, error);
+    return !error && Storage::Replace(file, {data.data(), data.size()});
 }
 
 // A profile with a new ID.
@@ -167,13 +168,14 @@ struct State {
 inline State Resolve(int user = -1, const std::string& file = File(),
                      const std::string& settings = SettingsFile()) {
     State state;
-    state.profiles = Read(file);
-    if (state.profiles.empty()) {
+    const auto result = ReadProfiles(file, state.profiles);
+    if (result == Storage::ReadResult::Error) return {};
+    if (result == Storage::ReadResult::Missing) {
         // Before any game ran: the profile Eden would have made on the first one.
         state.profiles.push_back(Make("Player 1"));
-        if (!Write(state.profiles, file)) return state;
+        if (!Write(state.profiles, file)) return {};
     }
-    (void)Settings::UpdateWhole(settings, [&](Settings::Json& document) {
+    const bool selected = Settings::UpdateWhole(settings, [&](Settings::Json& document) {
         const std::string saved = SettingsValue(document, "/profiles/current");
         const std::string first = SettingsValue(document, "/profiles/first");
         const std::string users = user >= 0 ? "/profiles/users/" + std::to_string(user) : std::string{};
@@ -191,6 +193,9 @@ inline State Resolve(int user = -1, const std::string& file = File(),
         document["profiles"]["first"] = owner;
         return true;
     });
+    // A single profile is unambiguous even with unavailable settings. With
+    // several, the launcher and the game must agree on the persisted choice.
+    if (!selected && state.profiles.size() > 1) return {};
     return state;
 }
 
@@ -236,9 +241,9 @@ inline bool Forget(const Profile& profile, const std::string& settings = Setting
     });
 }
 
-// The chosen profile's place in Eden's list (Settings::values.current_user), for a game start.
-inline int CurrentIndex(const std::string& file = File(), const std::string& settings = SettingsFile()) {
-    const std::vector<Profile> profiles = Read(file);
-    return std::max(0, IndexOf(profiles, SettingsValue(Settings::LoadWhole(settings), "/profiles/current")));
+// Resolve the selection in the same snapshot that supplies the save path.
+inline int CurrentIndex(const std::vector<Profile>& profiles, const std::string& settings = SettingsFile()) {
+    if (profiles.size() == 1) return 0;
+    return IndexOf(profiles, SettingsValue(Settings::LoadWhole(settings), "/profiles/current"));
 }
 } // namespace Eden::Profiles

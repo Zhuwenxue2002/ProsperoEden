@@ -1595,11 +1595,12 @@ struct GameSession {
             // Who is playing (profiles.h): Eden opens this user of its list, and the game's
             // save data is that user's.
             const auto who = Eden::Profiles::Resolve();
+            if (who.profiles.empty())
+                throw std::runtime_error("Cannot open the player profile. Check profiles.dat and prosperoeden.json before playing.");
             Settings::values.current_user = who.current;
-            if (!who.profiles.empty())
-                Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
-                                        " (" + std::to_string(who.current + 1) + " of " +
-                                        std::to_string(who.profiles.size()) + ")").c_str());
+            Eden::Report("launch", ("Profile: " + who.profiles[static_cast<std::size_t>(who.current)].name +
+                                    " (" + std::to_string(who.current + 1) + " of " +
+                                    std::to_string(who.profiles.size()) + ")").c_str());
         }
         // The game's RNG seed fixes where its code is loaded and nothing else
         // (load_address.h): Eden's own setting stays off, so the random numbers the game

@@ -728,15 +728,21 @@ namespace {
 // Without a profile file (no game has run yet) the one existing user save folder is used.
 std::string EdenUserFolder(const std::filesystem::path& saves, std::string& error) {
     // The chosen profile's (profiles.h): a save goes in and comes out for whoever is playing.
-    if (const auto profiles = Eden::Profiles::Read(); !profiles.empty())
-        return profiles[static_cast<std::size_t>(Eden::Profiles::CurrentIndex())].Key();
+    std::vector<Eden::Profiles::Profile> profiles;
+    const auto result = Eden::Profiles::ReadProfiles(Eden::Profiles::File(), profiles);
+    if (result != Eden::Storage::ReadResult::Missing) {
+        const int index = Eden::Profiles::CurrentIndex(profiles);
+        if (index >= 0) return profiles[static_cast<std::size_t>(index)].Key();
+        error = "cannot determine the current profile from profiles.dat and prosperoeden.json";
+        return {};
+    }
     std::error_code list_error;
     std::vector<std::string> users;
     for (const auto& entry : Eden::RyujinxSaves::ListFolder(saves, list_error)) {
         const std::string name = entry.path().filename().string();
         if (name.size() == 32 && name != std::string(32, '0')) users.push_back(name);
     }
-    if (users.size() == 1) return users.front();
+    if (!list_error && users.size() == 1) return users.front();
     error = "start any game once first, so ProsperoEden creates its user";
     return {};
 }

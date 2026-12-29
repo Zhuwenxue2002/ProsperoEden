@@ -108,6 +108,38 @@ void CheckHistory() {
         assert(Eden::Settings::GameLanguage(settings, id, language) == Eden::PreferencesFor(id, file).language);
 }
 
+void CheckProfiles() {
+    namespace Profiles = Eden::Profiles;
+    const std::string table = "users/profiles.dat", settings = "users/settings.json";
+    const auto initial = Profiles::Resolve(1, table, settings);
+    assert(initial.profiles.size() == 1);
+    auto rows = initial.profiles;
+    rows[0].rest.front() = 10;
+    rows[0].rest.back() = 42;
+    rows.push_back(Profiles::Make("Player 2"));
+    assert(Profiles::Write(rows, table));
+    assert(Profiles::Choose(rows[0], 1, settings));
+    assert(Profiles::Choose(rows[1], 2, settings));
+    const auto loaded = Profiles::Read(table);
+    assert(loaded.size() == 2 && loaded[0].rest == rows[0].rest && loaded[1].name == rows[1].name);
+    assert(Profiles::CurrentIndex(loaded, settings) == 1);
+    assert(Profiles::Resolve(1, table, settings).current == 0);
+    assert(Profiles::Resolve(2, table, settings).current == 1);
+
+    const auto saved = Storage::ReadOrEmpty(settings);
+    const auto valid = Storage::ReadOrEmpty(table);
+    assert(valid.size() == Profiles::kFileBytes);
+    for (const auto& invalid : {valid.substr(0, 0x100), valid + "?", std::string(valid.size(), '\0')}) {
+        assert(Storage::Replace(table, invalid));
+        assert(Profiles::Resolve(1, table, settings).profiles.empty());
+        assert(Storage::ReadOrEmpty(table) == invalid && Storage::ReadOrEmpty(settings) == saved);
+    }
+    assert(Storage::Replace(table, valid));
+    assert(Storage::Replace(settings, "{"));
+    assert(Profiles::Resolve(1, table, settings).profiles.empty());
+    assert(Profiles::CurrentIndex(loaded, settings) < 0);
+}
+
 void CheckSettings() {
     const std::string file = "profiles.json";
     Eden::Profiles::Profile first, second;
@@ -146,6 +178,7 @@ int main() {
     CheckBackup();
     CheckArchive();
     CheckHistory();
+    CheckProfiles();
     CheckSettings();
     std::puts("Storage: backup recovery, rollback, retention, archive round trip and profile history PASS");
 }
