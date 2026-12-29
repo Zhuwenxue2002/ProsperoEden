@@ -28,13 +28,13 @@ inline std::vector<std::string> ReadGameList(const Json& game, const char* key) 
 
 inline bool EditGameList(uint64_t title_id, const char* key, const std::string& file, auto edit) {
     if (!title_id) return false;
-    Json document = LoadForWrite(file);
-    auto& game = GameObject(document, title_id);
-    auto names = ReadGameList(game, key);
-    edit(names);
-    if (names.empty()) game.erase(key);
-    else game[key] = std::move(names);
-    return Write(document, file);
+    return Update(file, [&](Json& document) {
+        auto& game = GameObject(document, title_id);
+        auto names = ReadGameList(game, key);
+        edit(names);
+        if (names.empty()) game.erase(key);
+        else game[key] = std::move(names);
+    });
 }
 
 inline bool SetGameListEntry(uint64_t title_id, const char* key, std::string_view name, bool listed,
@@ -47,11 +47,11 @@ inline bool SetGameListEntry(uint64_t title_id, const char* key, std::string_vie
 
 inline bool SaveGameSwitch(uint64_t title_id, const char* key, bool enabled, const std::string& file) {
     if (!title_id) return false;
-    Json document = LoadForWrite(file);
-    auto& game = GameObject(document, title_id);
-    if (enabled) game.erase(key);
-    else game[key] = false;
-    return Write(document, file);
+    return Update(file, [&](Json& document) {
+        auto& game = GameObject(document, title_id);
+        if (enabled) game.erase(key);
+        else game[key] = false;
+    });
 }
 } // namespace Settings
 
@@ -129,27 +129,28 @@ inline std::vector<std::string> ReadRecentGames(const Json& document) {
 // The last title and its place in Recents must be published in the same file replacement.
 inline bool RecordPlayedGame(std::string_view name, const std::string& file = SettingsFile()) {
     if (!ValidRomPath(name)) return false;
-    auto document = Settings::LoadForWrite(file);
-    auto recent = Settings::ReadRecentGames(document);
-    std::erase(recent, name);
-    recent.insert(recent.begin(), std::string(name));
-    if (recent.size() > Settings::kHistoryLimit) recent.resize(Settings::kHistoryLimit);
-    auto& library = document["library"];
-    library["last_game"] = std::string(name);
-    library["recent"] = std::move(recent);
-    return Settings::Write(document, file);
+    return Settings::Update(file, [&](Settings::Json& document) {
+        auto recent = Settings::ReadRecentGames(document);
+        std::erase(recent, name);
+        recent.insert(recent.begin(), std::string(name));
+        if (recent.size() > Settings::kHistoryLimit) recent.resize(Settings::kHistoryLimit);
+        auto& library = document["library"];
+        library["last_game"] = std::string(name);
+        library["recent"] = std::move(recent);
+    });
 }
 
 // The saved game files folder, or empty when none is saved.
 inline std::string LoadSavedAssetsDir(const std::string& file = SettingsFile()) {
-    const std::string value = Settings::String(Settings::Load(file), Settings::Json::json_pointer("/game_files"));
+    const std::string value = Settings::String(Settings::LoadWhole(file), Settings::Json::json_pointer("/game_files"));
     return ValidAssetsDir(value) ? value : std::string{};
 }
 
 inline bool SaveAssetsDir(std::string_view directory, const std::string& file = SettingsFile()) {
     if (!ValidAssetsDir(directory)) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["game_files"] = std::string(directory);
-    return Settings::Write(document, file);
+    return Settings::UpdateWhole(file, [&](Settings::Json& document) {
+        document["game_files"] = std::string(directory);
+        return true;
+    });
 }
 } // namespace Eden

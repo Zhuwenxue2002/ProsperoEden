@@ -22,12 +22,11 @@ HudValues SessionHud() {
 
 bool StoreHudEnabled(bool enabled) {
     const uint64_t title = session_title.load();
-    if (auto game = LoadGameSettings(title); title && game.hud >= 0) {
-        game.hud = enabled ? 1 : 0;
-        return SaveGameSettings(title, game);
-    }
-    auto preferences = LoadPreferences();
-    preferences.hud = enabled;
-    return SavePreferences(preferences);
+    return Settings::Update(SettingsFile(), [&](Settings::Json& document) {
+        if (title && Settings::ReadGameSettings(document, title).hud >= 0)
+            Settings::GameObject(document, title)["fps_overlay"] = enabled;
+        else
+            document["video"]["fps_overlay"] = enabled;
+    });
 }
 } // namespace Eden::GraphicsPrefs

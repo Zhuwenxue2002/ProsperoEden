@@ -334,14 +334,6 @@ inline Preferences LoadPreferences(const std::string& file = SettingsFile()) {
     return Settings::ReadPreferences(Settings::Load(file));
 }
 
-// An in-game HUD change leaves the performance section untouched.
-inline bool SavePreferences(const Preferences& value, const std::string& file = SettingsFile()) {
-    if (!Settings::ValidPreferences(value)) return false;
-    auto document = Settings::LoadForWrite(file);
-    Settings::WritePreferences(document, value);
-    return Settings::Write(document, file);
-}
-
 // Games run docked unless the player saved "Handheld" for that title in the launcher.
 inline bool LoadGameDocked(uint64_t title_id, const std::string& file = SettingsFile()) {
     if (!title_id) return true;
@@ -359,9 +351,9 @@ inline bool LoadGameDocked(uint64_t title_id, const std::string& file = Settings
 
 inline bool SaveGameDocked(uint64_t title_id, bool docked, const std::string& file = SettingsFile()) {
     if (!title_id) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    document["games"][Settings::TitleKey(title_id)]["console_mode"] = docked ? "docked" : "handheld";
-    return Settings::Write(document, file);
+    return Settings::Update(file, [&](Settings::Json& document) {
+        Settings::GameObject(document, title_id)["console_mode"] = docked ? "docked" : "handheld";
+    });
 }
 
 // Settings > Performance > Memory: how much memory the guest's console is told it has. Eden calls
@@ -573,39 +565,39 @@ inline bool SaveGameSettings(uint64_t title_id, const GameSettings& value, const
         !std::all_of(value.performance.begin(), value.performance.end(), flag_ok) ||
         (value.post_processing && !ValidPostProcessing(*value.post_processing)) ||
         (value.own_mapping && !ValidMapping(value.mapping))) return false;
-    Settings::Json document = Settings::LoadForWrite(file);
-    auto& game = Settings::GameObject(document, title_id);
-    Settings::WriteChoices(game, value, Settings::kGameChoices);
-    if (value.post_processing) game["post_processing"] = *value.post_processing;
-    else game.erase("post_processing");
-    const auto flag = [](Settings::Json& owner, const char* name, int value) {
-        if (value < 0) owner.erase(name);
-        else owner[name] = value == 1;
-    };
-    flag(game, "fps_overlay", value.hud);
-    flag(game, "frame_gen", value.frame_gen);
-    flag(game, "mute", value.mute);
-    flag(game, "vibration", value.vibration);
-    if (value.volume < 0) game.erase("volume");
-    else game["volume"] = value.volume;
-    if (value.rng_seed < 0) game.erase("rng_seed");
-    else game["rng_seed"] = value.rng_seed;
-    if (value.own_mapping) game["mapping"] = Settings::MappingJson(value.mapping);
-    else game.erase("mapping");
-    auto& performance = game["performance"];
-    if (!performance.is_object()) performance = Settings::Json::object();
-    for (int i = 0; i < kPerformanceSwitches; ++i)
-        flag(performance, Settings::kPerformanceFlags[i].name, value.performance[i]);
-    Settings::WriteChoices(performance, value, Settings::kGameSpeedChoices);
-    if (performance.empty()) game.erase("performance");
-    // The offset is kept while the switch is off, so the value the menu showed stays after the
-    // game is opened again and is there when the switch is turned on. Only the switch itself is
-    // stored as absent when off.
-    if (value.rtc_enabled) game["custom_rtc"] = true;
-    else game.erase("custom_rtc");
-    if (value.rtc_offset_minutes != 0) game["rtc_offset_minutes"] = value.rtc_offset_minutes;
-    else game.erase("rtc_offset_minutes");
-    return Settings::Write(document, file);
+    return Settings::Update(file, [&](Settings::Json& document) {
+        auto& game = Settings::GameObject(document, title_id);
+        Settings::WriteChoices(game, value, Settings::kGameChoices);
+        if (value.post_processing) game["post_processing"] = *value.post_processing;
+        else game.erase("post_processing");
+        const auto flag = [](Settings::Json& owner, const char* name, int value) {
+            if (value < 0) owner.erase(name);
+            else owner[name] = value == 1;
+        };
+        flag(game, "fps_overlay", value.hud);
+        flag(game, "frame_gen", value.frame_gen);
+        flag(game, "mute", value.mute);
+        flag(game, "vibration", value.vibration);
+        if (value.volume < 0) game.erase("volume");
+        else game["volume"] = value.volume;
+        if (value.rng_seed < 0) game.erase("rng_seed");
+        else game["rng_seed"] = value.rng_seed;
+        if (value.own_mapping) game["mapping"] = Settings::MappingJson(value.mapping);
+        else game.erase("mapping");
+        auto& performance = game["performance"];
+        if (!performance.is_object()) performance = Settings::Json::object();
+        for (int i = 0; i < kPerformanceSwitches; ++i)
+            flag(performance, Settings::kPerformanceFlags[i].name, value.performance[i]);
+        Settings::WriteChoices(performance, value, Settings::kGameSpeedChoices);
+        if (performance.empty()) game.erase("performance");
+        // The offset is kept while the switch is off, so the value the menu showed stays after the
+        // game is opened again and is there when the switch is turned on. Only the switch itself is
+        // stored as absent when off.
+        if (value.rtc_enabled) game["custom_rtc"] = true;
+        else game.erase("custom_rtc");
+        if (value.rtc_offset_minutes != 0) game["rtc_offset_minutes"] = value.rtc_offset_minutes;
+        else game.erase("rtc_offset_minutes");
+    });
 }
 
 // The settings a session of a game uses: Settings, with what the game does differently.
@@ -680,10 +672,10 @@ inline bool SaveLauncherPreferences(const Preferences& value, const PerformanceS
                                     const std::string& file = SettingsFile()) {
     if (!Settings::ValidPreferences(value) || !Settings::ValidChoices(speed, Settings::kPerformanceChoices))
         return false;
-    auto document = Settings::LoadForWrite(file);
-    Settings::WritePreferences(document, value);
-    Settings::WritePerformance(document, speed);
-    return Settings::Write(document, file);
+    return Settings::Update(file, [&](Settings::Json& document) {
+        Settings::WritePreferences(document, value);
+        Settings::WritePerformance(document, speed);
+    });
 }
 
 inline Multiplayer::Connection LoadRoomConnection(const std::string& file = SettingsFile()) {
@@ -703,10 +695,10 @@ inline Multiplayer::Connection LoadRoomConnection(const std::string& file = Sett
 inline bool SaveRoomConnection(const Multiplayer::Connection& value,
                                const std::string& file = SettingsFile()) {
     if (value.password.size() > 128) return false;
-    auto document = Settings::Load(file);
-    document["multiplayer"] = {{"host", value.host}, {"port", value.port},
-                               {"nickname", value.nickname}, {"password", value.password}};
-    return Settings::Write(document, file);
+    return Settings::Update(file, [&](Settings::Json& document) {
+        document["multiplayer"] = {{"host", value.host}, {"port", value.port},
+                                   {"nickname", value.nickname}, {"password", value.password}};
+    });
 }
 
 inline int AudioVolume(const Preferences& value) {

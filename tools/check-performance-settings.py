@@ -86,7 +86,8 @@ assert 'Eden::SaveLauncherPreferences(value, speed)' in save
 launcher_save = store.split('inline bool SaveLauncherPreferences(', 1)[1].split('\n}\n', 1)[0]
 assert 'Settings::WritePreferences(document, value);' in launcher_save
 assert 'Settings::WritePerformance(document, speed);' in launcher_save
-assert launcher_save.count('Settings::Write(document, file)') == 1
+assert launcher_save.count('Settings::Update(file,') == 1
+assert 'LoadForWrite' not in launcher_save
 # The console memory a game is told it has ("memory_layout", for a mod that keeps a heap of its
 # own). Every session starts at the Switch's own 4 GiB, and the game's choice replaces it before
 # the emulator is built, because that is when the guest's memory block is taken.

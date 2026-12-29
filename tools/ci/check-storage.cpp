@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "profiles.h"
 #include "remote/save_archive.h"
 #include "remote/save_backup.h"
 #include "settings_store.h"
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -105,11 +107,45 @@ void CheckHistory() {
     for (const auto id : {0ULL, 0x0100000000000001ULL, 0x0100000000000002ULL})
         assert(Eden::Settings::GameLanguage(settings, id, language) == Eden::PreferencesFor(id, file).language);
 }
+
+void CheckSettings() {
+    const std::string file = "profiles.json";
+    Eden::Profiles::Profile first, second;
+    first.id[0] = 1;
+    second.id[0] = 2;
+    assert(Eden::Profiles::Choose(first, 1, file));
+    assert(Eden::RecordPlayedGame("First.nsp", file));
+    assert(Eden::SaveGameDocked(1, false, file));
+    assert(Eden::Profiles::Seed(second, file));
+    assert(Eden::Profiles::Choose(second, 2, file));
+    assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)).empty());
+    assert(!Eden::LoadGameDocked(1, file));
+
+    // Independent edits to the same file must both survive.
+    std::thread history([&] { assert(Eden::RecordPlayedGame("Second.xci", file)); });
+    std::thread mode([&] { assert(Eden::SaveGameDocked(1, true, file)); });
+    history.join();
+    mode.join();
+    assert(Eden::LoadGameDocked(1, file));
+    assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "Second.xci");
+    assert(Eden::SaveAssetsDir("/mnt/ext1/games", file));
+    assert(Eden::Profiles::Choose(first, 1, file));
+    assert(Eden::LoadSavedAssetsDir(file) == "/mnt/ext1/games");
+    assert(!Eden::LoadGameDocked(1, file));
+    assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "First.nsp");
+
+    for (const std::string input : {"{", "[]", R"({"library":false})"}) {
+        assert(Storage::Replace(file, input));
+        assert(!Eden::RecordPlayedGame("Other.nsp", file));
+        assert(Storage::ReadOrEmpty(file) == input);
+    }
+}
 } // namespace
 
 int main() {
     CheckBackup();
     CheckArchive();
     CheckHistory();
+    CheckSettings();
     std::puts("Storage: backup recovery, rollback, retention, archive round trip and profile history PASS");
 }

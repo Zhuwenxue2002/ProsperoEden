@@ -46,7 +46,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <cstdio>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -69,13 +69,11 @@ inline std::string Folder(const std::string& file) {
     return slash == std::string::npos ? std::string{"."} : file.substr(0, slash);
 }
 
-// The whole file, every profile's part included: for the code that keeps the profiles (profiles.h).
+namespace Detail {
+inline std::mutex document_mutex;
+
 inline bool WriteWhole(const Json& document, const std::string& file) {
     return Storage::Replace(file, document.dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
-}
-
-inline std::string TitleKey(uint64_t title_id) {
-    return FileNames::TitleName(title_id);
 }
 
 // The earlier text files, when they are still in the settings folder.
@@ -111,21 +109,47 @@ inline Json Legacy(const std::string& folder) {
     return document;
 }
 
-// The whole settings file; the first read after an update builds it from the earlier text files.
-inline Json LoadWhole(const std::string& file) {
+// Only a missing file should trigger migration. An unreadable or invalid
+// document may be read with defaults, but never replaced by those defaults.
+inline Json ReadWhole(const std::string& file, bool persist_legacy) {
     std::string text;
     const auto result = Storage::Read(file, text);
-    if (result == Storage::ReadResult::Error) return Json::object();
-    if (result == Storage::ReadResult::Ok) {
-        Json document = Json::parse(text, nullptr, false);
-        return document.is_object() ? document : Json::object();
-    }
+    if (result == Storage::ReadResult::Error) return Json(Json::value_t::discarded);
+    if (result == Storage::ReadResult::Ok) return Json::parse(text, nullptr, false);
     Json document = Legacy(Folder(file));
-    if (!document.empty()) {
+    if (persist_legacy && !document.empty()) {
         document["version"] = 1;
         (void)WriteWhole(document, file);
     }
     return document;
+}
+} // namespace Detail
+
+inline Json LoadWhole(const std::string& file) {
+    const std::lock_guard lock(Detail::document_mutex);
+    Json document = Detail::ReadWhole(file, true);
+    if (!document.is_object()) return Json::object();
+    return document;
+}
+
+// Serialize the entire read/modify/replace operation. A callback returns false
+// when no change is needed. It must only edit its argument, never reload the file.
+inline bool UpdateWhole(const std::string& file, auto edit) {
+    const std::lock_guard lock(Detail::document_mutex);
+    Json whole = Detail::ReadWhole(file, false);
+    if (!whole.is_object()) return false;
+    try {
+        if (!edit(whole)) return true;
+        whole["version"] = 1;
+        return Detail::WriteWhole(whole, file);
+    } catch (const Json::exception&) {
+        // A section with an unexpected type cannot be edited safely.
+        return false;
+    }
+}
+
+inline std::string TitleKey(uint64_t title_id) {
+    return FileNames::TitleName(title_id);
 }
 
 // Every profile has its own settings (profiles.h): the ones under Settings, each game's own, and
@@ -136,7 +160,7 @@ inline Json LoadWhole(const std::string& file) {
 inline constexpr const char* kSharedKeys[] = {"version", "game_files", "profiles", "profile_settings"};
 
 // Where the chosen profile's settings are in the whole file; empty for the top of the file.
-inline std::string ProfileAt(const Json& whole) {
+inline std::string ProfileKey(const Json& whole) {
     const Json::json_pointer current("/profiles/current"), first("/profiles/first");
     if (!whole.contains(current) || !whole.at(current).is_string()) return {};
     const std::string key = whole.at(current).get<std::string>();
@@ -144,52 +168,34 @@ inline std::string ProfileAt(const Json& whole) {
         whole.at(first).get<std::string>() : std::string{};
     const bool own = key.size() == 32 && key != owner &&
         std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
-    return own ? "/profile_settings/" + key : std::string{};
+    return own ? key : std::string{};
 }
 
-// The settings of the profile that is playing, as one document: what every reader and writer of
-// settings below works on. For the first profile that is the file itself.
+// Ordinary settings readers need only the current profile. In particular,
+// reading a secondary profile must not copy every other profile's games.
 inline Json Load(const std::string& file) {
     Json whole = LoadWhole(file);
-    const std::string at = ProfileAt(whole);
-    if (at.empty()) return whole;
-    const Json::json_pointer pointer(at);
-    Json view = whole.contains(pointer) && whole.at(pointer).is_object() ? whole.at(pointer) : Json::object();
-    for (const char* key : kSharedKeys)
-        if (whole.contains(key)) view[key] = whole[key];
-    return view;
+    const auto key = ProfileKey(whole);
+    if (key.empty()) return whole;
+    const Json::json_pointer at("/profile_settings/" + key);
+    if (!whole.contains(at) || !whole.at(at).is_object()) return Json::object();
+    return std::move(whole.at(at));
 }
 
-inline Json LoadForWrite(const std::string& file) {
-    Json document = Load(file);
-    document["version"] = 1;
-    return document;
+inline bool Update(const std::string& file, auto edit) {
+    return UpdateWhole(file, [&](Json& whole) {
+        const auto key = ProfileKey(whole);
+        auto& profile = key.empty() ? whole : whole["profile_settings"][key];
+        if (profile.is_null()) profile = Json::object();
+        edit(profile);
+        return true;
+    });
 }
 
 inline Json& GameObject(Json& document, uint64_t title_id) {
     auto& game = document["games"][TitleKey(title_id)];
     if (!game.is_object()) game = Json::object();
     return game;
-}
-
-// Writes the playing profile's settings back into the file, and with them what is shared.
-inline bool Write(const Json& document, const std::string& file) {
-    Json whole = LoadWhole(file);
-    const std::string at = ProfileAt(whole);
-    if (at.empty()) {
-        // The first profile's settings are the top of the file: the other profiles' parts, which
-        // this document may be older than, are kept as the file has them.
-        Json next = document;
-        if (whole.contains("profile_settings")) next["profile_settings"] = whole["profile_settings"];
-        return WriteWhole(next, file);
-    }
-    Json own = document;
-    for (const char* key : kSharedKeys) own.erase(key);
-    whole[Json::json_pointer(at)] = std::move(own);
-    whole["version"] = 1;
-    // The game files folder is the console's: a profile that changes it changes it for everyone.
-    if (document.contains("game_files")) whole["game_files"] = document["game_files"];
-    return WriteWhole(whole, file);
 }
 
 inline bool Bool(const Json& document, const Json::json_pointer& at, bool fallback) {

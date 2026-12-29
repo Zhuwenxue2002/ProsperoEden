@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <string_view>
@@ -172,57 +173,67 @@ inline State Resolve(int user = -1, const std::string& file = File(),
         state.profiles.push_back(Make("Player 1"));
         if (!Write(state.profiles, file)) return state;
     }
-    Settings::Json document = Settings::LoadWhole(settings);
-    const std::string saved = SettingsValue(document, "/profiles/current");
-    const std::string first = SettingsValue(document, "/profiles/first");
-    const std::string users = user >= 0 ? "/profiles/users/" + std::to_string(user) : std::string{};
-    int chosen = -1;
-    // A PS5 user who chose a profile before gets it back, whoever played last.
-    if (!users.empty()) chosen = IndexOf(state.profiles, SettingsValue(document, users.c_str()));
-    if (chosen < 0) chosen = IndexOf(state.profiles, saved);
-    if (chosen < 0) chosen = 0;
-    state.current = chosen;
-    const std::string key = state.profiles[static_cast<std::size_t>(chosen)].Key();
-    // The profile that was there before profiles could be chosen owns what was saved until then.
-    const std::string owner = first.empty() ? state.profiles.front().Key() : first;
-    if (saved != key || first != owner) {
-        document["version"] = 1;
+    (void)Settings::UpdateWhole(settings, [&](Settings::Json& document) {
+        const std::string saved = SettingsValue(document, "/profiles/current");
+        const std::string first = SettingsValue(document, "/profiles/first");
+        const std::string users = user >= 0 ? "/profiles/users/" + std::to_string(user) : std::string{};
+        int chosen = -1;
+        // A PS5 user who chose a profile before gets it back, whoever played last.
+        if (!users.empty()) chosen = IndexOf(state.profiles, SettingsValue(document, users.c_str()));
+        if (chosen < 0) chosen = IndexOf(state.profiles, saved);
+        if (chosen < 0) chosen = 0;
+        state.current = chosen;
+        const std::string key = state.profiles[static_cast<std::size_t>(chosen)].Key();
+        // The profile that was there before profiles could be chosen owns what was saved until then.
+        const std::string owner = first.empty() ? state.profiles.front().Key() : first;
+        if (saved == key && first == owner) return false;
         document["profiles"]["current"] = key;
         document["profiles"]["first"] = owner;
-        (void)Settings::WriteWhole(document, settings);
-    }
+        return true;
+    });
     return state;
 }
 
 // Chooses a profile, and remembers it for the PS5 user in front.
 inline bool Choose(const Profile& profile, int user = -1, const std::string& settings = SettingsFile()) {
-    Settings::Json document = Settings::LoadWhole(settings);
-    document["version"] = 1;
-    document["profiles"]["current"] = profile.Key();
-    if (SettingsValue(document, "/profiles/first").empty()) document["profiles"]["first"] = profile.Key();
-    if (user >= 0) document["profiles"]["users"][std::to_string(user)] = profile.Key();
-    return Settings::WriteWhole(document, settings);
+    return Settings::UpdateWhole(settings, [&](Settings::Json& document) {
+        const auto key = profile.Key();
+        auto& profiles = document["profiles"];
+        profiles["current"] = key;
+        if (SettingsValue(document, "/profiles/first").empty()) profiles["first"] = key;
+        if (user >= 0) profiles["users"][std::to_string(user)] = key;
+        return true;
+    });
 }
 
 // A new profile starts with the settings of the one that made it (its recently played games and
 // its save data stay its own): nobody has to set the picture up again.
 inline bool Seed(const Profile& profile, const std::string& settings = SettingsFile()) {
-    Settings::Json from = Settings::Load(settings);
-    for (const char* key : Settings::kSharedKeys) from.erase(key);
-    from.erase("library");
-    Settings::Json whole = Settings::LoadWhole(settings);
-    whole["version"] = 1;
-    whole["profile_settings"][profile.Key()] = std::move(from);
-    return Settings::WriteWhole(whole, settings);
+    return Settings::UpdateWhole(settings, [&](Settings::Json& whole) {
+        const auto key = Settings::ProfileKey(whole);
+        Settings::Json from = Settings::Json::object();
+        if (key.empty()) {
+            const auto end = std::end(Settings::kSharedKeys);
+            for (const auto& [name, value] : whole.items()) {
+                if (name != "library" && std::find(std::begin(Settings::kSharedKeys), end, name) == end)
+                    from[name] = value;
+            }
+        } else {
+            const Settings::Json::json_pointer current("/profile_settings/" + key);
+            if (whole.contains(current) && whole.at(current).is_object()) from = whole.at(current);
+            from.erase("library");
+        }
+        whole["profile_settings"][profile.Key()] = std::move(from);
+        return true;
+    });
 }
 
 // Its settings go with a profile that is taken off the list (its save data stays).
 inline bool Forget(const Profile& profile, const std::string& settings = SettingsFile()) {
-    Settings::Json whole = Settings::LoadWhole(settings);
-    const Settings::Json::json_pointer at("/profile_settings");
-    if (!whole.contains(at) || !whole.at(at).contains(profile.Key())) return true;
-    whole.at(at).erase(profile.Key());
-    return Settings::WriteWhole(whole, settings);
+    return Settings::UpdateWhole(settings, [&](Settings::Json& whole) {
+        auto entries = whole.find("profile_settings");
+        return entries != whole.end() && entries->is_object() && entries->erase(profile.Key()) != 0;
+    });
 }
 
 // The chosen profile's place in Eden's list (Settings::values.current_user), for a game start.
