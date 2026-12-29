@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -81,10 +82,53 @@ bool SyncWanted(const std::string& profile) {
     return config.readable && config.automatic && entry && !entry->type.empty();
 }
 
+struct SyncWork {
+    Eden::SaveSync::Job job;
+    std::string name;
+    std::string profile_name;
+};
+
+Eden::Remote::SyncResult SyncOne(const SyncWork& work, const Eden::SaveSync::Entry* entry, std::mutex& bridge,
+                                 const Eden::Remote::SyncChooser& choose, const Eden::Remote::Stopped& stopped) {
+    using namespace Eden::Remote;
+    SyncResult result;
+    if (!entry || entry->type.empty()) {
+        result.outcome = SyncOutcome::same; // disabled or unlinked
+        return result;
+    }
+    const auto& job = work.job;
+    const auto path = Eden::AssetsPath("roms/" + job.file);
+    std::error_code ec;
+    SyncGame game{0, work.name, job.file};
+    if (std::filesystem::exists(path, ec)) {
+        const std::lock_guard lock(bridge);
+        if (!stopped()) game.title_id = eden_game_title_id(path.c_str());
+    } else if (!ec && Eden::DirectoryExists(Eden::AssetsPath("roms"))) {
+        result.outcome = SyncOutcome::same; // removed from an accessible library
+        return result;
+    }
+    if (stopped()) {
+        result.message = "Save sync cancelled";
+        return result;
+    }
+    if (game.title_id == 0) {
+        result.message = "Cannot read the game's title ID. Check the game files drive.";
+        return result;
+    }
+    const auto title = Eden::FileNames::TitleName(game.title_id);
+    SyncPlaces places;
+    places.save = Eden::UserDir() + "/nand/user/save/0000000000000000/" + job.profile + "/" + title;
+    places.store = SyncFolder() + "/" + job.profile;
+    places.work = places.store + "/work";
+    places.backups = std::string{Eden::kDataDir} + "/backup/save-sync/" + job.profile;
+    places.lister = Eden::ListNativeNames;
+    return SyncSaveData(entry->type, entry->settings, game, places, choose, stopped);
+}
+
 // Both the notification and the log describe the same completed job. Keep
 // the first failure visible while finishing the rest of a pending batch.
 void RecordSync(pe::ui::SaveSync& last, const Eden::Remote::SyncResult& result,
-                const std::string& game, const std::string& profile, const nlohmann::json& settings) {
+                const SyncWork& work, const Eden::SaveSync::Entry* entry) {
     using Outcome = Eden::Remote::SyncOutcome;
     using Notice = pe::ui::SaveSyncOutcome;
     auto notice = Notice::same;
@@ -97,11 +141,11 @@ void RecordSync(pe::ui::SaveSync& last, const Eden::Remote::SyncResult& result,
     case Outcome::no_game: notice = Notice::no_game; note = "the server does not have the game"; break;
     case Outcome::failed: note = result.message.c_str(); break;
     }
-    Eden::Report("save sync", (game + " (" + profile + "): " + note).c_str());
+    Eden::Report("save sync", (work.name + " (" + work.profile_name + "): " + note).c_str());
     if (last.stage == pe::ui::SaveSyncStage::failed) return;
-    last.game = game;
-    last.profile = profile;
-    const auto url = Text(settings, "url");
+    last.game = work.name;
+    last.profile = work.profile_name;
+    const auto url = entry ? Text(entry->settings, "url") : std::string{};
     last.server = result.user.empty() ? url : result.user + " @ " + url;
     last.outcome = notice;
     if (result.outcome == Outcome::failed) {
@@ -397,13 +441,6 @@ void EdenServices::ResumePendingSaves() {
     StartSync(PendingJobs(), false);
 }
 
-void EdenServices::StopSaveWorkers() {
-    stop_save_sync();
-    cancel_pairing();
-    if (sync_thread_.joinable()) sync_thread_.join();
-    if (pair_thread_.joinable()) pair_thread_.join();
-}
-
 // ---- save sync ----
 
 bool EdenServices::save_sync_wanted(const std::string& file) {
@@ -431,26 +468,13 @@ void EdenServices::StartSync(Eden::SaveSync::Jobs jobs, bool before) {
     }
     // Settings and profile names are stable for this batch. Read title IDs
     // on the worker because the library scanner also uses Eden's reader.
-    const auto config = Eden::SaveSync::Read();
+    auto config = Eden::SaveSync::Read();
     const auto profiles = Eden::Profiles::Read();
-    struct Work {
-        Eden::SaveSync::Job job;
-        Eden::Remote::SyncGame game;
-        std::string type;
-        nlohmann::json settings;
-        std::string profile_name;
-    };
-    std::vector<Work> work;
+    std::vector<SyncWork> work;
     work.reserve(jobs.size());
     for (auto& job : jobs) {
-        Work item;
-        item.game.file = job.file;
-        item.game.name = GameTitle(job.file);
-        const auto* entry = Eden::SaveSync::Find(config, job.profile);
-        if (entry && config.automatic) {
-            item.type = entry->type;
-            item.settings = entry->settings;
-        }
+        SyncWork item;
+        item.name = GameTitle(job.file);
         const int index = Eden::Profiles::IndexOf(profiles, job.profile);
         if (index >= 0) item.profile_name = profiles[static_cast<std::size_t>(index)].name;
         item.job = std::move(job);
@@ -461,77 +485,54 @@ void EdenServices::StartSync(Eden::SaveSync::Jobs jobs, bool before) {
         sync_ = {};
         sync_.stage = pe::ui::SaveSyncStage::working;
         sync_.before = before;
-        sync_.game = work.front().game.name;
+        sync_.game = work.front().name;
         sync_.profile = work.front().profile_name;
         sync_choice_.reset();
     }
     sync_stop_ = false;
-    sync_thread_ = std::thread([this, work = std::move(work), before, config_error = config.error]() mutable {
+    sync_thread_ = std::thread([this, work = std::move(work), before, config = std::move(config)] {
+        const Eden::Remote::Stopped stopped = [this] { return sync_stop_.load(); };
+        const Eden::Remote::SyncChooser choose = [this](const Eden::Remote::SavePlan& plan,
+                                                        const Eden::Remote::LocalSave& local) {
+            std::unique_lock lock(sync_lock_);
+            sync_.stage = pe::ui::SaveSyncStage::conflict;
+            sync_.console_time = local.updated;
+            sync_.server_time = plan.remote_updated;
+            sync_.server_device = plan.remote_device;
+            sync_choice_.reset();
+            sync_changed_.wait(lock, [this] { return sync_choice_.has_value() || sync_stop_.load(); });
+            sync_.stage = pe::ui::SaveSyncStage::working;
+            if (!sync_stop_ && sync_choice_ == pe::ui::SaveChoice::console) return Eden::Remote::SyncChoice::console;
+            if (!sync_stop_ && sync_choice_ == pe::ui::SaveChoice::server) return Eden::Remote::SyncChoice::server;
+            return Eden::Remote::SyncChoice::neither;
+        };
         pe::ui::SaveSync last;
         last.stage = pe::ui::SaveSyncStage::done;
         last.before = before;
-        for (Work& item : work) {
-            if (sync_stop_) break;
-            bool removed = false;
-            if (!item.type.empty()) {
-                const std::string path = Eden::AssetsPath("roms/" + item.job.file);
-                std::error_code ec;
-                if (fs::exists(path, ec)) {
-                    const std::lock_guard lock(bridge_);
-                    item.game.title_id = eden_game_title_id(path.c_str());
-                } else {
-                    removed = !ec && Eden::DirectoryExists(Eden::AssetsPath("roms"));
-                }
-            }
+        for (const auto& item : work) {
+            if (stopped()) break;
             {
                 const std::lock_guard lock(sync_lock_);
-                sync_.game = item.game.name;
+                sync_.game = item.name;
                 sync_.profile = item.profile_name;
                 sync_.stage = pe::ui::SaveSyncStage::working;
             }
+            const auto* entry = config.automatic ? Eden::SaveSync::Find(config, item.job.profile) : nullptr;
             Eden::Remote::SyncResult result;
-            if (!config_error.empty()) {
-                result.message = config_error;
-            } else if (item.type.empty() || removed) {
-                // The player disabled sync or removed this game from an available library.
-                result.outcome = Eden::Remote::SyncOutcome::same;
-            } else if (item.game.title_id == 0) {
-                result.message = "Cannot read the game's title ID. Check the game files drive.";
-            } else {
-                const std::string& profile = item.job.profile;
-                const std::string title = Eden::FileNames::TitleName(item.game.title_id);
-                Eden::Remote::SyncPlaces places;
-                places.save = Eden::UserDir() + "/nand/user/save/0000000000000000/" + profile + "/" + title;
-                places.store = SyncFolder() + "/" + profile;
-                places.work = places.store + "/work";
-                places.backups = std::string{Eden::kDataDir} + "/backup/save-sync/" + profile;
-                places.lister = Eden::ListNativeNames;
-                result = Eden::Remote::SyncSaveData(
-                    item.type, item.settings, item.game, places,
-                    [this](const Eden::Remote::SavePlan& plan, const Eden::Remote::LocalSave& local) {
-                        std::unique_lock lock(sync_lock_);
-                        sync_.stage = pe::ui::SaveSyncStage::conflict;
-                        sync_.console_time = local.updated;
-                        sync_.server_time = plan.remote_updated;
-                        sync_.server_device = plan.remote_device;
-                        sync_choice_.reset();
-                        sync_changed_.wait(lock, [this] { return sync_choice_.has_value() || sync_stop_.load(); });
-                        sync_.stage = pe::ui::SaveSyncStage::working;
-                        const pe::ui::SaveChoice choice = sync_choice_.value_or(pe::ui::SaveChoice::neither);
-                        return choice == pe::ui::SaveChoice::console ? Eden::Remote::SyncChoice::console :
-                               choice == pe::ui::SaveChoice::server  ? Eden::Remote::SyncChoice::server :
-                                                                       Eden::Remote::SyncChoice::neither;
-                    },
-                    [this] { return sync_stop_.load(); });
-            }
-            // After a game: done with it unless it failed (then it is tried again on the next start),
-            // or the menu closed in the middle (a conflict not answered is not an answer).
-            if (!before && result.outcome != Eden::Remote::SyncOutcome::failed && !sync_stop_ &&
-                !Eden::SaveSync::SetPending(PendingFile(), item.job, false)) {
+            try {
+                if (!config.error.empty()) result.message = config.error;
+                else result = SyncOne(item, entry, bridge_, choose, stopped);
+                // Interrupted or failed jobs remain pending when the menu closes.
+                if (!before && result.outcome != Eden::Remote::SyncOutcome::failed && !stopped() &&
+                    !Eden::SaveSync::SetPending(PendingFile(), item.job, false)) {
+                    result.outcome = Eden::Remote::SyncOutcome::failed;
+                    result.message = "Cannot update pending.json after save sync";
+                }
+            } catch (const std::exception& error) {
                 result.outcome = Eden::Remote::SyncOutcome::failed;
-                result.message = "Cannot update pending.json after save sync";
+                result.message = std::string("Save sync failed: ") + error.what();
             }
-            RecordSync(last, result, item.game.name, item.profile_name, item.settings);
+            RecordSync(last, result, item, entry);
         }
         const std::lock_guard lock(sync_lock_);
         sync_ = std::move(last);
@@ -613,12 +614,12 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
     }
     if (pair_thread_.joinable()) pair_thread_.join();
     const auto profiles = Eden::Profiles::Read();
-    const std::vector<PairSource> sources = PairSources();
+    auto sources = PairSources();
     if (profile_index < 0 || profile_index >= static_cast<int>(profiles.size()) || server_index < 0 ||
         server_index >= static_cast<int>(sources.size()))
         return false;
-    const auto profile = profiles[static_cast<std::size_t>(profile_index)];
-    const PairSource source = sources[static_cast<std::size_t>(server_index)];
+    const auto& profile = profiles[static_cast<std::size_t>(profile_index)];
+    auto& source = sources[static_cast<std::size_t>(server_index)];
     {
         const std::lock_guard lock(pair_lock_);
         pair_ = {};
@@ -628,7 +629,7 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
         pair_stop_ = false;
     }
     KeepSaveSyncFile(profiles); // the profile's entry is there to be filled in
-    pair_thread_ = std::thread([this, key = profile.Key(), name = profile.name, source] {
+    pair_thread_ = std::thread([this, key = profile.Key(), name = profile.name, source = std::move(source)] {
         const std::string folder = SyncFolder() + "/" + key;
         const auto fail = [&](std::string error, bool denied = false, bool expired = false) {
             const std::lock_guard lock(pair_lock_);
@@ -643,66 +644,70 @@ bool EdenServices::start_pairing(int profile_index, int server_index) {
             Eden::Report("save sync", ("pairing " + name + " with " + source.name + ": " +
                                        (denied ? "denied" : expired ? "expired" : pair_.error)).c_str());
         };
-        Eden::Remote::PairingStart start;
-        std::string error;
-        const auto stopped = [this] { return pair_stop_.load(); };
-        if (!source.pairing->start(source.settings, folder, &start, &error, stopped)) return fail(error);
-        {
-            const std::lock_guard lock(pair_lock_);
-            if (pair_stop_) {
-                pair_ = {};
-                return;
-            }
-            pair_.stage = pe::ui::PairingStage::waiting;
-            pair_.code = start.user_code;
-            pair_.address = start.address;
-            pair_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(start.expires_in);
-        }
-        for (;;) {
-            // Wake on cancellation or expiry, even after the server asks us
-            // to wait longer than the remaining lifetime of the code.
+        try {
+            Eden::Remote::PairingStart start;
+            std::string error;
+            const auto stopped = [this] { return pair_stop_.load(); };
+            if (!source.pairing->start(source.settings, folder, &start, &error, stopped)) return fail(error);
             {
-                std::unique_lock lock(pair_lock_);
-                const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(start.interval);
-                if (pair_changed_.wait_until(lock, std::min(next, pair_until_), stopped)) {
-                    pair_ = {};
-                    return;
-                }
-            }
-            if (std::chrono::steady_clock::now() >= pair_until_) return fail({}, false, true);
-            const Eden::Remote::PairingResult result = source.pairing->poll(source.settings, folder, start, stopped);
-            switch (result.state) {
-            case Eden::Remote::PairingState::pending:
-                start.interval = std::max(1, result.interval);
-                continue;
-            case Eden::Remote::PairingState::denied:
-                return fail({}, true);
-            case Eden::Remote::PairingState::expired:
-                return fail({}, false, true);
-            case Eden::Remote::PairingState::failed:
-                return fail(result.error);
-            case Eden::Remote::PairingState::approved: {
-                Eden::SaveSync::Json fields = result.entry;
-                if (!result.user.empty()) fields["__server_user"] = result.user;
-                // Serialize the final stop check and the local commit with
-                // cancel_pairing(). No network calls take place under this lock.
-                std::unique_lock lock(pair_lock_);
+                const std::lock_guard lock(pair_lock_);
                 if (pair_stop_) {
                     pair_ = {};
                     return;
                 }
-                if (!Eden::SaveSync::SetEntry(key, fields)) {
-                    lock.unlock();
-                    return fail("save-sync.json cannot be written");
+                pair_.stage = pe::ui::PairingStage::waiting;
+                pair_.code = start.user_code;
+                pair_.address = start.address;
+                pair_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(start.expires_in);
+            }
+            for (;;) {
+                // Wake on cancellation or expiry, even after the server asks us
+                // to wait longer than the remaining lifetime of the code.
+                {
+                    std::unique_lock lock(pair_lock_);
+                    const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(start.interval);
+                    if (pair_changed_.wait_until(lock, std::min(next, pair_until_), stopped)) {
+                        pair_ = {};
+                        return;
+                    }
                 }
-                if (result.remember_device && !result.remember_device())
-                    Eden::Report("save sync", "Sign-in saved, but the device cache could not be updated.");
-                pair_.stage = pe::ui::PairingStage::done;
-                pair_.user = result.user;
-                Eden::Report("save sync", ("paired " + name + " with " + source.name + " as " + result.user).c_str());
-                return;
+                if (std::chrono::steady_clock::now() >= pair_until_) return fail({}, false, true);
+                const Eden::Remote::PairingResult result = source.pairing->poll(source.settings, folder, start, stopped);
+                switch (result.state) {
+                case Eden::Remote::PairingState::pending:
+                    start.interval = std::max(1, result.interval);
+                    continue;
+                case Eden::Remote::PairingState::denied:
+                    return fail({}, true);
+                case Eden::Remote::PairingState::expired:
+                    return fail({}, false, true);
+                case Eden::Remote::PairingState::failed:
+                    return fail(result.error);
+                case Eden::Remote::PairingState::approved: {
+                    Eden::SaveSync::Json fields = result.entry;
+                    if (!result.user.empty()) fields["__server_user"] = result.user;
+                    // Serialize the final stop check and the local commit with
+                    // cancel_pairing(). No network calls take place under this lock.
+                    std::unique_lock lock(pair_lock_);
+                    if (pair_stop_) {
+                        pair_ = {};
+                        return;
+                    }
+                    if (!Eden::SaveSync::SetEntry(key, fields)) {
+                        lock.unlock();
+                        return fail("save-sync.json cannot be written");
+                    }
+                    if (result.remember_device && !result.remember_device())
+                        Eden::Report("save sync", "Sign-in saved, but the device cache could not be updated.");
+                    pair_.stage = pe::ui::PairingStage::done;
+                    pair_.user = result.user;
+                    Eden::Report("save sync", ("paired " + name + " with " + source.name + " as " + result.user).c_str());
+                    return;
+                }
+                }
             }
-            }
+        } catch (const std::exception& error) {
+            fail(std::string("Pairing failed: ") + error.what());
         }
     });
     return true;

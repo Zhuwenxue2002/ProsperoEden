@@ -326,8 +326,12 @@ EdenServices::EdenServices(std::string launch_error, Eden::Multiplayer::RoomClie
 }
 
 EdenServices::~EdenServices() {
+    // Signal every worker before waiting on a blocked network request.
+    stop_save_sync();
+    cancel_pairing();
     if (Eden::FilesystemAccess()) Eden::Remote::Stop();
-    StopSaveWorkers();
+    if (sync_thread_.joinable()) sync_thread_.join();
+    if (pair_thread_.joinable()) pair_thread_.join();
 }
 
 pe::ui::Home EdenServices::home() {

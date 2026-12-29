@@ -137,7 +137,6 @@ public:
 private:
     void InitializeProfiles();
     void ResumePendingSaves();
-    void StopSaveWorkers();
     static std::string GameTitle(const std::string& filename);
 
     // Post-processing: the presets as the menu lists them, and a name's place among them.
