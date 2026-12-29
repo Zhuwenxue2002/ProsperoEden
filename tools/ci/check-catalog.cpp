@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "file_names.h"
 #include "remote/catalog.h"
+#include "storage_io.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -52,6 +54,29 @@ void CheckCatalog() {
             games.push_back(std::move(game));
         }
     }
+    const std::string cache = "offline.json";
+    const std::vector<Game> one_source(games.begin(), games.begin() + 180);
+    assert(Catalog::SaveCache(cache, "first", one_source));
+    assert(Catalog::LoadCache(cache, "first", "0") == one_source);
+    assert(Catalog::LoadCache(cache, "other", "0").empty());
+    assert(!Storage::ReplaceWith(cache, [](std::FILE* file) {
+        std::fputs("{", file);
+        return false;
+    }));
+    assert(!std::filesystem::exists(cache + ".tmp") && Catalog::LoadCache(cache, "first", "0") == one_source);
+    assert(Storage::Replace("unrelated", "leave intact"));
+    std::filesystem::create_symlink("unrelated", cache + ".tmp");
+    assert(Catalog::SaveCache(cache, "first", one_source));
+    assert(Storage::ReadOrEmpty("unrelated") == "leave intact");
+    assert(!std::filesystem::is_symlink(cache) && Catalog::LoadCache(cache, "first", "0") == one_source);
+    // The cached size used to be trusted independently of the parts. Restore
+    // the legacy basename and recompute the total with the live source rules.
+    assert(Storage::Replace(cache, R"({"signature":"old","games":[null,
+        {"id":"7","file":"Base.nsp","size":1,"parts":[
+          {"id":"a","name":"Base.nsp","size":10},{"id":"b","name":"More.nsp","size":5,"update":true}]},
+        {"id":"8","file":"Unsafe.nsp","parts":[{"id":"c","name":"../Unsafe.nsp"}]}]})"));
+    const auto legacy = Catalog::LoadCache(cache, "old", "one");
+    assert(legacy.size() == 1 && legacy[0].file == "Base/Base.nsp" && legacy[0].size == 15);
     const auto expected = GroupInOrder(games);
     const Catalog::Index catalog(games, {{"0", "First"}});
     assert(catalog.Titles().size() == expected.size());

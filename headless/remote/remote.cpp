@@ -18,12 +18,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <functional>
-#include <set>
-#include <string_view>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -44,9 +44,6 @@ namespace {
 
 using Json = nlohmann::json;
 using FileNames::Lower;
-using Catalog::BaseName;
-using Catalog::GameFileName;
-using Catalog::NormalTitleId;
 using Catalog::PathComponent;
 using JsonFields::Text;
 using Clock = std::chrono::steady_clock;
@@ -60,6 +57,7 @@ constexpr std::uint64_t kSpare = 256ull << 20;
 constexpr std::uint64_t kRewind = 4u << 20;
 
 using DownloadQueue::Entry;
+using GameList = std::vector<Game>;
 
 struct SourceState {
     std::string key;
@@ -71,8 +69,11 @@ struct SourceState {
     bool refreshing = false;
     bool online = false;
     bool listed_once = false;        // its list was read since the app opened
+    bool cache_dirty = false;        // list worker retries a failed write at the next refresh
     Clock::time_point listed_at{};
-    std::vector<Game> games;
+    // Only the list worker publishes replacements. Readers retain their
+    // snapshot while copying or indexing the games outside the worker lock.
+    std::shared_ptr<const GameList> games = std::make_shared<const GameList>();
 };
 
 // A cancelled game's files in .remote-downloads/, to be deleted.
@@ -97,9 +98,6 @@ struct Shared {
     // before it begins another download: one of the same game finds nothing of the old one.
     std::vector<Discard> discards;
     FtpServer ftp; // where the downloads are written (sources.json's "ftp_port" and sign-in)
-    // The covers on the console (CoverPath), known without asking the drive: the menu asks for
-    // them often, and a drive busy with a download can keep it waiting.
-    std::set<std::string> covers;
     std::uint64_t serials = 0;
     bool threads = false;
     bool queue_read = false;
@@ -109,12 +107,19 @@ struct Shared {
     std::shared_ptr<const Catalog::Index> catalog;
     bool transferring = false; // the download thread is in a transfer
     bool listing = false;      // the list thread is
-    // Read by the transfers' stop questions, without the lock.
-    std::atomic<bool> halt{true};
+    bool halt = true;
+    // A blocked request can outlive Stop's bounded wait and the next Start.
+    std::atomic<std::uint64_t> session{0};
     std::atomic<std::uint64_t> cancel{0};
     std::atomic<std::uint64_t> current{0};
     std::atomic<std::uint64_t> current_done{0};
     std::atomic<std::uint64_t> current_rate{0}; // bytes a second, smoothed; 0 until a second went by
+    std::uint64_t transfer_session = 0; // owned by DownloadThread
+
+    bool TransferStopped() const {
+        const auto cancelled = cancel.load();
+        return session.load() != transfer_session || (cancelled && cancelled == current.load());
+    }
 };
 
 Shared& State_() {
@@ -158,16 +163,8 @@ std::string Size(std::uint64_t bytes) {
     return text;
 }
 
-std::uint64_t Unsigned(const Json& object, const char* key) {
-    const auto found = object.find(key);
-    if (found == object.end()) return 0;
-    if (found->is_number_unsigned()) return found->get<std::uint64_t>();
-    if (found->is_number_integer()) return static_cast<std::uint64_t>(std::max<std::int64_t>(found->get<std::int64_t>(), 0));
-    return 0;
-}
-
-std::string CoverPath(const Shared& s, const std::string& source, const std::string& id) {
-    return s.paths.covers + "/remote-" + PathComponent(source) + "-" + PathComponent(id) + ".tga";
+std::string CoverPath(const Paths& paths, const Game& game) {
+    return paths.covers + "/remote-" + PathComponent(game.source) + "-" + PathComponent(game.id) + ".tga";
 }
 
 std::shared_ptr<SourceState> FindSource(const Shared& s, const std::string& key) {
@@ -177,74 +174,14 @@ std::shared_ptr<SourceState> FindSource(const Shared& s, const std::string& key)
 }
 
 const Game* FindGame(const Shared& s, const std::string& source, const std::string& id) {
+    if (s.catalog) return s.catalog->BySource(source, id).second;
     if (const auto state = FindSource(s, source))
-        for (const Game& game : state->games)
+        for (const Game& game : *state->games)
             if (game.id == id) return &game;
     return nullptr;
 }
 
 // ---- the kept lists and queue ----
-
-void SaveCatalog(const Shared& s, const SourceState& state) {
-    Json catalog = {{"signature", state.signature}, {"games", Json::array()}};
-    auto& games = catalog["games"].get_ref<Json::array_t&>();
-    games.reserve(state.games.size());
-    for (const Game& game : state.games) {
-        Json entry = {{"id", game.id}, {"name", game.name}, {"file", game.file}, {"size", game.size},
-                      {"cover", game.cover_source}, {"title_id", game.title_id}, {"ids", game.ids},
-                      {"identified", game.identified}, {"parts", Json::array()}};
-        auto& parts = entry["parts"].get_ref<Json::array_t&>();
-        parts.reserve(game.parts.size());
-        for (const Part& part : game.parts)
-            parts.push_back({{"id", part.id}, {"name", part.name}, {"size", part.size}, {"update", part.update}});
-        games.push_back(std::move(entry));
-    }
-    const std::string folder = s.paths.config + "/" + state.key;
-    MakeFolders(folder);
-    if (!Storage::Replace(folder + "/catalog.json", catalog.dump()))
-        Log("could not write the game list of " + state.name);
-}
-
-void LoadCatalog(Shared& s, SourceState& state) {
-    state.games.clear();
-    const Json catalog = Json::parse(Storage::ReadOrEmpty(s.paths.config + "/" + state.key + "/catalog.json"), nullptr, false);
-    // A list from another entry (another server, other settings) is not this one's.
-    if (!catalog.is_object() || Text(catalog, "signature") != state.signature) return;
-    const auto games = catalog.find("games");
-    if (games == catalog.end() || !games->is_array()) return;
-    for (const Json& item : *games) {
-        if (!item.is_object()) continue;
-        Game game;
-        game.source = state.key;
-        game.id = Text(item, "id");
-        game.name = Text(item, "name");
-        // Its path in roms/ from its file's name, also for a list kept before game folders.
-        if (const std::string file = BaseName(Text(item, "file")); GameFileName(file))
-            game.file = GameFolder(file, game.id) + "/" + file;
-        game.size = Unsigned(item, "size");
-        game.cover_source = Text(item, "cover");
-        game.title_id = NormalTitleId(Text(item, "title_id"));
-        if (const auto ids = item.find("ids"); ids != item.end() && ids->is_object())
-            for (const auto& [provider, id] : ids->items())
-                if (id.is_string() && !id.get<std::string>().empty()) game.ids[provider] = id.get<std::string>();
-        const auto identified = item.find("identified");
-        game.identified = identified != item.end() && identified->is_boolean() && identified->get<bool>();
-        game.normal_name = NormalName(game.name);
-        if (const auto parts = item.find("parts"); parts != item.end() && parts->is_array())
-            for (const Json& entry : *parts)
-                if (entry.is_object()) {
-                    const auto update = entry.find("update");
-                    game.parts.push_back({Text(entry, "id"), Text(entry, "name"), Unsigned(entry, "size"),
-                                          update != entry.end() && update->is_boolean() && update->get<bool>()});
-                }
-        const bool usable = !game.id.empty() && !game.file.empty() && !game.parts.empty() &&
-                            std::all_of(game.parts.begin(), game.parts.end(),
-                                        [](const Part& part) { return !part.id.empty() && GameFileName(part.name); });
-        if (!usable) continue;
-        if (const std::string cover = CoverPath(s, state.key, game.id); FileSize(cover) > 0) s.covers.insert(cover);
-        state.games.push_back(std::move(game));
-    }
-}
 
 bool SaveQueue(Shared& s, DownloadQueue::Entries next) {
     if (!s.queue_read) return false;
@@ -280,9 +217,8 @@ void ReadSources(Shared& s) {
         } else {
             // The console's FTP server, which writes the downloads (ftp.h).
             s.ftp = FtpServer{};
-            if (const auto port = json.find("ftp_port"); port != json.end() && port->is_number_integer() &&
-                                                         port->get<int>() > 0 && port->get<int>() < 65536)
-                s.ftp.port = port->get<int>();
+            const auto port = JsonFields::Number(json, "ftp_port");
+            if (port > 0 && port < 65536) s.ftp.port = static_cast<int>(port);
             if (const std::string user = Text(json, "ftp_user"); !user.empty()) s.ftp.user = user;
             if (const std::string password = Text(json, "ftp_password"); !password.empty()) s.ftp.password = password;
             for (const Json& entry : *list) {
@@ -309,7 +245,12 @@ void ReadSources(Shared& s) {
                 std::string error;
                 state->source = MakeSource(type, entry, &error);
                 state->error = error;
-                LoadCatalog(s, *state);
+                auto saved = Catalog::LoadCache(s.paths.config + "/" + key + "/catalog.json", state->signature, key);
+                for (auto& game : saved) {
+                    auto cover = CoverPath(s.paths, game);
+                    if (FileSize(cover) > 0) game.cover = std::move(cover);
+                }
+                state->games = std::make_shared<const GameList>(std::move(saved));
                 if (!state->source) Log("source " + name + ": " + error);
                 sources.push_back(std::move(state));
             }
@@ -374,10 +315,7 @@ class FileReceiver final : public Receiver {
         }
         return true;
     }
-    bool stopped() override {
-        const Shared& s = State_();
-        return s.halt.load() || (s.cancel.load() != 0 && s.cancel.load() == s.current.load());
-    }
+    bool stopped() override { return State_().TransferStopped(); }
     // Why the server did not take the file; empty when it did.
     const std::string& error() const { return error_; }
 
@@ -416,7 +354,7 @@ Outcome FeedFromDrive(StreamCheck& check, const std::string& path, std::uint64_t
     std::vector<char> buffer(1u << 20);
     Outcome result = Outcome::done;
     for (std::uint64_t done = 0; done < start;) {
-        if (s.halt.load() || (s.cancel.load() != 0 && s.cancel.load() == s.current.load())) {
+        if (s.TransferStopped()) {
             result = Outcome::stopped;
             break;
         }
@@ -557,98 +495,144 @@ void RemoveLeftovers(const Shared& s) {
 
 // ---- the threads ----
 
-void ListThread() {
-    Shared& s = State_();
-    std::unique_lock lock(s.lock);
-    for (;;) {
-        const auto wanted = [&] {
-            for (const auto& state : s.sources)
-                if (state->refresh_wanted && state->source) return state;
-            return std::shared_ptr<SourceState>{};
-        };
-        s.wake.wait(lock, [&] { return !s.halt.load() && wanted() != nullptr; });
-        const std::shared_ptr<SourceState> state = wanted();
-        state->refresh_wanted = false;
-        state->refreshing = true;
-        s.listing = true;
-        const std::shared_ptr<Source> source = state->source;
-        const std::string key = state->key;
-        lock.unlock();
-        std::vector<SourceGame> listed;
-        std::string error;
-        const bool read = source->list(&listed, &error, [&s] { return s.halt.load(); });
-        std::vector<Game> games;
-        games.reserve(listed.size());
-        for (const SourceGame& from : listed) {
-            Game game;
-            if (AsGame(key, from, &game)) games.push_back(std::move(game));
+// Carry forward only the covers that still belong to this game's current
+// artwork. Readers of the previous snapshot may still be displaying them.
+std::shared_ptr<const GameList> ReadList(const SourceState& state, const GameList& previous,
+                                         const Stopped& stopped, std::vector<std::string>& obsolete,
+                                         std::string* error) {
+    std::vector<SourceGame> listed;
+    if (!state.source->list(&listed, error, stopped) || stopped()) return {};
+    std::unordered_map<std::string_view, const Game*> old;
+    old.reserve(previous.size());
+    for (const auto& game : previous) old.emplace(game.id, &game);
+    auto games = std::make_shared<GameList>();
+    games->reserve(listed.size());
+    for (const auto& item : listed) {
+        if (stopped()) return {};
+        Game game;
+        if (!AsGame(state.key, item, &game)) continue;
+        if (const auto it = old.find(game.id); it != old.end()) {
+            const auto& before = *it->second;
+            if (before.cover_source == game.cover_source) game.cover = before.cover;
+            else if (!before.cover.empty()) obsolete.push_back(before.cover);
         }
-        lock.lock();
-        state->refreshing = false;
-        // A source taken out of sources.json meanwhile is not this one any more.
-        if (!read || FindSource(s, key) != state) {
-            s.listing = false;
-            if (FindSource(s, key) == state && !s.halt.load()) {
-                state->online = false;
-                state->error = error;
-                Log(state->name + ": " + error);
-            } else if (s.halt.load()) {
-                state->refresh_wanted = true; // read when the menu is back
-            }
-            s.wake.notify_all();
+        games->push_back(std::move(game));
+    }
+    return games;
+}
+
+// Publish once for the batch. A failed cover does not discard a successful
+// game list, and a refresh with no new cover needs no second copy.
+std::shared_ptr<const GameList> FetchCovers(const Paths& paths, Source& source, const GameList& games,
+                                            CoverWriter writer, const Stopped& stopped) {
+    if (!writer) return {};
+    std::shared_ptr<GameList> updated;
+    for (std::size_t i = 0; i < games.size(); ++i) {
+        const auto& game = games[i];
+        if (stopped()) break;
+        if (game.cover_source.empty() || !game.cover.empty()) continue;
+        std::string picture;
+        if (!source.cover(game.cover_source, &picture, stopped) || stopped()) continue;
+        auto path = CoverPath(paths, game);
+        if (!writer(picture, path)) {
+            Log("the cover of " + game.name + " cannot be read");
             continue;
         }
-        // Compare the records directly. Serializing two complete catalogs just
-        // to compare them made a no-op refresh expensive on large servers.
-        if (games != state->games) {
-            std::unordered_map<std::string_view, std::string_view> covers;
-            covers.reserve(state->games.size());
-            for (const auto& old : state->games) covers.emplace(old.id, old.cover_source);
-            for (const auto& game : games) {
-                const auto old = covers.find(game.id);
-                if (old != covers.end() && old->second != game.cover_source) {
-                    const auto path = CoverPath(s, key, game.id);
-                    (void)std::remove(path.c_str());
-                    s.covers.erase(path);
+        if (!updated) updated = std::make_shared<GameList>(games);
+        (*updated)[i].cover = std::move(path);
+    }
+    return updated;
+}
+
+// With s.lock held. A generation names all the sources and their covers.
+void Publish(Shared& s, SourceState& state, std::shared_ptr<const GameList> games) {
+    state.games = std::move(games);
+    ++s.generation;
+    s.catalog.reset();
+}
+
+void ListThread() {
+    Shared& s = State_();
+    for (;;) {
+        std::shared_ptr<SourceState> state;
+        std::shared_ptr<const GameList> previous;
+        Paths paths;
+        CoverWriter writer;
+        std::uint64_t session;
+        {
+            std::unique_lock lock(s.lock);
+            s.wake.wait(lock, [&] {
+                if (s.halt) return false;
+                for (const auto& candidate : s.sources) {
+                    if (!candidate->refresh_wanted || !candidate->source) continue;
+                    state = candidate;
+                    return true;
                 }
+                return false;
+            });
+            state->refresh_wanted = false;
+            state->refreshing = true;
+            s.listing = true;
+            paths = s.paths;
+            writer = s.writer;
+            session = s.session.load();
+            previous = state->games;
+        }
+        const Stopped stopped = [&s, session] { return s.session.load() != session; };
+        std::string error;
+        std::shared_ptr<const GameList> games;
+        std::shared_ptr<const GameList> with_covers;
+        try {
+            std::vector<std::string> obsolete;
+            games = ReadList(*state, *previous, stopped, obsolete, &error);
+            if (games) {
+                const bool changed = *games != *previous;
+                {
+                    const std::lock_guard lock(s.lock);
+                    state->refreshing = false;
+                    if (stopped() || FindSource(s, state->key) != state) {
+                        s.listing = false;
+                        state->refresh_wanted = true;
+                        s.wake.notify_all();
+                        continue;
+                    }
+                    if (changed) Publish(s, *state, games);
+                    state->online = true;
+                    state->error.clear();
+                    state->listed_once = true;
+                    state->listed_at = Clock::now();
+                    s.wake.notify_all(); // queued downloads can start now
+                }
+                if (!changed) games = previous;
+                previous.reset();
+                if (changed) state->cache_dirty = true;
+                for (const auto& path : obsolete) (void)std::remove(path.c_str());
+                if (state->cache_dirty) {
+                    const auto folder = paths.config + "/" + state->key;
+                    MakeFolders(folder);
+                    state->cache_dirty = !Catalog::SaveCache(folder + "/catalog.json", state->signature, *games);
+                    if (state->cache_dirty)
+                        Log("could not write the game list of " + state->name);
+                }
+                with_covers = FetchCovers(paths, *state->source, *games, writer, stopped);
             }
-            state->games.swap(games);
-            ++s.generation;
-            s.catalog.reset();
-            SaveCatalog(s, *state);
+        } catch (const std::exception& problem) {
+            error = std::string("Could not refresh the game list: ") + problem.what();
         }
-        state->online = true;
-        state->error.clear();
-        state->listed_once = true;
-        state->listed_at = Clock::now();
-        s.wake.notify_all(); // queued games that waited for the list
-        // Where each goes, while the lock is held (Start sets the paths again).
-        struct Cover { std::string location, path, name; };
-        std::vector<Cover> covers;
-        for (const Game& game : state->games)
-            if (const std::string path = CoverPath(s, key, game.id); !game.cover_source.empty() && !s.covers.contains(path))
-                covers.push_back({game.cover_source, path, game.name});
-        const CoverWriter writer = s.writer;
-        lock.unlock();
-        // No need to retain either full list during the cover downloads.
-        std::vector<Game>().swap(games);
-        std::vector<SourceGame>().swap(listed);
-        // The Library shows them once all are in: each new list reads every game of the console.
-        std::vector<std::string> written;
-        for (const auto& [location, path, name] : covers) {
-            if (s.halt.load() || writer == nullptr) break;
-            std::string picture;
-            if (!source->cover(location, &picture, [&s] { return s.halt.load(); })) continue;
-            if (writer(picture, path)) written.push_back(path);
-            else Log("the cover of " + name + " cannot be read");
-        }
-        lock.lock();
-        s.covers.insert(written.begin(), written.end());
-        if (!written.empty()) {
-            ++s.generation;
-            s.catalog.reset();
-        }
+
+        const std::lock_guard lock(s.lock);
         s.listing = false;
+        state->refreshing = false;
+        if (stopped()) {
+            state->refresh_wanted = true;
+        } else if (FindSource(s, state->key) == state) {
+            if (with_covers) Publish(s, *state, std::move(with_covers));
+            if (!games) state->online = false;
+            if (!error.empty()) {
+                state->error = error;
+                Log(state->name + ": " + error);
+            }
+        }
         s.wake.notify_all();
     }
 }
@@ -667,7 +651,7 @@ void DownloadThread() {
             });
         };
         // A cancelled game's files go also while a game runs (a cancel says they are gone).
-        s.wake.wait(lock, [&] { return !s.discards.empty() || (!s.halt.load() && next() != s.queue.end()); });
+        s.wake.wait(lock, [&] { return !s.discards.empty() || (!s.halt && next() != s.queue.end()); });
         if (!s.discards.empty()) {
             const std::vector<Discard> discards = std::move(s.discards);
             s.discards.clear();
@@ -695,6 +679,7 @@ void DownloadThread() {
         entry.error.clear();
         entry.total = game.size;
         s.current.store(serial);
+        s.transfer_session = s.session.load();
         s.current_done.store(entry.done);
         s.current_rate.store(0);
         s.transferring = true;
@@ -716,6 +701,10 @@ void DownloadThread() {
                 total += sizes.back();
             }
             for (std::size_t i = 0; i < batch.files.size(); ++i) {
+                if (s.TransferStopped()) {
+                    outcome = Outcome::stopped;
+                    break;
+                }
                 const auto& file = batch.files[i];
                 const auto base = total - sizes[i];
                 outcome = DownloadPart(*source, paths, ftp, game, file, base, &error);
@@ -723,6 +712,7 @@ void DownloadThread() {
                 total = base + file.Present();
                 s.current_done.store(total);
             }
+            if (s.TransferStopped()) outcome = Outcome::stopped;
             if (outcome == Outcome::done && !batch.Publish(&error)) outcome = Outcome::failed;
         } catch (const std::exception& problem) {
             // Nothing a server sends ends the app: the download fails, and stays out of the way
@@ -802,8 +792,8 @@ void Start(const Paths& paths, CoverWriter writer, FolderLister lister) {
     for (const auto& state : s.sources)
         if (state->source && (!state->listed_once || Clock::now() - state->listed_at > kRefreshAge))
             state->refresh_wanted = true;
-    s.halt.store(false);
-    if (!s.threads) {
+    s.halt = false;
+    if (!s.threads && (s.configured || !s.queue.empty())) {
         s.threads = true;
         std::thread(ListThread).detach();
         std::thread(DownloadThread).detach();
@@ -814,7 +804,8 @@ void Start(const Paths& paths, CoverWriter writer, FolderLister lister) {
 void Stop() {
     Shared& s = State_();
     std::unique_lock lock(s.lock);
-    s.halt.store(true);
+    s.halt = true;
+    ++s.session;
     s.catalog.reset();
     s.wake.notify_all();
     // A transfer asks whether to stop at least once a second.
@@ -851,7 +842,7 @@ Status Current() {
         source.refreshing = state->refreshing || state->refresh_wanted;
         source.online = state->online;
         source.error = state->error;
-        source.games = state->games.size();
+        source.games = state->games->size();
         status.sources.push_back(std::move(source));
     }
     return status;
@@ -864,24 +855,25 @@ std::shared_ptr<const Catalog::Index> Library() {
     const std::lock_guard building(s.catalog_build);
     std::uint64_t generation;
     Catalog::Index::Names names;
-    std::vector<Game> games;
+    std::vector<std::shared_ptr<const GameList>> lists;
+    std::size_t count = 0;
     {
         const std::lock_guard lock(s.lock);
         if (s.catalog) return s.catalog;
         generation = s.generation;
-        std::size_t count = 0;
-        for (const auto& state : s.sources) count += state->games.size();
-        games.reserve(count);
+        lists.reserve(s.sources.size());
         for (const auto& state : s.sources) {
             names.emplace(state->key, state->name);
-            games.insert(games.end(), state->games.begin(), state->games.end());
+            lists.push_back(state->games);
+            count += state->games->size();
         }
-        for (Game& game : games)
-            if (const std::string cover = CoverPath(s, game.source, game.id); s.covers.contains(cover)) game.cover = cover;
     }
+    std::vector<Game> games;
+    games.reserve(count);
+    for (const auto& list : lists) games.insert(games.end(), list->begin(), list->end());
     auto catalog = std::make_shared<const Catalog::Index>(std::move(games), std::move(names));
     const std::lock_guard lock(s.lock);
-    if (generation == s.generation && !s.halt.load()) s.catalog = catalog;
+    if (generation == s.generation && !s.halt) s.catalog = catalog;
     return catalog;
 }
 

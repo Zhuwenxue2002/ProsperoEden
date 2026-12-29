@@ -22,6 +22,7 @@ void CheckCover();
 void CheckRomm();
 namespace Eden::Remote {
 void CheckCatalog();
+void CheckRemote();
 void CheckSaveSync();
 }
 
@@ -398,6 +399,7 @@ int main() {
     CheckBackup();
     CheckArchive();
     Eden::Remote::CheckCatalog();
+    Eden::Remote::CheckRemote();
     Eden::Remote::CheckSaveSync();
     CheckTransfers();
     CheckDownloadFiles();

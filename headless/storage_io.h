@@ -9,6 +9,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace Eden::Storage {
 enum class ReadResult { Ok, Missing, Error };
@@ -46,16 +48,41 @@ inline std::string ReadOrEmpty(const std::string& path) {
 
 // Close the staging file before renaming it. Buffered writes can fail on close
 // even if fwrite accepted the entire input (for example on a full drive).
-inline bool Replace(const std::string& path, std::string_view contents) {
+inline bool ReplaceWith(const std::string& path, const auto& write) {
     const std::string temporary = path + ".tmp";
-    std::FILE* file = std::fopen(temporary.c_str(), "wb");
-    if (!file) return false;
-    const bool written = contents.empty() ||
-        std::fwrite(contents.data(), 1, contents.size(), file) == contents.size();
+    // Never truncate a file reached via a stale temporary link. Writers of
+    // this path are serialized, so an old staging file can be unlinked.
+    constexpr int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+    int fd = ::open(temporary.c_str(), flags, 0666);
+    if (fd < 0 && errno == EEXIST && ::unlink(temporary.c_str()) == 0)
+        fd = ::open(temporary.c_str(), flags, 0666);
+    if (fd < 0) return false;
+    auto* file = ::fdopen(fd, "wb");
+    if (!file) {
+        ::close(fd);
+        ::unlink(temporary.c_str());
+        return false;
+    }
+    struct Pending {
+        std::FILE* file;
+        const std::string& path;
+        bool committed = false;
+        ~Pending() {
+            if (file) std::fclose(file);
+            if (!committed) ::unlink(path.c_str());
+        }
+    } pending{file, temporary};
+    if (!write(file)) return false;
     const bool flushed = std::fflush(file) == 0;
     const bool closed = std::fclose(file) == 0;
-    if (written && flushed && closed && std::rename(temporary.c_str(), path.c_str()) == 0) return true;
-    std::remove(temporary.c_str());
-    return false;
+    pending.file = nullptr;
+    pending.committed = flushed && closed && std::rename(temporary.c_str(), path.c_str()) == 0;
+    return pending.committed;
+}
+
+inline bool Replace(const std::string& path, std::string_view contents) {
+    return ReplaceWith(path, [&](std::FILE* file) {
+        return contents.empty() || std::fwrite(contents.data(), 1, contents.size(), file) == contents.size();
+    });
 }
 } // namespace Eden::Storage

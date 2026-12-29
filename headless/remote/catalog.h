@@ -79,6 +79,11 @@ std::string BaseName(const std::string& path);
 std::string PathComponent(const std::string& name);
 std::string NormalTitleId(const std::string& text);
 
+// Per-source offline cache. Only a list belonging to the same configuration
+// is usable. Cover paths are local to the launcher and are never serialized.
+bool SaveCache(const std::string& path, const std::string& signature, const std::vector<Game>& games);
+std::vector<Game> LoadCache(const std::string& path, const std::string& signature, const std::string& source);
+
 // An immutable view of one catalog refresh. Keys select candidates only.
 // SameGame and SameAsLocal still decide, in the original source order.
 class Index {

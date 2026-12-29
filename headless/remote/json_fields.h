@@ -27,8 +27,8 @@ inline std::int64_t Number(const nlohmann::json& object, const char* key) {
     return found->is_number_integer() ? found->get<std::int64_t>() : 0;
 }
 
-inline std::uint64_t FileSize(const nlohmann::json& file) {
-    return static_cast<std::uint64_t>(std::max<std::int64_t>(Number(file, "file_size_bytes"), 0));
+inline std::uint64_t FileSize(const nlohmann::json& file, const char* key = "file_size_bytes") {
+    return static_cast<std::uint64_t>(std::max<std::int64_t>(Number(file, key), 0));
 }
 
 } // namespace Eden::Remote::JsonFields

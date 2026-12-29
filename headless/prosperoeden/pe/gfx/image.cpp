@@ -4,6 +4,7 @@
 
 #include "pe/gfx/image.hpp"
 #include "../../../file_names.h"
+#include "../../../storage_io.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -151,36 +152,32 @@ bool write_cover(const std::uint8_t *encoded, std::size_t size, const std::strin
     header[16] = 32;
     header[17] = 0x28;
     std::vector<std::uint8_t> row(static_cast<std::size_t>(columns) * 4);
-    const auto staged = path + ".new";
-    std::FILE *file = std::fopen(staged.c_str(), "wb");
-    if (!file)
-        return false;
-    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
-    for (int y = 0; ok && y < rows; ++y)
+    return Eden::Storage::ReplaceWith(path, [&](std::FILE *file)
     {
-        auto *out = row.data();
-        for (int x = 0; x < columns; ++x, out += 4)
+        bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
+        for (int y = 0; ok && y < rows; ++y)
         {
-            unsigned sum[4]{};
-            for (int v = 0; v < dy; ++v)
+            auto *out = row.data();
+            for (int x = 0; x < columns; ++x, out += 4)
             {
-                const auto offset = static_cast<std::size_t>((y * dy + v) * width + x * dx) * 4;
-                const auto *in = pixels.get() + offset;
-                for (int u = 0; u < dx; ++u, in += 4)
-                    for (int k = 0; k < 4; ++k)
-                        sum[k] += in[k];
+                unsigned sum[4]{};
+                for (int v = 0; v < dy; ++v)
+                {
+                    const auto offset = static_cast<std::size_t>((y * dy + v) * width + x * dx) * 4;
+                    const auto *in = pixels.get() + offset;
+                    for (int u = 0; u < dx; ++u, in += 4)
+                        for (int k = 0; k < 4; ++k)
+                            sum[k] += in[k];
+                }
+                out[0] = static_cast<std::uint8_t>(sum[2] / count);
+                out[1] = static_cast<std::uint8_t>(sum[1] / count);
+                out[2] = static_cast<std::uint8_t>(sum[0] / count);
+                out[3] = static_cast<std::uint8_t>(sum[3] / count);
             }
-            out[0] = static_cast<std::uint8_t>(sum[2] / count);
-            out[1] = static_cast<std::uint8_t>(sum[1] / count);
-            out[2] = static_cast<std::uint8_t>(sum[0] / count);
-            out[3] = static_cast<std::uint8_t>(sum[3] / count);
+            ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
         }
-        ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
-    }
-    if (std::fclose(file) == 0 && ok && std::rename(staged.c_str(), path.c_str()) == 0)
-        return true;
-    std::remove(staged.c_str());
-    return false;
+        return ok;
+    });
 }
 
 namespace
