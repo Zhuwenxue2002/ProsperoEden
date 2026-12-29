@@ -79,7 +79,7 @@ if [[ ${EDEN_DEV_PROFILE:-} == ON && -f "$root/headless/dev-settings.txt" ]]; th
     cp "$root/headless/dev-settings.txt" "$app/dev-settings.txt"
 fi
 python3 - "$root" "$scratch" "$app" "${1:-}" <<'PY'
-import json, pathlib, re, runpy, shutil, sys
+import json, pathlib, re, runpy, shutil, subprocess, sys
 root, scratch, app = map(pathlib.Path, sys.argv[1:4])
 game = sys.argv[4] == '--game'
 integration = sys.argv[4] in ('--integration', '--game')
@@ -114,8 +114,9 @@ devices = 'EDEN_DEVICE_FRONTEND:BOOL=ON' in profile
 graphics = 'EDEN_PS5_OPENGL:BOOL=ON' in profile
 assert not (integration and devices)
 assert not game or graphics
-fixture_name = 'core-integration.nro' if integration else 'core-devices.nro' if devices else 'core-homebrew.nro'
-shutil.copy2(root / 'build/fixture' / fixture_name, app / 'core-homebrew.nro')
+fixture_name = 'core-integration' if integration else 'core-devices' if devices else 'core-homebrew'
+subprocess.run(['bash', root / 'tools/build-core-fixture.sh', fixture_name], check=True)
+shutil.copy2(root / 'build/fixture' / f'{fixture_name}.nro', app / 'core-homebrew.nro')
 (root / 'build/headless-native/frontend.json').write_text(json.dumps({
     'devices': devices,
     'gpu_probe': 'EDEN_GPU_PROBE:BOOL=ON' in profile,

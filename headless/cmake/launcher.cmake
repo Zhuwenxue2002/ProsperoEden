@@ -6,13 +6,9 @@ target_sources(eden-headless PRIVATE
     "${launcher_dir}/radio_input.c")
 target_include_directories(eden-headless PRIVATE "${launcher_dir}" "${PORT_ROOT}/third_party")
 if(EDEN_PS5_OPENGL)
-    set(launcher_sources
-        "${EDEN_PORT_DIR}/multiplayer_directory.cpp"
-        "${launcher_dir}/frontend.cpp"
-        "${launcher_dir}/eden_services.cpp"
-        "${launcher_dir}/eden_platform.cpp"
-        "${launcher_dir}/eden_saves.cpp"
-        "${launcher_dir}/eden_settings.cpp"
+    # Only the Eden bridges can import Eden modules. The UI, Lua and download
+    # implementations use ordinary headers and can compile without clang-scan-deps.
+    set(launcher_views
         "${launcher_dir}/pe/audio/mixer.cpp"
         "${launcher_dir}/pe/audio/sounds.cpp"
         "${launcher_dir}/pe/audio/wav.cpp"
@@ -44,7 +40,17 @@ if(EDEN_PS5_OPENGL)
         "${launcher_dir}/pe/ui/textures.cpp"
         "${launcher_dir}/pe/ui/theme.cpp"
         "${launcher_dir}/pe/ui/theme_kit.cpp"
-        "${launcher_dir}/pe/ui/widgets.cpp")
+        "${launcher_dir}/pe/ui/widgets.cpp"
+        "${launcher_dir}/pe/ui/runtime_launcher.cpp"
+        "${launcher_dir}/pe/ui/launcher_updates.cpp")
+    set(launcher_sources
+        "${EDEN_PORT_DIR}/multiplayer_directory.cpp"
+        "${launcher_dir}/frontend.cpp"
+        "${launcher_dir}/eden_services.cpp"
+        "${launcher_dir}/eden_platform.cpp"
+        "${launcher_dir}/eden_saves.cpp"
+        "${launcher_dir}/eden_settings.cpp"
+        ${launcher_views})
     # The launcher's themes start from the theme recipes of the UI kit (ps5-homebrew-ui), fetched
     # at its pinned commit: its theme table is compiled in, and seen by theme_kit.cpp alone.
     set(ui_kit "${PORT_ROOT}/.deps/ps5-homebrew-ui-aed286b8/src")
@@ -54,9 +60,8 @@ if(EDEN_PS5_OPENGL)
     list(APPEND launcher_sources "${ui_kit}/ui/theme.cpp")
     set_source_files_properties("${ui_kit}/ui/theme.cpp" "${launcher_dir}/pe/ui/theme_kit.cpp"
         PROPERTIES INCLUDE_DIRECTORIES "${ui_kit}")
-    list(APPEND launcher_sources "${launcher_dir}/pe/ui/runtime_launcher.cpp" "${launcher_dir}/pe/ui/launcher_updates.cpp")
     set(launcher_lua_dir "${PORT_ROOT}/third_party/lua")
-    file(GLOB launcher_lua_sources "${launcher_lua_dir}/*.c")
+    file(GLOB launcher_lua_sources CONFIGURE_DEPENDS "${launcher_lua_dir}/*.c")
     list(FILTER launcher_lua_sources EXCLUDE REGEX "/(lua|luac|linit|liolib|loslib|loadlib|ldblib)\\.c$")
     set_source_files_properties(${launcher_lua_sources} PROPERTIES LANGUAGE CXX
         COMPILE_OPTIONS "-w;-include;${launcher_lua_dir}/runtime_api.hpp")
@@ -65,7 +70,7 @@ if(EDEN_PS5_OPENGL)
     # Download sources and their queue (remote/remote.h), with their backends (remote/source.h,
     # backends.h) and the console's FTP server that writes the files (remote/ftp.h); their
     # HTTP (remote/http.c) is linked into the update check's object below, with its libcurl.
-    target_sources(eden-headless PRIVATE
+    set(remote_sources
         "${EDEN_PORT_DIR}/remote/remote.cpp"
         "${EDEN_PORT_DIR}/remote/backends.cpp"
         "${EDEN_PORT_DIR}/remote/ftp.cpp"
@@ -75,6 +80,9 @@ if(EDEN_PS5_OPENGL)
         "${EDEN_PORT_DIR}/remote/romm/romm_client.cpp"
         "${EDEN_PORT_DIR}/remote/romm/romm_saves.cpp"
         "${EDEN_PORT_DIR}/remote/romm/romm_source.cpp")
+    target_sources(eden-headless PRIVATE ${remote_sources})
+    set_source_files_properties(${launcher_views} ${launcher_lua_sources} ${remote_sources}
+        "${ui_kit}/ui/theme.cpp" PROPERTIES CXX_SCAN_FOR_MODULES OFF)
     # The save data's zips (remote/save_archive.h): miniz, as the self-update helper has it.
     add_library(prosperoeden-miniz STATIC
         "${PORT_ROOT}/third_party/miniz/miniz.c"

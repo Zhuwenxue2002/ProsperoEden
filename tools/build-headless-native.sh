@@ -15,7 +15,6 @@ command -v ninja >/dev/null
 cache=$(command -v ccache)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-bash tools/build-core-fixture.sh
 # A C++ module importer can have unchanged source and flags after Eden changes
 # a type layout. Keep native objects from other pins or patches out of lookups,
 # including objects restored from a shared Actions cache or release snapshot.
@@ -34,13 +33,8 @@ if [[ $(cat "$native/.eden-archive" 2>/dev/null) != "$eden_archive" ]]; then
 fi
 mkdir -p "$native"
 printf '%s\n' "$eden_archive" > "$native/.eden-archive"
-# Cache the read-only native dependency trees beside the upstream sources.
-# Repeated header checks across /mnt/c took minutes before compilation began.
-if [[ ! -f "$scratch/sdk/.complete" ]]; then
-    mkdir -p "$scratch/sdk"
-    cp -a "$root/../ps5-native-app-boilerplate/.deps/native/ps5-payload-sdk/target" "$scratch/sdk/"
-    touch "$scratch/sdk/.complete"
-fi
+# prepare-build.sh sets up the same SDK for FFmpeg and Eden.
+test -f "$scratch/sdk/.complete"
 if [[ ! -f "$scratch/cdeps/.complete" ]]; then
     mkdir -p "$scratch/cdeps"
     cp -a "${EDEN_CDEPS_SOURCE:-$root/.deps/pacbrew-0.41.1/opt/ps5-payload-sdk/target/user/homebrew}/." "$scratch/cdeps/"
