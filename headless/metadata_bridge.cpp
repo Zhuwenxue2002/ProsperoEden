@@ -19,20 +19,8 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
-
-// Eden builds stb_image for JPEG only (src/common/stb.h), the format of a game's own icon. A cover
-// from a download source (a RomM server's) is a PNG as often: this file has a reader of its own
-// for both, private to it (STB_IMAGE_STATIC), beside Eden's.
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG 1
-#define STBI_ONLY_PNG 1
-#define STBI_NO_STDIO
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#include <stb_image.h>
-#pragma GCC diagnostic pop
 
 import common.fs;
 import common;
@@ -69,7 +57,7 @@ FileSys::VirtualDir ExtractControl(const std::shared_ptr<FileSys::NCA>& control)
 // ReadUpdateRaw), and its control data replaces the game's.
 FileSys::VirtualDir PackedUpdateControl(const FileSys::NSP& package) {
     const u64 update = FileSys::GetUpdateTitleID(FileSys::GetBaseTitleID(package.GetProgramTitleID()));
-    const auto ncas = package.GetNCAs();
+    const auto& ncas = package.GetNCAs();
     const auto found = ncas.find(update);
     if (found == ncas.end()) return {};
     for (const auto& [key, nca] : found->second)
@@ -153,13 +141,14 @@ struct Control {
     uint32_t languages = 0;
 };
 
-Control ReadControl(const FileSys::VirtualDir& romfs) {
+Control ReadControl(const FileSys::VirtualDir& romfs, bool read_names = true) {
     if (!romfs) return {};
     auto nacp = romfs->GetFile("control.nacp");
     if (!nacp) nacp = romfs->GetFile("Control.nacp");
     if (!nacp || nacp->GetSize() < 0x3000) return {};
     Control control;
     if (nacp->GetSize() < sizeof(FileSys::RawNACP)) {
+        if (!read_names) return {};
         // A dump that holds only the name table: read its sixteen names where they are.
         for (std::size_t language = 0; language < 16; ++language) {
             std::array<char, 0x200> name{};
@@ -174,6 +163,7 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
     FileSys::RawNACP raw{};
     if (nacp->ReadObject(&raw) != sizeof(raw)) return {};
     control.languages = static_cast<uint32_t>(raw.supported_languages);
+    if (!read_names) return control;
     if (raw.titles_data_format == FileSys::TitleDataFormat::Compressed) {
         const auto& compressed = raw.language_entries.compressed_data;
         const std::size_t size = compressed.buffer_size;
@@ -194,23 +184,17 @@ Control ReadControl(const FileSys::VirtualDir& romfs) {
 // update), else the game's own.
 uint32_t ReadLanguages(const FileSys::VirtualDir& game, const FileSys::VirtualDir& packed_update) {
     if (packed_update)
-        if (const uint32_t languages = ReadControl(packed_update).languages) return languages;
-    return game ? ReadControl(game).languages : 0;
+        if (const uint32_t languages = ReadControl(packed_update, false).languages) return languages;
+    return game ? ReadControl(game, false).languages : 0;
 }
 
-// An index of Eden's Settings::Language (what eden_game_language returns) as an NACP language, the
+// An index of Eden's Settings::Language (what GameInfo::Language returns) as an NACP language, the
 // index of a name in Control::names; -1 when it names no language.
 int NacpLanguage(int language) {
     const auto& codes = Service::Set::available_language_codes;
     if (language < 0 || language >= static_cast<int>(codes.size())) return -1;
     const auto application = Service::NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(language)]);
     return application ? static_cast<int>(*application) : -1;
-}
-
-// Game file -> its language flags, kept from the Library's metadata pass over the same data.
-std::map<std::string, uint32_t>& GameLanguages() {
-    static std::map<std::string, uint32_t> languages;
-    return languages;
 }
 
 FileSys::VirtualFile FindIcon(const FileSys::VirtualDir& romfs) {
@@ -220,84 +204,16 @@ FileSys::VirtualFile FindIcon(const FileSys::VirtualDir& romfs) {
     return {};
 }
 
-// A picture's bytes as a 32-bit TGA, made smaller by whole steps (box filter) until it is at most
-// `largest` pixels a side. A picture of more than 4096 pixels a side is not read at all (a cover
-// from a server could take a lot of memory).
-bool WriteTgaBytes(const unsigned char* encoded, std::size_t size, const char* output, int largest) {
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    unsigned char* rgba = stbi_load_from_memory(encoded, static_cast<int>(size), &width, &height, &channels, 4);
-    if (!rgba || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-        stbi_image_free(rgba);
-        return false;
-    }
-    int step = 1;
-    while (std::max(width, height) / step > largest) ++step;
-    const int out_width = std::max(1, width / step);
-    const int out_height = std::max(1, height / step);
-    std::FILE* file = std::fopen(output, "wb");
-    if (!file) {
-        stbi_image_free(rgba);
-        return false;
-    }
-    unsigned char header[18]{};
-    header[2] = 2;
-    header[12] = static_cast<unsigned char>(out_width);
-    header[13] = static_cast<unsigned char>(out_width >> 8);
-    header[14] = static_cast<unsigned char>(out_height);
-    header[15] = static_cast<unsigned char>(out_height >> 8);
-    header[16] = 32;
-    header[17] = 0x28;
-    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
-    std::vector<unsigned char> row(static_cast<std::size_t>(out_width) * 4);
-    for (int y = 0; ok && y < out_height; ++y) {
-        for (int x = 0; x < out_width; ++x) {
-            unsigned sum[4]{};
-            for (int dy = 0; dy < step; ++dy)
-                for (int dx = 0; dx < step; ++dx) {
-                    const unsigned char* source =
-                        rgba + (static_cast<std::size_t>(y * step + dy) * static_cast<std::size_t>(width) +
-                                static_cast<std::size_t>(x * step + dx)) * 4;
-                    for (int k = 0; k < 4; ++k) sum[k] += source[k];
-                }
-            const unsigned count = static_cast<unsigned>(step * step);
-            row[4 * x + 0] = static_cast<unsigned char>(sum[2] / count);
-            row[4 * x + 1] = static_cast<unsigned char>(sum[1] / count);
-            row[4 * x + 2] = static_cast<unsigned char>(sum[0] / count);
-            row[4 * x + 3] = static_cast<unsigned char>(sum[3] / count);
-        }
-        ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
-    }
-    ok = std::fclose(file) == 0 && ok;
-    stbi_image_free(rgba);
-    return ok;
+Container ReadContainer(FileSys::RealVfsFilesystem& vfs, const std::string& path) {
+    Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, Eden::AssetsPath("keys"));
+    return OpenContainer(vfs.OpenFile(path, FileSys::OpenMode::Read));
 }
-
-bool WriteTga(const FileSys::VirtualFile& icon, const char* output) {
-    const auto encoded = icon->ReadAllBytes();
-    return WriteTgaBytes(encoded.data(), encoded.size(), output, 4096);
-}
-}
-
-int eden_write_cover_tga(const unsigned char* encoded, size_t size, const char* cover_tga_path) {
-    if (!encoded || !size || size > (64u << 20) || !cover_tga_path) return 0;
-    // Written beside, then moved into place: the menu may be drawing the old one.
-    const std::string staged = std::string{cover_tga_path} + ".new";
-    if (!WriteTgaBytes(encoded, size, staged.c_str(), 512) || std::rename(staged.c_str(), cover_tga_path) != 0) {
-        (void)std::remove(staged.c_str());
-        return 0;
-    }
-    return 1;
-}
+} // namespace
 
 uint64_t eden_game_title_id(const char* rom_path) {
     if (!rom_path) return 0;
-    Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, Eden::AssetsPath("keys"));
     FileSys::RealVfsFilesystem vfs;
-    const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
-    if (!file) return 0;
-    const auto container = OpenContainer(file);
+    const auto container = ReadContainer(vfs, rom_path);
     return container ? container.package->GetProgramTitleID() : 0;
 }
 
@@ -381,73 +297,75 @@ int eden_container_supported(const char* rom_path, const char* keys_dir) {
     return supported ? 1 : 0;
 }
 
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir, int language,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity) {
-    if (!rom_path || !keys_dir || !title || title_capacity == 0) return 0;
-    title[0] = '\0';
-    Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
+namespace {
+const AddOns* FindAddOns(uint64_t title_id) {
+    const auto& scanned = ScannedAddOns();
+    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
+    return title_id && found != scanned.end() ? &found->second : nullptr;
+}
+} // namespace
+
+Eden::GameInfo Eden::ReadLaunchInfo(const std::string& path) {
     FileSys::RealVfsFilesystem vfs;
-    const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
-    if (!file) return 0;
-    const auto container = OpenContainer(file);
-    if (!container) return 0;
-    // Every .ncz the container holds must be block-compressed before the Library takes the game:
-    // a solid one cannot be read where a game asks for it, and the file would be listed only to
-    // fail to start (Eden's own game list leaves such a container out).
-    if (!FullyBlockCompressed(container)) return EDEN_METADATA_UNSUPPORTED;
+    const auto container = ReadContainer(vfs, path);
+    if (!container) return {};
+    GameInfo info{container.package->GetProgramTitleID(), 0};
+    // Parse language flags from this file, even if a previous scan saw a
+    // different version at the same path. Names and artwork are unnecessary.
+    if (const auto* addon = FindAddOns(info.title_id); addon && !addon->update.empty())
+        info.languages = addon->languages;
+    if (!info.languages) {
+        try {
+            FileSys::VirtualDir packed;
+            const auto base = OpenControlRomFs(container, &packed);
+            if (base) info.languages = ReadLanguages(base, packed);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "[ProsperoEden] languages: %s\n", error.what());
+        }
+    }
+    return info;
+}
+
+Eden::GameMetadata Eden::ReadGameMetadata(const std::string& path, std::vector<uint8_t>* icon) {
+    GameMetadata result;
+    if (icon) icon->clear();
+    FileSys::RealVfsFilesystem vfs;
+    const auto container = ReadContainer(vfs, path);
+    if (!container) return result;
+    if (!FullyBlockCompressed(container)) {
+        result.unsupported = true;
+        return result;
+    }
+    result.info.title_id = container.package->GetProgramTitleID();
+    if (const auto* addon = FindAddOns(result.info.title_id)) {
+        result.update = addon->update;
+        result.dlc = addon->dlc;
+        result.update_names = addon->titles;
+        if (!addon->update.empty()) result.info.languages = addon->languages;
+    }
     FileSys::VirtualDir packed_update;
     const auto romfs = OpenControlRomFs(container, &packed_update);
-    if (!romfs) return 0;
-    const Control base = ReadControl(romfs);
-    const Control packed = packed_update ? ReadControl(packed_update) : Control{};
-    GameLanguages()[rom_path] = packed.languages ? packed.languages : base.languages;
-
-    // An update's control data replaces the game's when Eden runs it, so its name for the game's
-    // language is preferred; the game's own name for that language is the fallback (game_title.h).
-    // The update files in updates/ are those eden_scan_addons found; a packed update is in the
-    // game's own container.
-    const uint64_t base_title_id = FileSys::GetBaseTitleID(container.package->GetProgramTitleID());
-    const std::vector<std::string>* update_names = nullptr;
-    if (const auto found = ScannedAddOns().find(base_title_id);
-        found != ScannedAddOns().end() && !found->second.titles.empty())
-        update_names = &found->second.titles;
-    else if (!packed.names.empty())
-        update_names = &packed.names;
-    const std::vector<std::string> no_names;
-    const auto extracted_title =
-        Eden::PickTitle(update_names ? *update_names : no_names, base.names, NacpLanguage(language));
-
-    int result = 0;
-    if (!extracted_title.empty()) {
-        std::snprintf(title, title_capacity, "%s", extracted_title.c_str());
-        result |= EDEN_METADATA_TITLE;
-    }
-    if (cover_tga_path) {
-        if (const auto icon = FindIcon(romfs); icon && WriteTga(icon, cover_tga_path))
-            result |= EDEN_METADATA_COVER;
+    if (!romfs) return result;
+    auto base = ReadControl(romfs);
+    auto packed = ReadControl(packed_update);
+    if (!result.info.languages)
+        result.info.languages = packed.languages ? packed.languages : base.languages;
+    result.names = std::move(base.names);
+    if (result.update_names.empty()) result.update_names = std::move(packed.names);
+    if (icon) {
+        if (const auto file = FindIcon(romfs)) {
+            const auto size = file->GetSize();
+            if (size && size <= (64u << 20)) {
+                icon->resize(size);
+                if (file->Read(icon->data(), size, 0) != size) icon->clear();
+            }
+        }
     }
     return result;
 }
 
-uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir) {
-    if (!rom_path || !keys_dir) return 0;
-    if (const auto known = GameLanguages().find(rom_path); known != GameLanguages().end()) return known->second;
-    try {
-        Common::FS::SetEdenPath(Common::FS::EdenPath::KeysDir, keys_dir);
-        FileSys::RealVfsFilesystem vfs;
-        const auto file = vfs.OpenFile(rom_path, FileSys::OpenMode::Read);
-        if (!file) return 0;
-        const auto container = OpenContainer(file);
-        if (!container || !FullyBlockCompressed(container)) return 0;
-        FileSys::VirtualDir packed_update;
-        const auto romfs = OpenControlRomFs(container, &packed_update);
-        if (!romfs) return 0;
-        return GameLanguages()[rom_path] = ReadLanguages(romfs, packed_update);
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "[ProsperoEden] languages: %s\n", error.what());
-        return 0;
-    }
+std::string Eden::GameMetadata::Title(int language) const {
+    return PickTitle(update_names, names, NacpLanguage(language));
 }
 
 int eden_rom_content(const char* rom_path, const char* keys_dir) {
@@ -674,15 +592,10 @@ int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char
     }
 }
 
-int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen) {
+int Eden::GameInfo::Language(int chosen) const {
     const auto& codes = Service::Set::available_language_codes;
     if (chosen < 0 || chosen >= static_cast<int>(codes.size())) return chosen;
-    uint32_t supported = 0;
-    const auto& scanned = ScannedAddOns();
-    if (const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
-        title_id && found != scanned.end() && !found->second.update.empty())
-        supported = found->second.languages;
-    if (!supported) supported = eden_game_supported_languages(rom_path, keys_dir);
+    const uint32_t supported = languages;
     namespace NS = Service::NS;
     const auto application = NS::ConvertToApplicationLanguage(codes[static_cast<std::size_t>(chosen)]);
     const auto* priorities = application ? NS::GetApplicationLanguagePriorityList(*application) : nullptr;
@@ -706,17 +619,6 @@ int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t titl
         }
     }
     return chosen;
-}
-
-int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count) {
-    if (update_version && capacity) update_version[0] = '\0';
-    if (dlc_count) *dlc_count = 0;
-    const auto& scanned = ScannedAddOns();
-    const auto found = scanned.find(FileSys::GetBaseTitleID(title_id));
-    if (!title_id || found == scanned.end()) return 0;
-    if (update_version && capacity) std::snprintf(update_version, capacity, "%s", found->second.update.c_str());
-    if (dlc_count) *dlc_count = found->second.dlc;
-    return !found->second.update.empty() || found->second.dlc != 0;
 }
 
 const char* eden_startup_error() {

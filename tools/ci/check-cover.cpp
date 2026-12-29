@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "pe/gfx/image.hpp"
+#include "storage_io.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <miniz.h>
+
+namespace {
+using Bytes = std::vector<std::uint8_t>;
+
+void Put32(Bytes& bytes, std::uint32_t value) {
+    for (int shift = 24; shift >= 0; shift -= 8)
+        bytes.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+// A solid colour makes every sample checkable, even for single-row images
+// where the short axis is smaller than the downsampling factor.
+Bytes Png(int width, int height) {
+    Bytes png{137, 80, 78, 71, 13, 10, 26, 10};
+    const auto chunk = [&](const char* name, const Bytes& data) {
+        Put32(png, data.size());
+        const auto offset = png.size();
+        png.insert(png.end(), name, name + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        Put32(png, mz_crc32(0, png.data() + offset, 4 + data.size()));
+    };
+    Bytes header;
+    Put32(header, width);
+    Put32(header, height);
+    header.insert(header.end(), {8, 6, 0, 0, 0});
+    chunk("IHDR", header);
+    Bytes pixels;
+    for (int y = 0; y < height; ++y) {
+        pixels.push_back(0);
+        for (int x = 0; x < width; ++x) pixels.insert(pixels.end(), {12, 34, 56, 200});
+    }
+    mz_ulong size = mz_compressBound(pixels.size());
+    Bytes compressed(size);
+    assert(mz_compress(compressed.data(), &size, pixels.data(), pixels.size()) == MZ_OK);
+    compressed.resize(size);
+    chunk("IDAT", compressed);
+    chunk("IEND", {});
+    return png;
+}
+} // namespace
+
+void CheckCover() {
+    using namespace pe::gfx;
+    const std::string path = "test-cover.tga";
+    const auto check = [&](int w, int h, CoverSource source, int expected_w, int expected_h) {
+        const auto encoded = Png(w, h);
+        assert(write_cover(encoded.data(), encoded.size(), path, source));
+        Image image;
+        assert(load_tga(path, &image));
+        assert(image.width == expected_w && image.height == expected_h);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4)
+            assert(std::memcmp(image.rgba.data() + i, "\x0c\x22\x38\xc8", 4) == 0);
+    };
+    check(4096, 1, CoverSource::server, 512, 1);
+    check(1, 4096, CoverSource::server, 1, 512);
+    check(2, 2048, CoverSource::game, 2, 2048);
+    check(9, 17, CoverSource::server, 9, 17);
+    const auto saved = Eden::Storage::ReadOrEmpty(path);
+    const auto too_wide = Png(4097, 1);
+    assert(!write_cover(too_wide.data(), too_wide.size(), path, CoverSource::server));
+    assert(!write_cover(too_wide.data(), 12, path, CoverSource::game));
+    assert(Eden::Storage::ReadOrEmpty(path) == saved);
+    assert(Eden::Storage::Replace(path, saved.substr(0, saved.size() - 1)));
+    Image image;
+    assert(!load_tga(path, &image) && image.empty() && image.rgba.empty());
+
+    // A bottom-up, 24-bit image with a one-byte image ID.
+    std::string raw(18, '\0');
+    raw[0] = 1;
+    raw[2] = 2;
+    raw[12] = 1;
+    raw[14] = 2;
+    raw[16] = 24;
+    raw.append("X\x03\x02\x01\x06\x05\x04", 7);
+    assert(Eden::Storage::Replace(path, raw) && load_tga(path, &image));
+    assert(image.rgba == Bytes({4, 5, 6, 255, 1, 2, 3, 255}));
+}

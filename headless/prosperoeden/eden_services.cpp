@@ -6,11 +6,12 @@
 #include "diagnostics.h"
 #include "file_names.h"
 #include "game_name.h"
-#include "metadata_bridge.h"
 #include "native_directory_records.h"
 #include "pe/core/strings.hpp"
+#include "pe/gfx/image.hpp"
 #include "remote/remote.h"
 #include "settings_store.h"
+#include "storage_io.h"
 
 #include <algorithm>
 #include <cctype>
@@ -37,24 +38,8 @@ bool IsFile(const std::string& path) {
     return stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
-// A game's update and DLC as the metadata reader gives them: the version it has (empty when
-// none) and how many DLC. The words are made from these, so the menu can say them again in
-// another language without reading the game (AddOnSummary).
-struct AddOns {
-    std::string update;
-    unsigned dlc = 0;
-};
-
-AddOns ReadAddOns(uint64_t title_id) {
-    char update[64]{};
-    AddOns result;
-    eden_game_addons(title_id, update, sizeof(update), &result.dlc);
-    result.update = update;
-    return result;
-}
-
 // "Update 1.2.0, 2 DLC"; brief leaves the word out ("v1.2.0, 2 DLC") for places with little room.
-std::string AddOnSummary(const AddOns& addons, bool brief = false) {
+std::string AddOnSummary(const Eden::GameMetadata& addons, bool brief = false) {
     std::string text;
     if (!addons.update.empty()) {
         text = brief ? (addons.update[0] == 'v' ? addons.update : "v" + addons.update)
@@ -62,10 +47,6 @@ std::string AddOnSummary(const AddOns& addons, bool brief = false) {
     }
     if (addons.dlc) text += (text.empty() ? "" : ", ") + fill(tr("{0} DLC"), {std::to_string(addons.dlc)});
     return text;
-}
-
-std::string AddOnSummary(uint64_t title_id, bool brief = false) {
-    return AddOnSummary(ReadAddOns(title_id), brief);
 }
 
 // The language a game will use for the chosen one (Settings > Language), and a note when the game
@@ -189,58 +170,34 @@ std::string NamePath(const std::string& filename) {
 }
 
 std::string SavedTitle(const std::string& filename) {
-    char text[513]{};
-    if (std::FILE* file = std::fopen(NamePath(filename).c_str(), "rb")) {
-        const std::size_t size = std::fread(text, 1, sizeof(text) - 1, file);
-        std::fclose(file);
-        text[size] = '\0';
-    }
-    return text;
-}
-
-void SaveTitle(const std::string& filename, const std::string& title) {
-    if (title.empty() || SavedTitle(filename) == title) return;
-    const std::string path = NamePath(filename);
-    const std::string staged = path + ".new";
-    std::FILE* file = std::fopen(staged.c_str(), "wb");
-    if (!file) return;
-    const bool written = std::fwrite(title.data(), 1, title.size(), file) == title.size();
-    if (std::fclose(file) != 0 || !written || std::rename(staged.c_str(), path.c_str()) != 0)
-        (void)std::remove(staged.c_str());
-}
-
-// The cached cover of a ROM, extracted from it when missing; empty when it has none.
-std::string EnsureCover(const std::string& filename, std::string* title = nullptr) {
-    const std::string cover = CoverPath(filename);
-    if (Eden::FileExists(cover) && !title) return cover;
-    const std::string rom = Eden::AssetsPath("roms/" + filename);
-    if (!Eden::FileExists(rom)) return {};
-    (void)mkdir(Eden::CoversDir().c_str(), 0777);
-    char extracted[513]{};
-    const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), -1,
-                                                    cover.c_str(), extracted, sizeof(extracted));
-    // A solid-compressed .nsz/.xcz has no control data to read; it is not listed either.
-    if (metadata == EDEN_METADATA_UNSUPPORTED) return {};
-    if (metadata & EDEN_METADATA_TITLE) {
-        SaveTitle(filename, extracted);
-        if (title) *title = extracted;
-    }
-    if (metadata & EDEN_METADATA_COVER) return cover;
-    Eden::Report("cover", ("No cover extracted from " + filename).c_str());
-    return Eden::FileExists(cover) ? cover : std::string{};
-}
-
-// The name the Library shows for a game in the language it will use, written to the name cache.
-// Empty when the game's control data has no usable name.
-std::string RefreshTitle(const std::string& filename, int language) {
-    const std::string rom = Eden::AssetsPath("roms/" + filename);
-    if (!Eden::FileExists(rom)) return {};
-    char title[513]{};
-    const int metadata = eden_extract_game_metadata(rom.c_str(), Eden::AssetsPath("keys").c_str(), language,
-                                                    nullptr, title, sizeof(title));
-    if (metadata == EDEN_METADATA_UNSUPPORTED || !(metadata & EDEN_METADATA_TITLE)) return {};
-    SaveTitle(filename, title);
+    std::string title;
+    Eden::Storage::Read(NamePath(filename), title, 512);
     return title;
+}
+
+GameLanguage LocalizeGame(const Eden::GameMetadata& metadata, const Eden::Settings::Json& settings,
+                          int language_default, const std::string& file, std::string& title) {
+    const int chosen = Eden::Settings::GameLanguage(settings, metadata.info.title_id, language_default);
+    const int used = metadata.info.Language(Eden::kLanguageSettings[chosen]);
+    if (auto name = metadata.Title(used); !name.empty()) {
+        if (SavedTitle(file) != name)
+            (void)Eden::Storage::Replace(NamePath(file), name);
+        title = std::move(name);
+    }
+    return LanguageWords(chosen, used);
+}
+
+// The metadata reader owns the VFS only for this call. Image decoding uses the
+// launcher's existing JPEG/PNG decoder, after the container has been closed.
+Eden::GameMetadata ReadLocalGame(const std::string& path, const std::string& file, std::string& cover) {
+    std::vector<std::uint8_t> icon;
+    auto metadata = Eden::ReadGameMetadata(path, cover.empty() ? &icon : nullptr);
+    if (!icon.empty()) {
+        const auto output = CoverPath(file);
+        if (pe::gfx::write_cover(icon.data(), icon.size(), output, pe::gfx::CoverSource::game))
+            cover = output;
+    }
+    return metadata;
 }
 
 // "6.4 GB", "512.0 MB".
@@ -252,7 +209,8 @@ std::string SizeLabel(double bytes) {
 }
 
 bool WriteCover(const std::string& encoded, const std::string& path) {
-    return eden_write_cover_tga(reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size(), path.c_str()) != 0;
+    return pe::gfx::write_cover(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size(),
+                                path, pe::gfx::CoverSource::server);
 }
 
 // Whether a file in a game folder is an update or DLC rather than a game (eden_rom_content),
@@ -412,69 +370,29 @@ pe::ui::Home EdenServices::home() {
     }
     const std::string last_path = Eden::AssetsPath("roms/" + home.last_file);
     home.last_exists = !home.last_file.empty() && IsFile(last_path);
-    bool cover_missing = false;
     if (!home.last_file.empty()) {
-        std::string title = GameTitle(home.last_file);
-        std::string cover = CoverPath(home.last_file);
-        bool has_cover = Eden::FileExists(cover);
-        if (home.last_exists && home.setup_ready && !has_cover) {
-            cover_missing = true;
-            cover = EnsureCover(home.last_file, &title);
-            has_cover = !cover.empty();
-        }
-        home.last_title = title;
+        home.last_title = GameTitle(home.last_file);
         home.last_caption = home.last_exists ? tr("Last game opened") :
                                                tr("ROM missing from the game files folder");
         home.last_caption_warning = !home.last_exists;
-        if (has_cover) home.last_cover = cover;
+        const auto cover = CoverPath(home.last_file);
+        if (Eden::FileExists(cover)) home.last_cover = cover;
     }
-    // The last game's update and DLC and the language it will use; when it does not offer the
-    // chosen one, the caption says so. A library scan remembers all of it: the menu can say it in
-    // another language without reading the game again (and without waiting for a scan that holds
-    // the metadata reader).
     if (home.setup_ready && home.last_exists) {
-        ScannedGame facts;
-        if (ScannedFacts(home.last_file, &facts)) {
-            const int chosen = Eden::Settings::GameLanguage(settings, facts.title_id, language_default);
-            int used = facts.used_language;
-            if (chosen != facts.chosen_language) {
-                // Settings > Language chose another one since the scan: read the game for this
-                // choice once, and keep it for the next look at this screen.
-                used = eden_game_language(last_path.c_str(), Eden::AssetsPath("keys").c_str(), facts.title_id,
-                                          Eden::kLanguageSettings[chosen]);
-                RememberScanned(home.last_file,
-                                ScannedGame{facts.title_id, facts.update, facts.dlc, chosen, used});
-            }
-            // A cover read above wrote the first usable name; put the game's language back in the
-            // cache.
-            if (chosen != facts.chosen_language || cover_missing)
-                if (const std::string name = RefreshTitle(home.last_file, used); !name.empty())
-                    home.last_title = name;
-            const GameLanguage language = LanguageWords(chosen, used);
-            home.last_title_id = facts.title_id;
-            home.last_addons = AddOnSummary(AddOns{facts.update, facts.dlc});
-            home.last_language = language.label;
-            if (!language.note.empty()) {
-                home.last_caption = language.note;
-                home.last_caption_warning = true;
-            }
-        } else {
+        (void)mkdir(Eden::CoversDir().c_str(), 0777);
+        if (scanned_file_ != home.last_file) {
             eden_scan_addons(Eden::AssetsPath("updates").c_str(), Eden::AssetsPath("roms").c_str(),
                              Eden::AssetsPath("keys").c_str());
-            const uint64_t title_id = eden_game_title_id(last_path.c_str());
-            const int chosen = Eden::Settings::GameLanguage(settings, title_id, language_default);
-            const int used = eden_game_language(last_path.c_str(), Eden::AssetsPath("keys").c_str(), title_id,
-                                                Eden::kLanguageSettings[chosen]);
-            if (const std::string name = RefreshTitle(home.last_file, used); !name.empty())
-                home.last_title = name;
-            const GameLanguage language = LanguageWords(chosen, used);
-            home.last_title_id = title_id;
-            home.last_addons = AddOnSummary(title_id);
-            home.last_language = language.label;
-            if (!language.note.empty()) {
-                home.last_caption = language.note;
-                home.last_caption_warning = true;
-            }
+            scanned_ = ReadLocalGame(last_path, home.last_file, home.last_cover);
+            scanned_file_ = home.last_file;
+        }
+        const auto language = LocalizeGame(scanned_, settings, language_default, home.last_file, home.last_title);
+        home.last_title_id = scanned_.info.title_id;
+        home.last_addons = AddOnSummary(scanned_);
+        home.last_language = language.label;
+        if (!language.note.empty()) {
+            home.last_caption = language.note;
+            home.last_caption_warning = true;
         }
     }
 
@@ -484,8 +402,21 @@ pe::ui::Home EdenServices::home() {
         history.push_back(home.last_file);
     }
     for (const auto& name : history) {
-        if (!IsFile(Eden::AssetsPath("roms/" + name))) continue;
-        home.recents.push_back({name, GameTitle(name), EnsureCover(name)});
+        if (name == home.last_file && home.last_exists) {
+            home.recents.push_back({name, home.last_title, home.last_cover});
+            continue;
+        }
+        const auto path = Eden::AssetsPath("roms/" + name);
+        if (!IsFile(path)) continue;
+        auto title = GameTitle(name);
+        auto cover = CoverPath(name);
+        if (!Eden::FileExists(cover)) {
+            cover.clear();
+            (void)mkdir(Eden::CoversDir().c_str(), 0777);
+            const auto metadata = ReadLocalGame(path, name, cover);
+            LocalizeGame(metadata, settings, language_default, name, title);
+        }
+        home.recents.push_back({name, std::move(title), std::move(cover)});
     }
     const int installed = CountInstalledGames();
     home.system_status = fill(installed == 1 ? tr("{0} game installed") : tr("{0} games installed"),
@@ -494,34 +425,18 @@ pe::ui::Home EdenServices::home() {
     return home;
 }
 
-bool EdenServices::ScannedFacts(const std::string& file, ScannedGame* facts) const {
-    const std::lock_guard lock(scanned_lock_);
-    if (!scanned_valid_ || scanned_file_ != file) return false;
-    *facts = scanned_;
-    return true;
-}
-
-void EdenServices::RememberScanned(const std::string& file, ScannedGame facts) {
-    const std::lock_guard lock(scanned_lock_);
-    scanned_file_ = file;
-    scanned_ = std::move(facts);
-    scanned_valid_ = true;
-}
-
 std::vector<pe::ui::Game> EdenServices::games() {
     // This runs on the scan thread. What it translates (a game's language, its update and DLC)
     // stays in the catalog it started with while the menu can load another one (Settings >
     // Appearance > Menu language): the snapshot keeps those entries alive for the whole scan.
     const pe::CatalogSnapshot text;
-    {
-        const std::lock_guard lock(scanned_lock_);
-        scanned_valid_ = false;
-    }
     const auto catalog = Eden::Remote::Library();
     const auto& titles = catalog->Titles();
     // The launcher reads the list beside its menu (pe/ui/library.cpp), so the metadata reader
     // is used by one thread at a time.
     std::unique_lock lock(bridge_);
+    scanned_file_.clear();
+    std::map<std::uint64_t, std::string> folders;
     std::vector<pe::ui::Game> games;
     (void)mkdir(Eden::ConfigDir().c_str(), 0777);
     (void)mkdir(Eden::CoversDir().c_str(), 0777);
@@ -554,49 +469,33 @@ std::vector<pe::ui::Game> EdenServices::games() {
         // A game whose data cannot be read is still listed, by its file name; a solid-compressed
         // .nsz/.xcz, which could not start at all, is not.
         try {
-            // The game's own language (Library > Game settings > Language) or Settings > Language.
-            // Read before the name: the Library shows the name in the language the game will use.
-            const uint64_t title_id = eden_game_title_id(path.c_str());
-            const int chosen = Eden::Settings::GameLanguage(settings, title_id, language_default);
-            const int used = eden_game_language(path.c_str(), Eden::AssetsPath("keys").c_str(), title_id,
-                                                Eden::kLanguageSettings[chosen]);
-            char title[513]{};
-            // The cover is replaced in one step: the menu may be loading the old one right now.
-            const std::string cover = CoverPath(file);
-            const std::string staged = cover + ".new";
-            const int metadata = eden_extract_game_metadata(path.c_str(), Eden::AssetsPath("keys").c_str(), used,
-                                                            staged.c_str(), title, sizeof(title));
-            // A solid-compressed .nsz/.xcz reads as nothing: leave it out of the Library rather
-            // than list a game that cannot start (Eden's own game list does the same).
-            if (metadata == EDEN_METADATA_UNSUPPORTED) {
+            auto metadata = ReadLocalGame(path, file, game.cover);
+            if (metadata.unsupported) {
                 Eden::Report("library", (file + " is solid-compressed (not the block form); not listed").c_str());
                 continue;
             }
-            if (metadata & EDEN_METADATA_TITLE) {
-                game.name = title;
-                SaveTitle(file, game.name);
-            }
-            if ((metadata & EDEN_METADATA_COVER) && std::rename(staged.c_str(), cover.c_str()) == 0)
-                game.cover = cover;
-            else
-                (void)std::remove(staged.c_str());
-            game.title_id = title_id;
-            if (const std::string folder = GameFolderOf(file); game.title_id && !folder.empty()) {
-                const std::lock_guard folders(game_folders_lock_);
-                game_folders_[game.title_id] = folder;
-            }
-            const GameLanguage language = LanguageWords(chosen, used);
-            const AddOns addons = ReadAddOns(game.title_id);
-            game.addons = AddOnSummary(addons);
-            game.addons_short = AddOnSummary(addons, true);
+            game.title_id = metadata.info.title_id;
+            if (const auto folder = GameFolderOf(file); game.title_id && !folder.empty())
+                folders[game.title_id] = folder;
+            const auto language = LocalizeGame(metadata, settings, language_default, file, game.name);
+            game.addons = AddOnSummary(metadata);
+            game.addons_short = AddOnSummary(metadata, true);
             game.language = language.label;
             game.language_note = language.note;
-            if (file == last_file)
-                RememberScanned(file, ScannedGame{game.title_id, addons.update, addons.dlc, chosen, used});
+            if (file == last_file) {
+                scanned_ = std::move(metadata);
+                scanned_file_ = file;
+            }
         } catch (const std::exception& error) {
             Eden::Report("library", (file + ": " + error.what()).c_str());
         }
         games.push_back(std::move(game));
+    }
+    {
+        // Readers see a complete scan. A game moved out of its own folder
+        // must no longer look for mods under the previous path.
+        const std::lock_guard publishing(game_folders_lock_);
+        game_folders_.swap(folders);
     }
     lock.unlock(); // Catalog matching and sorting do not use the metadata reader.
     for (auto& game : games) {
@@ -809,6 +708,7 @@ bool EdenServices::delete_game(const pe::ui::Game& game, std::string* message) {
     }
     // A game folder left empty goes too (one that still holds anything stays).
     if (!folder.empty()) (void)rmdir(folder.c_str());
+    scanned_file_.clear();
     // The Library reads its list again: the game is on its sources only now.
     Eden::Remote::Changed();
     if (!kept.empty()) {

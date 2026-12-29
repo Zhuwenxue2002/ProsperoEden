@@ -1,20 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
+#include <string>
+#include <vector>
+
+namespace Eden {
+// Launch needs only the program ID and language flags. A scan also takes
+// the names and add-ons from the same open container. No VFS objects escape.
+struct GameInfo {
+    uint64_t title_id = 0;
+    uint32_t languages = 0;
+    // Settings::Language index, with a variant of the chosen language preferred
+    // over English, then the remaining console fallbacks.
+    int Language(int chosen) const;
+};
+struct GameMetadata {
+    GameInfo info;
+    bool unsupported = false; // solid NCZ, unreadable at random offsets
+    std::string update;
+    unsigned dlc = 0;
+    std::vector<std::string> names;
+    std::vector<std::string> update_names;
+    std::string Title(int language) const;
+};
+GameInfo ReadLaunchInfo(const std::string& path);
+GameMetadata ReadGameMetadata(const std::string& path, std::vector<uint8_t>* icon);
+} // namespace Eden
+
 extern "C" {
 #endif
-
-enum {
-    EDEN_METADATA_TITLE = 1,
-    EDEN_METADATA_COVER = 2,
-    // A container the emulator cannot open: a solid .nsz/.xcz (only block-compressed NCZ reads
-    // where it is asked for), the way Eden's own game list leaves it out. Returned on its own, not
-    // as a bit of a result.
-    EDEN_METADATA_UNSUPPORTED = -1,
-};
 
 // Cached for this process; restart after replacing setup files. Empty means ready.
 const char* eden_startup_error(void);
@@ -25,29 +43,6 @@ uint64_t eden_game_title_id(const char* rom_path);
 // An NSP or XCI is 1: it carries no NCZ to check. The Library scan and its installed count both
 // use this, so a file left out is counted nowhere.
 int eden_container_supported(const char* rom_path, const char* keys_dir);
-
-// `language` is the game's language as eden_game_language returns it (an index of Eden's
-// Settings::Language), or -1 for the first usable name. An update's control data replaces the
-// game's at run time, so its name for that language comes first; the game's own name for the
-// same language is the fallback. `cover_tga_path` may be null to read the name without writing a
-// cover.
-int eden_extract_game_metadata(const char* rom_path, const char* keys_dir, int language,
-                               const char* cover_tga_path, char* title,
-                               size_t title_capacity);
-
-// A cover in a picture file's bytes (PNG or JPEG, as a download source sends it) as the TGA the
-// launcher draws, at most 512 pixels a side. Nonzero when it was written.
-int eden_write_cover_tga(const unsigned char* encoded, size_t size, const char* cover_tga_path);
-
-// The languages the game declares in its own control data (NACP flags: bit n is NS
-// ApplicationLanguage n), or 0 when they cannot be read.
-uint32_t eden_game_supported_languages(const char* rom_path, const char* keys_dir);
-// The language the game will use when the player chose `chosen` (an index of Eden's
-// Settings::Language): that language or a variant of it when the game has one, else English,
-// else the next one in the console's fallback order. The game's languages are read from
-// its update's control data when the last eden_scan_addons found one, else from its own; `chosen`
-// itself when the game's languages are unknown.
-int eden_game_language(const char* rom_path, const char* keys_dir, uint64_t title_id, int chosen);
 
 // What an NSP, XCI, NSZ or XCZ holds: a game (it has an application), else an update, else DLC; 0
 // when it cannot be read (no keys yet, a damaged file, solid-compressed content).
@@ -61,7 +56,7 @@ int eden_rom_content(const char* rom_path, const char* keys_dir);
 
 // Update and DLC files (NSP, XCI, NSZ or XCZ, any depth) in updates_dir and in the game folders of roms_dir
 // (its folders, one per game; roms_dir may be null), read with the provider that also applies them
-// to a running game. Replaces the previous scan; eden_game_addons queries it.
+// to a running game. Replaces the previous scan used by ReadGameMetadata and ReadLaunchInfo.
 void eden_scan_addons(const char* updates_dir, const char* roms_dir, const char* keys_dir);
 // The update and DLC files of a game in updates_dir and in game_dir, the game's own folder in
 // roms/ (null for a game directly in roms/), NSP, XCI, NSZ or XCZ at any depth, by the title IDs they hold:
@@ -75,9 +70,6 @@ int eden_game_addon_files(uint64_t title_id, const char* updates_dir, const char
 // Nonzero when the whole file may be deleted; 0 when it holds another game's content (or could not
 // be read) and has to be kept.
 int eden_game_file_deletable(const char* rom_path, uint64_t title_id, const char* keys_dir);
-// For a base game: the newest update's display version (empty without one) and its DLC count.
-// Returns nonzero when either exists.
-int eden_game_addons(uint64_t title_id, char* update_version, size_t capacity, unsigned* dlc_count);
 
 #ifdef __cplusplus
 }

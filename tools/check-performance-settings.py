@@ -24,15 +24,15 @@ assert (run.index('const auto& preferences = settings.preferences;') <
         run.index('tuning.ResetForGame(settings.docked);') <
         run.index('ApplyVideoSettings(guest, preferences, backend);') <
         run.index('tuning.ConfigurePerformance(settings.performance);') <
-        run.index('ConfigureModsAndCrashReport(guest, game_title, preferences, backend);') <
+        run.index('ConfigureModsAndCrashReport(guest, game_info.title_id, preferences, backend);') <
         run.index('Core::System system;'))
 
 native = release.split('SessionResult RunNative(', 1)[1].split('bool ReadHostArguments(', 1)[0]
 assert (native.index('ConfigureProfile();') <
-        native.index('game_title = eden_game_title_id(selected_game.c_str());') <
-        native.index('const auto settings = Eden::LoadSessionSettings(game_title);') <
+        native.index('game_info = Eden::ReadLaunchInfo(selected_game);') <
+        native.index('const auto settings = Eden::LoadSessionSettings(game_info.title_id);') <
         native.index('return Run(user_dir, settings);'))
-assert native.count('eden_game_title_id(') == 1
+assert native.count('Eden::ReadLaunchInfo(') == 1
 assert 'int ConfigurePerformance(const Eden::PerformanceSettings& speed) const {' in release
 for statement in (
     'Settings::values.use_asynchronous_shaders = speed.async_shaders;',

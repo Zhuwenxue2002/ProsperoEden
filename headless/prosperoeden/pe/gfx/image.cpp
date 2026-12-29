@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 // The wallpaper's image files (docs/WALLPAPERS.md). The loader's implementation stays local to
 // this translation unit: the shared library also ships stb_image, and its symbols stay global.
@@ -76,32 +77,32 @@ bool load_tga(const std::string &path, Image *image)
     const int height = header[14] | (header[15] << 8);
     const int bytes = header[16] / 8;
     // No colour map, uncompressed true colour, at most 8192 pixels a side.
-    ok = ok && header[1] == 0 && header[2] == 2 && (bytes == 3 || bytes == 4) && width > 0 &&
+    ok = ok && header[1] == 0 && header[2] == 2 && (header[16] == 24 || header[16] == 32) && width > 0 &&
          height > 0 && width <= 8192 && height <= 8192;
     ok = ok && std::fseek(file, header[0], SEEK_CUR) == 0; // image ID field
-    std::vector<std::uint8_t> raw;
-    if (ok)
-    {
-        raw.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) *
-                   static_cast<std::size_t>(bytes));
-        ok = std::fread(raw.data(), 1, raw.size(), file) == raw.size();
-    }
-    std::fclose(file);
     if (!ok)
+    {
+        std::fclose(file);
         return false;
+    }
 
     const bool top_first = (header[17] & 0x20) != 0;
     image->width = width;
     image->height = height;
     image->rgba.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    std::vector<std::uint8_t> row(static_cast<std::size_t>(width) * static_cast<std::size_t>(bytes));
     for (int y = 0; y < height; ++y)
     {
-        const int source_row = top_first ? y : height - 1 - y;
-        const std::uint8_t *in =
-            raw.data() + static_cast<std::size_t>(source_row) * static_cast<std::size_t>(width) *
-                             static_cast<std::size_t>(bytes);
+        if (std::fread(row.data(), 1, row.size(), file) != row.size())
+        {
+            std::fclose(file);
+            *image = Image{};
+            return false;
+        }
+        const int destination = top_first ? y : height - 1 - y;
+        const std::uint8_t *in = row.data();
         std::uint8_t *out =
-            image->rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4;
+            image->rgba.data() + static_cast<std::size_t>(destination) * static_cast<std::size_t>(width) * 4;
         for (int x = 0; x < width; ++x, in += bytes, out += 4)
         {
             out[0] = in[2];
@@ -110,7 +111,76 @@ bool load_tga(const std::string &path, Image *image)
             out[3] = bytes == 4 ? in[3] : 255;
         }
     }
+    std::fclose(file);
     return true;
+}
+
+bool write_cover(const std::uint8_t *encoded, std::size_t size, const std::string &path, CoverSource source)
+{
+    if (!encoded || size < 8 || size > (64u << 20) || path.empty())
+        return false;
+    if (std::memcmp(encoded, "\x89PNG\r\n\x1a\n", 8) != 0 && !(encoded[0] == 0xff && encoded[1] == 0xd8))
+        return false;
+    // Screen dimensions before allocating a decoded image. Wallpapers have a
+    // larger limit than covers, so the decoder's global limit alone is not enough.
+    int width = 0, height = 0;
+    const int length = static_cast<int>(size);
+    const auto valid = [&] { return width > 0 && height > 0 && width <= 4096 && height <= 4096; };
+    if (!stbi_info_from_memory(encoded, length, &width, &height, nullptr) || !valid())
+        return false;
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+        stbi_load_from_memory(encoded, length, &width, &height, nullptr, 4), stbi_image_free);
+    if (!pixels || !valid())
+        return false;
+
+    const int largest = source == CoverSource::server ? 512 : 4096;
+    int step = 1;
+    while (std::max(width, height) / step > largest)
+        ++step;
+    // A 1x4096 picture still has just one source column per output pixel.
+    const int dx = std::min(width, step);
+    const int dy = std::min(height, step);
+    const auto count = static_cast<unsigned>(dx * dy);
+    const int columns = width / dx, rows = height / dy;
+    std::uint8_t header[18]{};
+    header[2] = 2;
+    header[12] = static_cast<std::uint8_t>(columns);
+    header[13] = static_cast<std::uint8_t>(columns >> 8);
+    header[14] = static_cast<std::uint8_t>(rows);
+    header[15] = static_cast<std::uint8_t>(rows >> 8);
+    header[16] = 32;
+    header[17] = 0x28;
+    std::vector<std::uint8_t> row(static_cast<std::size_t>(columns) * 4);
+    const auto staged = path + ".new";
+    std::FILE *file = std::fopen(staged.c_str(), "wb");
+    if (!file)
+        return false;
+    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    for (int y = 0; ok && y < rows; ++y)
+    {
+        auto *out = row.data();
+        for (int x = 0; x < columns; ++x, out += 4)
+        {
+            unsigned sum[4]{};
+            for (int v = 0; v < dy; ++v)
+            {
+                const auto offset = static_cast<std::size_t>((y * dy + v) * width + x * dx) * 4;
+                const auto *in = pixels.get() + offset;
+                for (int u = 0; u < dx; ++u, in += 4)
+                    for (int k = 0; k < 4; ++k)
+                        sum[k] += in[k];
+            }
+            out[0] = static_cast<std::uint8_t>(sum[2] / count);
+            out[1] = static_cast<std::uint8_t>(sum[1] / count);
+            out[2] = static_cast<std::uint8_t>(sum[0] / count);
+            out[3] = static_cast<std::uint8_t>(sum[3] / count);
+        }
+        ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
+    }
+    if (std::fclose(file) == 0 && ok && std::rename(staged.c_str(), path.c_str()) == 0)
+        return true;
+    std::remove(staged.c_str());
+    return false;
 }
 
 namespace

@@ -1271,7 +1271,7 @@ struct GameSession {
     Eden::GraphicsBackend backend = Eden::GraphicsBackend::OpenGL;
 #endif
     const char* guest = nullptr;
-    uint64_t game_title = 0;
+    Eden::GameInfo game_info{};
     unsigned cycles = 1;
     bool devices = false;
     bool game = false;
@@ -1329,8 +1329,8 @@ struct GameSession {
         // Resolve the player before reading that profile's settings. Reading
         // the title ID opens the container, even when it has no usable ID.
         ConfigureProfile();
-        game_title = eden_game_title_id(selected_game.c_str());
-        const auto settings = Eden::LoadSessionSettings(game_title);
+        game_info = Eden::ReadLaunchInfo(selected_game);
+        const auto settings = Eden::LoadSessionSettings(game_info.title_id);
         backend = SelectBackend(settings.preferences.backend);
 #if defined(EDEN_PS5_VULKAN) && !defined(EDEN_DEV_VULKAN)
         // The user-facing diagnostics option controls Eden logs, not synchronous
@@ -1523,11 +1523,11 @@ struct GameSession {
         // Eden only finds a game's supported languages when an update supplies its control data.
         // Without them it hands the game the chosen language as it is, and a game that does not
         // know it (an older one given pt-BR) falls back to Japanese. So the game gets its own
-        // closest language, the one the launcher shows for it (eden_game_language).
+        // closest language, the one the launcher shows for it (GameInfo::Language).
         int language = Eden::kLanguageSettings[choice];
 #ifdef PS5_NATIVE
         if (game && guest)
-            language = eden_game_language(guest, Eden::AssetsPath("keys").c_str(), game_title, language);
+            language = game_info.Language(language);
 #endif
         Settings::values.language_index.SetValue(static_cast<Settings::Language>(language));
         Settings::values.region_index.SetValue(static_cast<Settings::Region>(Eden::kLanguageRegions[choice]));
@@ -2148,7 +2148,7 @@ struct GameRun {
 #ifdef EDEN_PS5_OPENGL
         if (pad->TakeHudToggle()) {
             const bool hud_on = Eden::ToggleHud();
-            if (!Eden::StoreHudEnabled(session.game_title, hud_on))
+            if (!Eden::StoreHudEnabled(session.game_info.title_id, hud_on))
                 Eden::Report("settings", "Could not save the HUD setting");
             HudMessage(hud_on ? "FPS ON" : "FPS OFF", 1.5);
         }
@@ -2418,7 +2418,7 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
     ApplyVideoSettings(guest, preferences, backend);
     session_speed_percent = tuning.ConfigurePerformance(settings.performance);
-    ConfigureModsAndCrashReport(guest, game_title, preferences, backend);
+    ConfigureModsAndCrashReport(guest, game_info.title_id, preferences, backend);
 #endif
     ConfigureSystem();
     ConfigureLanguage(preferences.language);
@@ -2565,7 +2565,7 @@ int main(int argc, char** argv) {
 #else
         GameSession session{report};
         if (!session.ReadHostArguments(argc, argv)) return 2;
-        return static_cast<int>(session.Run("user", Eden::LoadSessionSettings(session.game_title)));
+        return static_cast<int>(session.Run("user", Eden::LoadSessionSettings(session.game_info.title_id)));
 #endif
     } catch (const std::exception& error) {
         std::fflush(stdout);
