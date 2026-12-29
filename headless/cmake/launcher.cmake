@@ -72,6 +72,7 @@ if(EDEN_PS5_OPENGL)
     # HTTP (remote/http.c) is linked into the update check's object below, with its libcurl.
     set(remote_sources
         "${EDEN_PORT_DIR}/remote/remote.cpp"
+        "${EDEN_PORT_DIR}/remote/catalog.cpp"
         "${EDEN_PORT_DIR}/remote/backends.cpp"
         "${EDEN_PORT_DIR}/remote/ftp.cpp"
         "${EDEN_PORT_DIR}/remote/stream_check.cpp"
