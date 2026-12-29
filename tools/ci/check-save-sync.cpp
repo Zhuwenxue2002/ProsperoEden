@@ -23,6 +23,7 @@ struct Server {
     bool reject_confirmation = false;
     bool finished = false;
     bool uploaded = false;
+    int downloads = 0;
     std::string confirmed_hash;
 } server;
 
@@ -48,11 +49,14 @@ public:
         return server.uploaded;
     }
     bool download(const SourceGame&, const SavePlan&, const std::string& path, std::string*) override {
+        ++server.downloads;
         return fs::copy_file("server.zip", path);
     }
-    bool finish(bool done, const std::string& hash, std::string* error) override {
+    bool finish(bool done, const std::string& remote, const std::string& hash, std::string* error) override {
+        assert(remote.empty() == hash.empty());
         server.finished = done;
         if (done && !hash.empty()) {
+            assert(remote == server.plan.remote);
             if (server.reject_confirmation) {
                 *error = "confirmation failed";
                 return false;
@@ -132,6 +136,20 @@ void CheckSaveSync() {
     server.reject_confirmation = true;
     assert(run().message == "confirmation failed");
     assert(server.confirmed_hash.empty() && Storage::ReadOrEmpty(live) == "after");
+    const auto installed = server.downloads;
+    const auto pending = nlohmann::json::parse(Storage::ReadOrEmpty(state));
+    assert(pending["games"][title]["unconfirmed"] == "1");
+    assert(run().message == "confirmation failed" && server.downloads == installed);
+    server.reject_confirmation = false;
+    assert(run().outcome == SyncOutcome::same && server.confirmed_hash == expected);
+    assert(server.downloads == installed && Storage::ReadOrEmpty(state) == synced);
+    assert(run().outcome == SyncOutcome::same && server.confirmed_hash.empty());
+
+    // An equal hash on a different save ID is not a receipt for that version.
+    assert(Storage::Replace(state, pending.dump()));
+    server.plan.remote = "2";
+    assert(run().outcome == SyncOutcome::same && server.confirmed_hash.empty());
+    assert(server.downloads == installed && Storage::ReadOrEmpty(state) == synced);
 
     assert(Storage::Replace(state, "{"));
     assert(run().outcome == SyncOutcome::failed);

@@ -264,15 +264,15 @@ class RommSaves final : public SaveStore {
             ++failed_;
             return false;
         }
-        confirm_ = plan.remote;
         return true;
     }
 
-    bool finish(bool done, const std::string& downloaded_hash, std::string* error) override {
+    bool finish(bool done, const std::string& remote, const std::string& downloaded_hash,
+                std::string* error) override {
         Client::Answer answer;
-        if (done && !confirm_.empty()) {
+        if (done && !remote.empty()) {
             const Json payload = {{"device_id", device_}, {"content_hash", downloaded_hash}};
-            done = client_->Send("POST", "/api/saves/" + confirm_ + "/downloaded", payload.dump(), &answer,
+            done = client_->Send("POST", "/api/saves/" + remote + "/downloaded", payload.dump(), &answer,
                                  error, stopped_);
             if (done && answer.status != 200) {
                 *error = Detail(*client_, answer, "/api/saves");
@@ -289,7 +289,6 @@ class RommSaves final : public SaveStore {
         }
         session_ = 0;
         done_ = failed_ = 0;
-        confirm_.clear();
         return done;
     }
 
@@ -365,7 +364,6 @@ class RommSaves final : public SaveStore {
     std::int64_t session_ = 0;
     int done_ = 0;
     int failed_ = 0;
-    std::string confirm_;      // the server's copy downloaded, to be taken as this console's
 };
 
 Json PairServer(const Json& settings) {

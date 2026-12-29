@@ -48,6 +48,7 @@ struct InStep {
     std::string console;
     std::string store;
     std::string game;
+    std::string unconfirmed; // installed save ID, until the server accepts the receipt
 };
 
 bool LoadSynced(const std::string& path, const std::string& server, nlohmann::json* synced) {
@@ -69,11 +70,12 @@ InStep Synced(const nlohmann::json& synced, const std::string& title) {
     const auto found = games.find(title);
     if (found == games.end() || !found->is_object()) return {};
     using JsonFields::Text;
-    return {Text(*found, "console"), Text(*found, "store"), Text(*found, "game")};
+    return {Text(*found, "console"), Text(*found, "store"), Text(*found, "game"), Text(*found, "unconfirmed")};
 }
 
 bool KeepSynced(const std::string& path, nlohmann::json& synced, const std::string& title, const InStep& now) {
-    const nlohmann::json entry = {{"console", now.console}, {"store", now.store}, {"game", now.game}};
+    nlohmann::json entry = {{"console", now.console}, {"store", now.store}, {"game", now.game}};
+    if (!now.unconfirmed.empty()) entry["unconfirmed"] = now.unconfirmed;
     auto& recorded = synced["games"][title];
     if (recorded == entry) return true;
     recorded = entry;
@@ -158,7 +160,7 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     if (!LoadSynced(state_path, server, &state)) return Failed("Cannot read " + state_path, user);
     SavePlan plan;
     if (!store->compare(*found, local, &plan, &error)) {
-        store->finish(false, {}, &error);
+        store->finish(false, {}, {}, &error);
         return Failed(error, user);
     }
     // What changed since this console's last sync, by the save data itself: the console's (its
@@ -221,12 +223,19 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     }
     InStep now;
     if (result.outcome == SyncOutcome::same && local.present && !plan.remote_hash.empty() &&
-        plan.action == SaveAction::none)
-        now = {local.hash, local.hash == plan.remote_hash ? local.hash : synced.store, {}};
-    if (action == SaveAction::upload && done) now = {local.hash, local.hash, {}};
+        plan.action == SaveAction::none) {
+        now = {local.hash, local.hash == plan.remote_hash ? local.hash : synced.store, {}, {}};
+        // A lost response must not cause a second install or silently lose
+        // the acknowledgement. Never confirm a different save with the same content.
+        if (synced.game == found->id && synced.unconfirmed == plan.remote &&
+            synced.console == local.hash && synced.store == plan.remote_hash)
+            now.unconfirmed = plan.remote;
+    }
+    if (action == SaveAction::upload && done) now = {local.hash, local.hash, {}, {}};
     if (action == SaveAction::download) {
         done = store->download(*found, plan, fetched, &error) &&
                Replace(fetched, places, title, plan.remote_hash, stopped, &now, &error);
+        if (done) now.unconfirmed = plan.remote;
         result.outcome = SyncOutcome::downloaded;
     }
     now.game = found->id;
@@ -234,7 +243,12 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
         done = false;
         error = "Cannot write " + state_path;
     }
-    done = store->finish(done, action == SaveAction::download ? now.store : std::string{}, &error);
+    done = store->finish(done, now.unconfirmed, now.unconfirmed.empty() ? std::string{} : now.store, &error);
+    if (done && !now.unconfirmed.empty()) {
+        now.unconfirmed.clear();
+        done = KeepSynced(state_path, state, title, now);
+        if (!done) error = "Cannot write " + state_path;
+    }
     Remove(packed);
     Remove(fetched);
     if (!done) return Failed(error, user);

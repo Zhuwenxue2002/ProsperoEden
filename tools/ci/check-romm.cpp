@@ -113,6 +113,10 @@ void Registration() {
     ])"}});
     assert(store->compare(game, {}, &plan, &error));
     assert(plan.action == SaveAction::download && plan.remote == "4");
+    Expect({{"/api/saves/4/downloaded", 503, "{}"}});
+    assert(!store->finish(true, plan.remote, "verified", &error));
+    Expect({{"/api/saves/4/downloaded", 200, "{}"}});
+    assert(store->finish(true, plan.remote, "verified", &error));
 }
 } // namespace
 
@@ -130,6 +134,10 @@ extern "C" int remote_http_run(const remote_http_request* request, remote_http_r
     if (reply.path == "/api/auth/device/init") {
         const auto payload = Json::parse(request->body);
         assert(payload.at("client_device_identifier") == "prosperoeden-" + Storage::ReadOrEmpty(console).substr(0, 16));
+    }
+    if (reply.path == "/api/saves/4/downloaded") {
+        const auto payload = Json::parse(request->body);
+        assert(payload.at("device_id") == "new" && payload.at("content_hash") == "verified");
     }
     result->status = reply.status;
     assert(request->sink(request->user, reply.body.data(), reply.body.size()));

@@ -74,9 +74,10 @@ class SaveStore {
     // The store's copy (plan: from compare()) into the file `path`.
     virtual bool download(const SourceGame& game, const SavePlan& plan, const std::string& path,
                           std::string* error) = 0;
-    // Confirm downloads only after verification and installation. Return false
-    // if the sync or its acknowledgement failed.
-    virtual bool finish(bool done, const std::string& downloaded_hash, std::string* error) = 0;
+    // A failed acknowledgement may be retried on a later sync. Supply the
+    // remote ID and hash only for an installed, verified download.
+    virtual bool finish(bool done, const std::string& remote, const std::string& downloaded_hash,
+                        std::string* error) = 0;
 };
 
 } // namespace Eden::Remote
