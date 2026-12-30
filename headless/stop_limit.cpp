@@ -20,8 +20,6 @@ struct State {
     bool watching = false;
     bool armed = false;
     std::chrono::steady_clock::time_point deadline;
-    std::chrono::milliseconds limit = kLimit;
-    void (*at_limit)() noexcept = nullptr;
     std::string note;
 };
 // Never destroyed: the watcher is a detached thread and must not meet a destroyed mutex at exit.
@@ -43,9 +41,8 @@ void Watch() {
         // Timed out: still the same stop?
         if (!s.armed || s.deadline != deadline) continue;
         s.armed = false;
-        const auto action = s.at_limit ? s.at_limit : &RestartNow;
         lock.unlock();
-        action(); // on the console this returns only when the system refuses the restart
+        RestartNow(); // on the console this returns only when the system refuses the restart
         lock.lock();
     }
 }
@@ -69,7 +66,7 @@ void Begin() noexcept {
     std::lock_guard lock(s.mutex);
     if (s.armed) return;
     s.armed = true;
-    s.deadline = std::chrono::steady_clock::now() + s.limit;
+    s.deadline = std::chrono::steady_clock::now() + kLimit;
     s.wake.notify_all();
 }
 
@@ -94,12 +91,5 @@ void RestartNow() noexcept {
     }
     eden_restart_app();
 #endif
-}
-
-void Configure(void (*at_limit)() noexcept, std::chrono::milliseconds limit) noexcept {
-    State& s = state();
-    std::lock_guard lock(s.mutex);
-    s.at_limit = at_limit;
-    s.limit = limit;
 }
 } // namespace Eden::StopLimit

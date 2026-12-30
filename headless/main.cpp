@@ -1695,7 +1695,11 @@ struct GameRun {
             completion->wake.notify_one();
         });
         SCOPE_EXIT {
-            if (system.IsPoweredOn()) system.ShutdownMainProcess();
+            if (system.IsPoweredOn()) {
+                // A load or startup exception also goes through the stop limit.
+                Eden::StopLimit::Begin();
+                system.ShutdownMainProcess();
+            }
             system.RegisterExitCallback({});
         };
         PrepareContent(game_contents);
@@ -1705,6 +1709,9 @@ struct GameRun {
         };
 #ifdef PS5_NATIVE
         LoadingInput loading{session.game ? pad : nullptr};
+        const auto leaving = [&] { return loading.left_while_loading.load(); };
+#else
+        constexpr auto leaving = [] { return false; };
 #endif
         Load(params);
 
@@ -1726,7 +1733,9 @@ struct GameRun {
 #endif
         StartGpu();
 #ifdef EDEN_PS5_OPENGL
-        if (Settings::values.use_disk_shader_cache.GetValue() && !graphics_error)
+        // Do not start optional warmups after the player has asked to leave.
+        // An in-flight load still has to finish its workers before teardown.
+        if (!leaving() && !graphics_error && Settings::values.use_disk_shader_cache.GetValue())
             LoadShaderCache();
 #endif
 #ifndef PS5_NATIVE
@@ -1736,9 +1745,11 @@ struct GameRun {
         PrepareDevelopmentWatch();
 #endif
         // The blocks this game compiled in earlier sessions, compiled ahead on a spare CPU.
-        if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitList::enabled = true;
         Eden::JitList::Session jit_list;
-        StartJitList(jit_list);
+        if (!leaving()) {
+            if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitList::enabled = true;
+            if (Eden::JitList::enabled.load(std::memory_order_relaxed)) StartJitList(jit_list);
+        }
         Eden::TakeGuestFault(); // Nothing from an earlier session belongs to this one.
         Eden::Loading::Set(Eden::Loading::Step::starting);
         system.Run();
@@ -1752,10 +1763,12 @@ struct GameRun {
             completion->return_to_menu = true;
         }
 #endif
-        PrepareInput();
         const auto session_start = std::chrono::steady_clock::now();
         std::jthread input_worker;
-        if (pad) input_worker = std::jthread([this](std::stop_token stop) { PollInput(stop); });
+        if (pad && !leaving()) {
+            PrepareInput();
+            input_worker = std::jthread([this](std::stop_token stop) { PollInput(stop); });
+        }
         if (!WaitForExit(cycle, session_start)) return SessionResult::failed;
 
         StopInput(input_worker);
@@ -1890,13 +1903,19 @@ struct GameRun {
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
             Eden::Stall::Trace("reporter start");
 #endif
-            for (unsigned tick = 1; !stop.stop_requested(); ++tick) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                if (tick % 50 != 0 || stop.stop_requested()) continue;
+            // The stop token wakes this wait immediately, including on a cache hit.
+            std::mutex mutex;
+            std::condition_variable_any wake;
+            std::unique_lock lock(mutex);
+            while (!stop.stop_requested()) {
+                wake.wait_for(lock, stop, std::chrono::seconds(5), [] { return false; });
+                if (stop.stop_requested()) break;
+                const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - load_start).count();
                 const std::string line = counted
                     ? std::format("Shader cache: {} of {} pipelines built ({} s)",
-                                  built.load(), total.load(), tick / 10)
-                    : std::format("Shader cache: reading ({} s)", tick / 10);
+                                  built.load(), total.load(), seconds)
+                    : std::format("Shader cache: reading ({} s)", seconds);
                 Eden::Report("loader", line.c_str());
             }
         });

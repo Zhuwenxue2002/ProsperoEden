@@ -26,6 +26,4 @@ void Begin() noexcept;
 void End() noexcept;
 // What happens at the limit, at once (development check of the restart itself).
 void RestartNow() noexcept;
-// Checks only: another action at the limit, and another limit.
-void Configure(void (*at_limit)() noexcept, std::chrono::milliseconds limit) noexcept;
 } // namespace Eden::StopLimit
