@@ -4,9 +4,8 @@
 
 #include "pe/gfx/gl_batch.hpp"
 
-#include "pe/gfx/gl_program.hpp"
-
 #include <GL/glcorearb.h>
+#include "pe/gfx/gl_program.hpp"
 
 #include <algorithm>
 #include <cmath>

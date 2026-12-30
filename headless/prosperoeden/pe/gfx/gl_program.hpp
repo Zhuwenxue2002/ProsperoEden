@@ -6,12 +6,10 @@
 
 #include "pe/core/log.hpp"
 
-// Keep each caller's GL dispatch. The launcher links the SDK entry points
-// directly. Eden loads its functions with glad after creating the game context.
-#ifdef GL_GLEXT_PROTOTYPES
-#include <GL/glcorearb.h>
-#else
-#include <glad/glad.h>
+// The caller selects its own dispatch before including this header. The SDK
+// and glad can both be built with GL_GLEXT_PROTOTYPES, even in the same target.
+#ifndef GL_VERSION_2_0
+#error "Include GL/glcorearb.h (launcher) or glad/glad.h (renderer) first"
 #endif
 
 namespace pe::gfx

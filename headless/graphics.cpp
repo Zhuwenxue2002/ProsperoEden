@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "performance.h"
-#include "pe/gfx/gl_program.hpp"
 #include <glad/glad.h>
+#include "pe/gfx/gl_program.hpp"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #if __has_include(<ps5_opengl_display_modes.h>)
