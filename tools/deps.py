@@ -25,6 +25,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / 'tools/deps.json').read_text())
@@ -165,27 +166,27 @@ def fetch_git(item):
     path = location(item)
     if not path.exists():
         print(f'deps: fetching {item["url"]} at {item["commit"][:12]} into {path}', flush=True)
-        staging = path.with_name(path.name + f'.partial-{os.getpid()}')
-        shutil.rmtree(staging, ignore_errors=True)
-        git('init', '-q', str(staging))
-        git('remote', 'add', 'origin', item['url'], cwd=staging)
-        git('fetch', '-q', '--depth', '1', 'origin', item['commit'], cwd=staging)
-        git('-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', 'FETCH_HEAD', cwd=staging)
-        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=staging, text=True).strip()
-        if head != item['commit']:
-            fail(f'{item["name"]}: fetched {head}, pinned {item["commit"]}')
-        # Both native setup scripts verify their cached archive before unpacking.
-        # Seed fresh checkouts from the official release because the zlib.net
-        # fossils URL returned different bytes on GitHub Actions.
-        if item.get('cache_native_zlib'):
-            zlib = MANIFEST['native_zlib']
-            name = zlib['url'].rsplit('/', 1)[-1]
-            algorithm, expected = pinned_hash(zlib)
-            archive = download(zlib['url'], algorithm, expected, name)
-            target = staging / '.deps/native/zlib' / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(archive, target)
-        staging.rename(path)
+        with tempfile.TemporaryDirectory(prefix=f'.{path.name}-', dir=path.parent) as tmp:
+            staging = pathlib.Path(tmp) / 'checkout'
+            git('init', '-q', str(staging))
+            git('remote', 'add', 'origin', item['url'], cwd=staging)
+            git('fetch', '-q', '--depth', '1', 'origin', item['commit'], cwd=staging)
+            git('-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', 'FETCH_HEAD', cwd=staging)
+            head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=staging, text=True).strip()
+            if head != item['commit']:
+                fail(f'{item["name"]}: fetched {head}, pinned {item["commit"]}')
+            # Both native setup scripts verify their cached archive before unpacking.
+            # Seed fresh checkouts from the official release because the zlib.net
+            # fossils URL returned different bytes on GitHub Actions.
+            if item.get('cache_native_zlib'):
+                zlib = MANIFEST['native_zlib']
+                name = zlib['url'].rsplit('/', 1)[-1]
+                algorithm, expected = pinned_hash(zlib)
+                archive = download(zlib['url'], algorithm, expected, name)
+                target = staging / '.deps/native/zlib' / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(archive, target)
+            staging.rename(path)
     if 'setup' in item and not (path / item['setup_creates']).exists():
         print(f'deps: setting up {item["name"]}: {" ".join(item["setup"])}', flush=True)
         subprocess.run(item['setup'], cwd=path, check=True)
@@ -226,6 +227,22 @@ def fetch(item):
         fail(f'{item["name"]}: unknown kind {kind}')
     if not present(item):
         fail(f'{item["name"]}: incomplete input at {location(item)}')
+
+
+def fetch_inputs(names):
+    inputs = items(names)
+    # Overlap the independent sibling checkouts (especially Mesa) with
+    # extraction. Preserve the order of explicit requests and serialize all
+    # work that can touch a shared download, the SDK setup or .deps.
+    independent = [item for item in inputs if not names and item['kind'] == 'git'
+                   and 'setup' not in item and not item.get('cache_native_zlib')]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(fetch_git, item) for item in independent if not present(item)]
+        for item in inputs:
+            if item not in independent:
+                fetch(item)
+        for job in pending:
+            job.result()
 
 
 def revision(path):
@@ -293,8 +310,7 @@ def main(argv):
     elif command == 'clean':
         clean()
     elif command == 'fetch':
-        for item in items(names):
-            fetch(item)
+        fetch_inputs(names)
     elif command == 'path':
         if len(names) != 1:
             fail('usage: tools/deps.py path NAME')
