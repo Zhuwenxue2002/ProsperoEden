@@ -21,6 +21,7 @@ sources=(
     "$root"/headless/remote/{save_backup,save_archive,catalog,catalog_cache,save_sync,download_files}.cpp
     "$root"/headless/remote/{remote,ftp,stream_check}.cpp
     "$root"/headless/remote/romm/{romm_client,romm_saves}.cpp
+    "$root/headless/loading_art.cpp"
     "$root/headless/prosperoeden/pe/gfx/image.cpp"
     "$root/headless/prosperoeden/pe/ui/textures.cpp"
 )

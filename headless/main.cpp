@@ -1335,6 +1335,7 @@ struct GameSession {
             throw std::runtime_error("Vulkan is not available in this build yet. Select OpenGL in Settings > Video to play.");
 #endif
         Eden::Report("launch", Eden::BackendName(backend));
+#ifdef EDEN_PS5_OPENGL
         // The loading screen shows the game's cover: the one the launcher keeps of it, found by
         // the file's name in the game files folder (loading_art.h).
         {
@@ -1343,6 +1344,7 @@ struct GameSession {
                 selected_game.rfind(roms, 0) == 0 ? selected_game.substr(roms.size()) :
                                                     std::filesystem::path(selected_game).filename().string()));
         }
+#endif
         devices = EDEN_DEVICE_FRONTEND;
         for (const char* capture : {"game-frame.ppm", "scanout.ppm", "game-hud.ppm", "game-hud-steady.ppm",
                                     "game-hud-late.ppm"})

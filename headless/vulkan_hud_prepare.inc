@@ -3,10 +3,10 @@
         // The loading screen's picture (loading_art.h): the game's cover and its blurred copy, or
         // one clear texel for a game without a cover. The overlay shares the pipeline and does
         // not read it.
-        const Eden::Loading::Art art = Eden::Loading::GetArt();
-        const VkExtent2D art_extent{static_cast<u32>(art.width), static_cast<u32>(art.height)};
+        const auto art = Eden::Loading::GetArt();
+        const VkExtent2D art_extent{static_cast<u32>(art->width), static_cast<u32>(art->height)};
         hud_art = CreateWrappedImage(*hud_memory, art_extent, VK_FORMAT_R8G8B8A8_UNORM);
-        UploadImage(device, *hud_memory, scheduler, hud_art, art_extent, VK_FORMAT_R8G8B8A8_UNORM, art.rgba);
+        UploadImage(device, *hud_memory, scheduler, hud_art, art_extent, VK_FORMAT_R8G8B8A8_UNORM, art->rgba);
         hud_art_view = CreateWrappedImageView(device, hud_art, VK_FORMAT_R8G8B8A8_UNORM);
         hud_sampler = CreateBilinearSampler(device);
         hud_set_layout = CreateWrappedDescriptorSetLayout(

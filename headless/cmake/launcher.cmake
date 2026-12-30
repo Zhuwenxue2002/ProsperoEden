@@ -9,6 +9,7 @@ if(EDEN_PS5_OPENGL)
     # Only the Eden bridges can import Eden modules. The UI, Lua and download
     # implementations use ordinary headers and can compile without clang-scan-deps.
     set(launcher_views
+        "${EDEN_PORT_DIR}/loading_art.cpp"
         "${launcher_dir}/pe/audio/mixer.cpp"
         "${launcher_dir}/pe/audio/sounds.cpp"
         "${launcher_dir}/pe/audio/wav.cpp"

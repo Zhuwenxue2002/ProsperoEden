@@ -1270,5 +1270,7 @@ void RuntimeLauncher::open_picker(){impl_->discover();impl_->picker=true;impl_->
 const std::string& RuntimeLauncher::active_id()const{return impl_->active;}
 const std::string& RuntimeLauncher::error()const{return impl_->last_error;}
 bool RuntimeLauncher::script_active()const{return impl_->pack!=nullptr;}
-const RuntimeLoadingScene* RuntimeLauncher::loading_scene()const{return impl_->pack?impl_->pack->loading.get():nullptr;}
+std::unique_ptr<RuntimeLoadingScene> RuntimeLauncher::take_loading_scene() {
+    return impl_->pack ? std::move(impl_->pack->loading) : nullptr;
+}
 }

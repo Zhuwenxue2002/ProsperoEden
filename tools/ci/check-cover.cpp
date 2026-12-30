@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "loading_art.h"
 #include "pe/gfx/image.hpp"
 #include "pe/ui/runtime_assets.hpp"
 #include "storage_io.h"
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 #include <miniz.h>
 
@@ -63,7 +66,37 @@ void CheckCover() {
     };
     check(4096, 1, CoverSource::server, 512, 1);
     check(1, 4096, CoverSource::server, 1, 512);
-    check(2, 2048, CoverSource::game, 2, 2048);
+    // A game cover retains its original resolution on disk. The loading
+    // screen needs to reduce it even when its other axis has one pixel.
+    const auto loading = [&](int w, int h, int width, int height) {
+        check(w, h, CoverSource::game, w, h);
+        Eden::Loading::SetArtFromCover(path);
+        const auto art = Eden::Loading::GetArt();
+        assert(art->cover_width == width && art->cover_height == height);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto* pixel = art->rgba.data() + (y * art->width + x) * 4;
+                assert(std::memcmp(pixel, "\x0c\x22\x38\xc8", 4) == 0);
+            }
+        }
+    };
+    loading(2, 2048, 1, 512);
+    loading(4096, 1, 512, 1);
+    loading(1, 4096, 1, 512);
+    loading(9, 17, 9, 17);
+    Eden::Loading::Art atlas;
+    atlas.width = 512;
+    atlas.height = 2;
+    atlas.rgba.resize(512 * 2 * 4);
+    const auto* bytes = atlas.rgba.data();
+    Eden::Loading::SetArt(std::move(atlas), true);
+    const auto previous = Eden::Loading::GetArt();
+    assert(previous->rgba.data() == bytes);
+    Eden::Loading::SetArtFromCover(path);
+    assert(Eden::Loading::GetArt() == previous);
+    Eden::Loading::SetArt({});
+    assert(Eden::Loading::GetArt()->rgba.size() == 4 && previous->rgba.data() == bytes);
+    std::puts("Loading art: narrow covers, runtime atlas handoff and retry PASS");
     check(9, 17, CoverSource::server, 9, 17);
     const auto saved = Eden::Storage::ReadOrEmpty(path);
     const auto too_wide = Png(4097, 1);
@@ -73,6 +106,8 @@ void CheckCover() {
     assert(Eden::Storage::Replace(path, saved.substr(0, saved.size() - 1)));
     Image image;
     assert(!load_tga(path, &image) && image.empty() && image.rgba.empty());
+    Eden::Loading::SetArtFromCover(path);
+    assert(Eden::Loading::GetArt()->cover_width == 0);
 
     // A bottom-up, 24-bit image with a one-byte image ID.
     std::string raw(18, '\0');

@@ -34,7 +34,7 @@ public:
     const std::string& active_id() const;
     const std::string& error() const;
     bool script_active() const;
-    const RuntimeLoadingScene* loading_scene() const;
+    std::unique_ptr<RuntimeLoadingScene> take_loading_scene();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -287,6 +287,9 @@ int SaveCapture(const std::string& path, int width, int height) {
 #endif
 
 std::string RunApp(const std::string& launch_error, bool first_start, Eden::Multiplayer::RoomClient& rooms) {
+    // The previous game and its renderer are gone. Release any loading atlas
+    // before allocating the new launcher's textures.
+    Eden::Loading::SetArt({});
     const auto opened = Clock::now();
     // What Settings > Video asks for, and what opened.
     int output = std::clamp(Eden::LoadPreferences().output, 0, static_cast<int>(std::size(Eden::kOutputKeys)) - 1);
@@ -545,10 +548,15 @@ std::string RunApp(const std::string& launch_error, bool first_start, Eden::Mult
         if (!splash_hidden) sceSystemServiceHideSplashScreen();
         selected_game = launcher.selected_game();
         if (!launcher.done()) selected_game.clear();
-        if(const auto* scene=launcher.loading_scene(); scene && !selected_game.empty()) {
-            Eden::Loading::Art art; art.width=scene->atlas.width;art.height=scene->atlas.height;art.rgba=scene->atlas.rgba;
-            Eden::Loading::SetRuntimeArt(std::move(art),true);
-        } else Eden::Loading::SetRuntimeArt({},false);
+        if (!selected_game.empty()) {
+            if (auto scene = launcher.take_loading_scene()) {
+                Eden::Loading::Art art;
+                art.width = scene->atlas.width;
+                art.height = scene->atlas.height;
+                art.rgba = std::move(scene->atlas.rgba);
+                Eden::Loading::SetArt(std::move(art), true);
+            }
+        }
         // The loading screen that follows wears the theme's colours (hud.h).
         {
             const pe::ui::Theme& theme = pe::ui::th();

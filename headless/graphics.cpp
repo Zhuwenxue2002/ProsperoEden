@@ -422,13 +422,13 @@ private:
             glGenVertexArrays(1, &loading_vao);
             // Its picture (loading_art.h): the game's cover and its blurred copy, or one clear
             // texel for a game without a cover.
-            const Loading::Art art = Loading::GetArt();
+            const auto art = Loading::GetArt();
             glGenTextures(1, &loading_texture);
             glBindTexture(GL_TEXTURE_2D, loading_texture);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, art.width, art.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                         art.rgba.data());
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, art->width, art->height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         art->rgba.data());
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
