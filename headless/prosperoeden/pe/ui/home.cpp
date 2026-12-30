@@ -38,6 +38,30 @@ constexpr float kCardGap = 20.0f;
 constexpr float kCardWidth = (layout::kWidth - kCardGap * 3.0f) / 4.0f;
 constexpr float kCardHeight = 128.0f;
 
+// Full-width glyphs fill more of the hero card than Latin letters at the same size.
+constexpr bool hero_cjk_glyph(char32_t c)
+{
+    return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+           (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x2fa1f) ||
+           (c >= 0x30000 && c <= 0x3347f) || // Han
+           (c >= 0x3041 && c <= 0x309f) || (c >= 0x30a1 && c <= 0x30fa) ||
+           (c >= 0x30fc && c <= 0x30ff) ||
+           (c >= 0x31f0 && c <= 0x31ff) || // Kana
+           (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3131 && c <= 0x318e) ||
+           (c >= 0xac00 && c <= 0xd7a3); // Hangul
+}
+
+static_assert(hero_cjk_glyph(U'中') && hero_cjk_glyph(U'あ') && hero_cjk_glyph(U'カ') && hero_cjk_glyph(U'한'));
+static_assert(!hero_cjk_glyph(U'A') && !hero_cjk_glyph(U'é') && !hero_cjk_glyph(U'™') && !hero_cjk_glyph(U'・'));
+
+float hero_title_size(std::string_view title, float size)
+{
+    for (std::size_t i = 0; i < title.size();)
+        if (hero_cjk_glyph(gfx::next_codepoint(title, &i)))
+            return size * 0.75f;
+    return size;
+}
+
 Rect card_rect(int index)
 {
     return {layout::kLeft + (kCardWidth + kCardGap) * static_cast<float>(index), kShelfTop + 48.0f, kCardWidth,
@@ -479,9 +503,10 @@ void Launcher::draw_home(Canvas &c)
         {
             const Heavy heavy(c);
             const float title_top = hero_top + 36.0f;
-            lines = text_block(c, home_.info.last_file.empty() ? tr("Your next adventure") : home_.info.last_title, left,
-                               baseline(title_top, hero_line, t.size_hero), t.size_hero, hero_line, t.title, words, 2,
-                               0.62f);
+            const bool no_history = home_.info.last_file.empty();
+            const float size = no_history ? t.size_hero : hero_title_size(home_.info.last_title, t.size_hero);
+            lines = text_block(c, no_history ? tr("Your next adventure") : home_.info.last_title, left,
+                               baseline(title_top, hero_line, size), size, hero_line, t.title, words, 2, 0.62f);
         }
         end_part();
         const float below = hero_top + 36.0f + hero_line * static_cast<float>(std::max(1, lines));
