@@ -18,4 +18,11 @@ inline std::shared_ptr<const Lsfg4Resources> resources;
 inline std::string weights_path;
 inline bool timing = false;
 
+inline void EndSession() {
+    route.store(Route::Off);
+    resources.reset();
+    weights_path.clear();
+    timing = false;
+}
+
 } // namespace Eden::MihawkGenBridge

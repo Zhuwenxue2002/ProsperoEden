@@ -131,16 +131,16 @@ def renderer(port: Port):
         ('    present_manager.Present(frame);\n#ifdef HAS_LSFG\n    scheduler.DispatchWork();\n#endif',
          '    present_manager.Present(frame);\n    Eden::CountPresentedFrame();\n'
          '    scheduler.DispatchWork();'),
-        # Skip Eden LSFG for both fixed 2x methods (MihawkGen and PE LSFG 4),
-        # and run their shared present path instead (headless/vulkan_mihawkgen.inc).
+        # FrameGen::Process creates the shader modules before checking the
+        # setting. Enter it only for sessions that actually requested Eden LSFG.
         ('#ifdef HAS_LSFG\n    void(frame_gen.WantedGenerations',
          '#ifdef HAS_LSFG\n'
-         '#ifndef HAS_MIHAWKGEN\n'
-         '#define EDEN_LSFG_GATE true\n'
+         '#ifdef HAS_MIHAWKGEN\n'
+         '    const bool use_eden_lsfg = Eden::MihawkGenBridge::route.load() == Eden::MihawkGenBridge::Route::EdenLsfg;\n'
          '#else\n'
-         '#define EDEN_LSFG_GATE (Eden::MihawkGenBridge::route.load() == Eden::MihawkGenBridge::Route::EdenLsfg)\n'
+         '    const bool use_eden_lsfg = Settings::values.frame_gen.GetValue();\n'
          '#endif\n'
-         '    if (EDEN_LSFG_GATE) {\n'
+         '    if (use_eden_lsfg) {\n'
          '    void(frame_gen.WantedGenerations'),
         ('        Eden::CountPresentedFrame();\n    }\n#endif',
          '        Eden::CountPresentedFrame();\n    }\n    } // LSFG gate\n#endif\n'

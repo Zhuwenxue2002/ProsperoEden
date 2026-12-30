@@ -477,7 +477,8 @@ static void ApplyPostProcessing(const char* guest, const Eden::Preferences& vide
     }
 }
 
-static void ConfigureFrameGeneration(const Eden::Preferences& video) {
+#if defined(EDEN_PS5_FRAMEGEN) || defined(EDEN_PS5_MIHAWKGEN)
+static void ConfigureFrameGeneration(const Eden::Preferences& video, Eden::GraphicsBackend backend) {
     // Frame generation: common setup for all methods.
     // framegen.txt can enable any method. Only Eden LSFG takes a custom target or multiplier.
     const auto choice = [](const auto& options, int index) {
@@ -487,46 +488,34 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
     int multiplier = choice(Eden::kFrameGenMultiplierValue, video.frame_gen_multiplier);
     int override_rate = -1;
     int override_multiplier = -1;
-    std::ifstream frame_gen_file(Eden::AppFile("framegen.txt"));
-    (void)(frame_gen_file >> override_rate);
-    (void)(frame_gen_file >> override_multiplier);
+    if (backend == Eden::GraphicsBackend::Vulkan) {
+        std::ifstream frame_gen_file(Eden::AppFile("framegen.txt"));
+        (void)(frame_gen_file >> override_rate);
+        (void)(frame_gen_file >> override_multiplier);
+    }
     if (override_rate > 0) target = override_rate;
     if (override_multiplier >= 2) multiplier = override_multiplier;
     const bool wants_framegen = (override_rate >= 0 || override_multiplier >= 0 || video.frame_gen) &&
-                                video.backend == Eden::GraphicsBackend::Vulkan;
-#if defined(EDEN_PS5_FRAMEGEN) || defined(EDEN_PS5_MIHAWKGEN)
-    const auto set_pacing = [&](bool enabled) {
-        Settings::values.frame_gen.SetValue(enabled);
-        Settings::values.frame_gen_target_rate.SetValue(enabled ? static_cast<unsigned>(std::min(target, 240)) : 0u);
-        Settings::values.frame_gen_multiplier.SetValue(static_cast<unsigned>(std::clamp(multiplier, 2, 4)));
-    };
-#endif
+                                backend == Eden::GraphicsBackend::Vulkan;
 #ifdef EDEN_PS5_FRAMEGEN
     const bool use_lsfg = wants_framegen && video.frame_gen_method == 0;
-    set_pacing(use_lsfg);
     if (use_lsfg) {
-        const auto folder = Common::FS::GetEdenPath(Common::FS::EdenPath::LosslessDir);
-        const auto status =
-            static_cast<unsigned>(VideoCore::FrameGen::GetInstalledLosslessStatus());
-        constexpr const char* kLosslessStates[] = {
-            "ok",         "Lossless.dll not installed", "Lossless.dll unreadable",
-            "not a PE",   "no LSFG shaders in it",      "shader translation failed",
-            "shader cache unusable"};
+        // The renderer reports the actual load result. A preflight status
+        // query would read and parse the same DLL a second time.
         Eden::Report("launch",
                      ("Frame generation: " +
                       std::string(target > 0 ? std::to_string(target) + " Hz target"
                                              : std::to_string(multiplier) + "x multiplier") +
-                      "; " + folder.string() +
-                      ": " + (status < std::size(kLosslessStates) ? kLosslessStates[status]
-                                                                 : "unknown") +
+                      "; " + VideoCore::FrameGen::GetLosslessDllPath().string() +
                       "; null descriptors " +
                       (Eden::DevVulkan::disable_null_descriptor ? "off" : "on"))
                          .c_str());
     }
+#else
+    constexpr bool use_lsfg = false;
 #endif
 #ifdef EDEN_PS5_MIHAWKGEN
     const bool use_mihawkgen = wants_framegen && video.frame_gen_method == 1;
-    Eden::MihawkGenBridge::resources.reset();
     bool use_lsfg4 = false;
 #ifdef EDEN_PS5_FRAMEGEN
     if (wants_framegen && video.frame_gen_method == 2) {
@@ -547,16 +536,18 @@ static void ConfigureFrameGeneration(const Eden::Preferences& video) {
         Eden::Report("launch", ("MihawkGen weights: " + Eden::MihawkGenBridge::weights_path).c_str());
     }
     // Neither fixed 2x method consumes the Eden target or multiplier overrides.
-    if (use_mihawkgen || use_lsfg4) {
-        target = 0;
-        multiplier = 2;
-        set_pacing(true);
-    }
+    const bool fixed = use_mihawkgen || use_lsfg4;
+    if (fixed) multiplier = 2;
     using Route = Eden::MihawkGenBridge::Route;
-    Eden::MihawkGenBridge::route.store(use_mihawkgen || use_lsfg4 ? Route::Fixed :
-                                      video.frame_gen_method == 0 ? Route::EdenLsfg : Route::Off);
+    Eden::MihawkGenBridge::route.store(fixed ? Route::Fixed : use_lsfg ? Route::EdenLsfg : Route::Off);
+#else
+    constexpr bool fixed = false;
 #endif
+    Settings::values.frame_gen.SetValue(fixed || use_lsfg);
+    Settings::values.frame_gen_target_rate.SetValue(use_lsfg ? static_cast<unsigned>(std::min(target, 240)) : 0u);
+    Settings::values.frame_gen_multiplier.SetValue(static_cast<unsigned>(std::clamp(multiplier, 2, 4)));
 }
+#endif
 
 static void ApplyVideoSettings(const char* guest, const Eden::Preferences& video, Eden::GraphicsBackend backend) {
     // Settings > Video: internal resolution and the filter scaling it to the output.
@@ -602,7 +593,9 @@ static void ApplyVideoSettings(const char* guest, const Eden::Preferences& video
     Settings::values.scaling_filter.SetValue(filters[filter]);
     Settings::UpdateRescalingInfo();
     ApplyPostProcessing(guest, video, backend);
-    ConfigureFrameGeneration(video);
+#if defined(EDEN_PS5_FRAMEGEN) || defined(EDEN_PS5_MIHAWKGEN)
+    ConfigureFrameGeneration(video, backend);
+#endif
     // The output's refresh rate while the game runs (display_refresh.h): the renderer asks
     // for it as it opens the output.
     const int refresh = video.refresh;
@@ -2416,6 +2409,11 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
     tuning.ResetForGame(settings.docked);
     Eden::session_audio_volume.store(Eden::AudioVolume(preferences), std::memory_order_relaxed);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
+#ifdef EDEN_PS5_MIHAWKGEN
+    // The renderer and all submitted work must be gone before releasing
+    // the session's shader resources, including on an early return.
+    SCOPE_EXIT { Eden::MihawkGenBridge::EndSession(); };
+#endif
     ApplyVideoSettings(guest, preferences, backend);
     session_speed_percent = tuning.ConfigurePerformance(settings.performance);
     ConfigureModsAndCrashReport(guest, game_info.title_id, preferences, backend);

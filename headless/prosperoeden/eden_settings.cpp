@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <iterator>
 #include <sys/stat.h>
@@ -204,10 +205,41 @@ const std::vector<std::string>& EdenServices::resolution_keys() {
     return cache.get(Eden::kResolutionKeys);
 }
 
-// The library is the user's own copy from Lossless Scaling: <user folder>/lossless/Lossless.dll.
+#ifdef EDEN_PS5_FRAMEGEN
+namespace {
+// Both settings screens query these files while drawing. Poll once a second
+// for a replacement and defer the expensive DXBC check until LSFG 4 needs it.
+// The game launch path always opens the current file independently.
+struct LosslessFile {
+    const std::string path = Eden::UserDir() + "/lossless/Lossless.dll";
+    std::chrono::steady_clock::time_point next_check{};
+    struct stat metadata{};
+    int validated{};
+};
+
+LosslessFile& Lossless() {
+    static thread_local LosslessFile file;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < file.next_check) return file;
+    file.next_check = now + std::chrono::seconds(1);
+    struct stat info{};
+    if (stat(file.path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+        file.metadata = {};
+        file.validated = 0;
+    } else if (!S_ISREG(file.metadata.st_mode) || file.metadata.st_ino != info.st_ino ||
+               file.metadata.st_size != info.st_size || file.metadata.st_mtime != info.st_mtime ||
+               file.metadata.st_ctime != info.st_ctime) {
+        file.metadata = info;
+        file.validated = 0;
+    }
+    return file;
+}
+} // namespace
+#endif
+
 int EdenServices::frame_gen_state() {
 #ifdef EDEN_PS5_FRAMEGEN
-    return Eden::FileExists(Eden::UserDir() + "/lossless/Lossless.dll") ? 2 : 1;
+    return S_ISREG(Lossless().metadata.st_mode) ? 2 : 1;
 #else
     return 0;
 #endif
@@ -215,27 +247,11 @@ int EdenServices::frame_gen_state() {
 
 int EdenServices::lsfg4_state() {
 #if defined(EDEN_PS5_FRAMEGEN) && defined(EDEN_PS5_MIHAWKGEN)
-    // Drawing the menu calls this every frame. Re-probe on file replacement,
-    // and always revalidate the actual bytes independently at game launch.
-    struct Probe {
-        std::string path;
-        struct stat metadata{};
-        int state{};
-    };
-    static thread_local Probe probe;
-    const auto path = Eden::UserDir() + "/lossless/Lossless.dll";
-    struct stat info{};
-    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
-        probe = {};
-        return 1;
-    }
-    if (probe.path != path || probe.metadata.st_ino != info.st_ino ||
-        probe.metadata.st_size != info.st_size || probe.metadata.st_mtime != info.st_mtime ||
-        probe.metadata.st_ctime != info.st_ctime) {
-        const bool ok = VideoCore::FrameGen::ReadLsfg4Resources(path, nullptr);
-        probe = {path, info, ok ? 2 : 3};
-    }
-    return probe.state;
+    auto& file = Lossless();
+    if (!S_ISREG(file.metadata.st_mode)) return 1;
+    if (!file.validated)
+        file.validated = VideoCore::FrameGen::ReadLsfg4Resources(file.path, nullptr) ? 2 : 3;
+    return file.validated;
 #else
     return 0;
 #endif
@@ -244,9 +260,15 @@ int EdenServices::lsfg4_state() {
 // MihawkGen weights: <user folder>/mihawkgen/network.fgw, or bundled in the app.
 int EdenServices::mihawkgen_state() {
 #ifdef EDEN_PS5_MIHAWKGEN
-    if (Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw")) return 2;
-    if (Eden::FileExists(Eden::AppDir() + "/mihawkgen/network.fgw")) return 2;
-    return 1;
+    static thread_local std::chrono::steady_clock::time_point next_check{};
+    static thread_local bool installed{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_check) {
+        installed = Eden::FileExists(Eden::UserDir() + "/mihawkgen/network.fgw") ||
+                    Eden::FileExists(Eden::AppFile("mihawkgen/network.fgw"));
+        next_check = now + std::chrono::seconds(1);
+    }
+    return installed ? 2 : 1;
 #else
     return 0;
 #endif

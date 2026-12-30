@@ -28,10 +28,10 @@
             cfg.graphics_family = device.GetGraphicsFamily();
             cfg.timing = Eden::MihawkGenBridge::timing;
             cfg.lsfg4 = Eden::MihawkGenBridge::resources;
+            if (!cfg.lsfg4) cfg.weights_path = Eden::MihawkGenBridge::weights_path;
             if (cfg.lsfg4 && !device.IsFloat16Supported()) {
                 Eden::Report("framegen", "LSFG 4: float16 unavailable, presenting original frames");
-            } else if (!mihawkgen_.Create(cfg) ||
-                       (!cfg.lsfg4 && !mihawkgen_.LoadWeightsFromFile(Eden::MihawkGenBridge::weights_path.c_str()))) {
+            } else if (!mihawkgen_.Create(cfg)) {
                 mihawkgen_.Destroy();
                 Eden::Report("framegen", "Fixed 2x: initialization failed, presenting original frames");
             }

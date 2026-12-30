@@ -9,9 +9,9 @@
 
 #include "lsfg4/backend.h"
 #include "lsfg4/pacing.h"
-#include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <memory>
+#include <string>
 #include <vulkan/vulkan.h>
 
 struct fg_context;
@@ -32,6 +32,7 @@ public:
         uint32_t graphics_family;
         bool timing;
         std::shared_ptr<const Lsfg4Resources> lsfg4;
+        std::string weights_path;
     };
 
     MihawkGen();
@@ -41,8 +42,6 @@ public:
     MihawkGen& operator=(const MihawkGen&) = delete;
 
     bool Create(const Config& config);
-    bool LoadWeights(const void* blob, size_t size);
-    bool LoadWeightsFromFile(const char* path);
     void Destroy();
 
     bool ShouldCapture(Display::CompositeStamp stamp);
@@ -64,6 +63,7 @@ public:
     void RecordFrame(VkCommandBuffer cmd, const Work& work);
 
 private:
+    bool CreateNetwork(const Config& config);
     void InitTiming(const Config& config);
     void BeginTiming(VkCommandBuffer cmd, uint32_t slot);
     struct Timing {
@@ -79,8 +79,6 @@ private:
     Lsfg4 lsfg4_;
     Lsfg4Pacer pacer_;
     fg_context* ctx_ = nullptr;
-    bool network_loaded_ = false;
-    std::vector<uint8_t> weights_data_;
 };
 
 } // namespace Eden

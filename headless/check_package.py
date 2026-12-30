@@ -40,6 +40,13 @@ def check(frontend):
     weights = ROOT.parent / 'mihawk-framegen-review/framegen/models/network.fgw'
     if 'EDEN_PS5_MIHAWKGEN:BOOL=ON' in config and weights.is_file():
         required.add('mihawkgen/network.fgw')
+        # Match the FGW1 input accepted by MihawkGen::CreateNetwork. Reject
+        # a Git LFS placeholder or an incomplete copy in a release.
+        model = APP / 'mihawkgen/network.fgw'
+        assert 8 < model.stat().st_size <= 8 << 20
+        with model.open('rb') as stream:
+            assert stream.read(4) == b'FGW1', 'invalid MihawkGen network'
+        assert digest(model) == digest(weights), 'MihawkGen network changed while packaging'
     with (
         (OUT / 'llvm-pie.elf').open('rb') as stream,
         mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as elf,

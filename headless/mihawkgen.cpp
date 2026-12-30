@@ -8,10 +8,12 @@
 #include "framegen.h"
 #include "diagnostics.h"
 #include "dev_vulkan.h"
+#include "storage_io.h"
 
 #include <cstdio>
-#include <cstring>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace Eden {
 
@@ -44,11 +46,23 @@ bool MihawkGen::Create(const Config& config) {
         if (!lsfg4_.Start(config.physical_device, config.device, {config.width, config.height},
                            config.slots, config.lsfg4))
             return false;
-        if (config.timing || DevVulkan::gpu_time)
-            InitTiming(config);
-        return true;
+    } else if (!CreateNetwork(config)) {
+        return false;
     }
+    if (config.timing || DevVulkan::gpu_time)
+        InitTiming(config);
+    return true;
+}
 
+bool MihawkGen::CreateNetwork(const Config& config) {
+    // FGW1 has at most 4 blocks of 13 convolutions, each with up to 16
+    // input and output groups. Even the largest 3x3 weights fit in 8 MiB.
+    std::string weights;
+    if (!Storage::ReadAsset(config.weights_path, weights, 8u << 20) || weights.empty()) {
+        Eden::Report("framegen", ("MihawkGen: missing, unreadable or oversized weights: " +
+                                  config.weights_path).c_str());
+        return false;
+    }
     fg_create_info info{};
     info.device = config.device;
     info.physical_device = config.physical_device;
@@ -59,64 +73,23 @@ bool MihawkGen::Create(const Config& config) {
 
     char error[256] = {};
     Eden::Report("framegen", "MihawkGen: calling fg_context_create");
-    VkResult result = fg_context_create(&info, &ctx_, error, sizeof(error));
-    if (result != VK_SUCCESS) {
+    fg_context* context = nullptr;
+    if (fg_context_create(&info, &context, error, sizeof(error)) != VK_SUCCESS) {
         Eden::Report("framegen",
                      ("MihawkGen: fg_context_create failed: " + std::string(error)).c_str());
-        ctx_ = nullptr;
         return false;
     }
-    if (config.timing || DevVulkan::gpu_time)
-        InitTiming(config);
-    Eden::Report("framegen", "MihawkGen: context created OK");
-    return true;
-}
-
-bool MihawkGen::LoadWeights(const void* blob, size_t size) {
-    if (!ctx_) {
-        return false;
-    }
-    char error[256] = {};
-    Eden::Report("framegen",
-                 ("MihawkGen: loading " + std::to_string(size) + " bytes of weights").c_str());
-    VkResult result = fg_context_load_network(ctx_, blob, size, error, sizeof(error));
-    if (result != VK_SUCCESS) {
+    // The context copies the blob. Publish only a complete network and
+    // release the file buffer before capturing the first frame.
+    std::unique_ptr<fg_context, decltype(&fg_context_destroy)> pending(context, fg_context_destroy);
+    if (fg_context_load_network(context, weights.data(), weights.size(), error, sizeof(error)) != VK_SUCCESS) {
         Eden::Report("framegen",
                      ("MihawkGen: load_network failed: " + std::string(error)).c_str());
-        network_loaded_ = false;
         return false;
     }
+    ctx_ = pending.release();
     Eden::Report("framegen", "MihawkGen: weights loaded OK");
-    network_loaded_ = true;
     return true;
-}
-
-bool MihawkGen::LoadWeightsFromFile(const char* path) {
-    FILE* f = fopen(path, "rb");
-    if (!f) {
-        Eden::Report("framegen",
-                     ("MihawkGen: cannot open weights: " + std::string(path)).c_str());
-        return false;
-    }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (len <= 0) {
-        fclose(f);
-        return false;
-    }
-    weights_data_.resize(static_cast<size_t>(len));
-    size_t read = fread(weights_data_.data(), 1, weights_data_.size(), f);
-    fclose(f);
-    if (read != weights_data_.size()) {
-        weights_data_.clear();
-        return false;
-    }
-    bool ok = LoadWeights(weights_data_.data(), weights_data_.size());
-    if (!ok) {
-        weights_data_.clear();
-    }
-    return ok;
 }
 
 void MihawkGen::Destroy() {
@@ -129,13 +102,10 @@ void MihawkGen::Destroy() {
         fg_context_destroy(ctx_);
         ctx_ = nullptr;
     }
-    network_loaded_ = false;
-    weights_data_.clear();
 }
 
 bool MihawkGen::ShouldCapture(Display::CompositeStamp stamp) {
-    if (ctx_) return network_loaded_;
-    return lsfg4_.Poll() && pacer_.Capture(stamp);
+    return ctx_ || (lsfg4_.Poll() && pacer_.Capture(stamp));
 }
 
 // Three timestamps per output slot. GetRenderFrame already waited for its present fence,
