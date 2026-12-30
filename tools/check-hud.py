@@ -235,6 +235,14 @@ int main() {
                                                     Eden::kHudFieldMem).data())
            == "VLK 60FPS MEM 4.1/8.0G");
     assert(std::string_view(Eden::FormatHudText(clock, 100, "VLK", known, -1, 0).data()).empty());
+    // No empty chip when a conditional field is the only one selected.
+    const auto width = [&](uint32_t fields, int ping = -1) {
+        return Eden::MakeHudSnapshot(clock, clock, 100, known, 0, ping, 0, 0, false, fields).width;
+    };
+    assert(width(0) == 0 && width(Eden::kHudFieldOneCore) == 0);
+    assert(width(Eden::kHudFieldSpeed) == 0);
+    assert(width(Eden::kHudFieldPing) == 0 && width(Eden::kHudFieldPing, 18) > 0);
+    assert(width(Eden::kHudFieldFps) > 0);
     // The game's own picture, next to the renderer that drew it (bit 9). It is said as soon as the
     // guest hands a frame to the display, and not before; with the piece off, or another game's
     // size left over from a session, nothing goes on the line.

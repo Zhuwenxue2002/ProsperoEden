@@ -46,7 +46,8 @@ namespace Eden {
 void PresentVulkanLoading(VideoCore::RendererBase& renderer);
 #endif
 namespace {
-int RoomPingMilliseconds() {
+int RoomPingMilliseconds(uint32_t fields) {
+    if (!(fields & kHudFieldPing)) return -1;
     const auto member = Network::GetRoomMember().lock();
     return member ? member->GetPingMilliseconds() : -1;
 }
@@ -56,27 +57,36 @@ double loading_time_offset{};
 // What the overlay's line says about the machine (hud.h, HudMachine): how loaded the host's
 // cores are, how busy the GPU thread is, and how much of the memory pool is still free. Read once
 // a picture, which is what the counters inside them are built for (performance.cpp).
-HudMachine MachineNow() {
+HudMachine MachineNow(uint32_t fields) {
     HudMachine machine;
-    // The four emulated cores when they can be read, else the app's share of every CPU.
-    Performance::GuestCoreLoads(machine.cores);
-    if (machine.cores[0] == ~0u && machine.cores[1] == ~0u && machine.cores[2] == ~0u && machine.cores[3] == ~0u)
-        machine.cpu = Performance::HostCpuPercent();
-    machine.gpu = Performance::GpuBusyPercent();
-    Performance::MemoryPool(&machine.memory_free, &machine.memory_total);
-    if (const auto held = Performance::graphics_memory_held.load(std::memory_order_relaxed)) machine.graphics = held();
+    if (fields & kHudFieldCpu) {
+        // Fall back to the process load until a core has reported its own time.
+        Performance::GuestCoreLoads(machine.cores);
+        if (machine.cores[0] == ~0u && machine.cores[1] == ~0u && machine.cores[2] == ~0u && machine.cores[3] == ~0u)
+            machine.cpu = Performance::HostCpuPercent();
+    }
+    if (fields & kHudFieldGpu) machine.gpu = Performance::GpuBusyPercent();
+    if (fields & kHudFieldMem) {
+        Performance::MemoryPool(&machine.memory_free, &machine.memory_total);
+        if (const auto held = Performance::graphics_memory_held.load(std::memory_order_relaxed))
+            machine.graphics = held();
+    }
     return machine;
 }
 std::atomic<bool> hud_enabled{true};
 // A line shown over the game for a moment (shortcut changes, a touchpad that cannot report its
 // halves). It is kept apart from hud_enabled so the notice is visible with the overlay off.
 std::mutex hud_message_mutex;
+std::atomic<bool> hud_message_active{false};
 std::string hud_message_text;
 std::chrono::steady_clock::time_point hud_message_until;
 std::string CurrentHudMessage() {
+    if (!hud_message_active.load(std::memory_order_relaxed)) return {};
     std::lock_guard lock(hud_message_mutex);
-    if (hud_message_text.empty() || std::chrono::steady_clock::now() >= hud_message_until)
+    if (std::chrono::steady_clock::now() >= hud_message_until) {
+        hud_message_active.store(false, std::memory_order_relaxed);
         return {};
+    }
     return hud_message_text;
 }
 // The overlay's chip: how large it is drawn, which of the picture's four corners it stands in,
@@ -291,8 +301,7 @@ public:
     }
     void SwapBuffers() override {
         const auto now = Now();
-        if (loading && !startup_gate.Ready(now)
-        ) {
+        if (loading && !startup_gate.Ready(now)) {
             ++startup_guest_frames;
             PresentLoading();
             return;
@@ -365,9 +374,10 @@ public:
         if (!message.empty()) {
             DrawHud(message.c_str(), false);
         } else if (hud_enabled.load(std::memory_order_relaxed)) {
-            const auto text = FormatHudText(clock, speed_percent, "OGL", MachineNow(), RoomPingMilliseconds(),
-                                            static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed)));
-            DrawHud(text.data(), false);
+            const auto fields = static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed));
+            const auto text = FormatHudText(clock, speed_percent, "OGL", MachineNow(fields),
+                                            RoomPingMilliseconds(fields), fields);
+            if (text[0]) DrawHud(text.data(), false);
         }
         Check(eglSwapBuffers(display, surface), "eglSwapBuffers");
     }
@@ -608,6 +618,7 @@ void ShowHudMessage(std::string text, double seconds) {
     hud_message_text = std::move(text);
     hud_message_until = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(static_cast<long long>(std::max(0.0, seconds) * 1000.0));
+    hud_message_active.store(!hud_message_text.empty(), std::memory_order_relaxed);
 }
 bool ToggleHud() {
     const bool enabled = !hud_enabled.load(std::memory_order_relaxed);
@@ -771,16 +782,15 @@ void GraphicsWindow::OnFrameDisplayed() {
             vulkan_hud = MakeTextSnapshot(message, hud_size.load(std::memory_order_relaxed),
                                           hud_corner.load(std::memory_order_relaxed),
                                           hud_colors.load(std::memory_order_relaxed));
+        } else if (hud_enabled.load(std::memory_order_relaxed)) {
+            const auto fields = static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed));
+            vulkan_hud = MakeHudSnapshot(
+                vulkan_hud_clock, vulkan_hud_output_clock, vulkan_hud_speed, MachineNow(fields),
+                Eden::Display::output_millihertz.load(std::memory_order_relaxed) / 1000.0,
+                RoomPingMilliseconds(fields), hud_size.load(std::memory_order_relaxed),
+                hud_corner.load(std::memory_order_relaxed), hud_colors.load(std::memory_order_relaxed), fields);
         } else {
-            vulkan_hud =
-                MakeHudSnapshot(vulkan_hud_clock, vulkan_hud_output_clock, vulkan_hud_speed,
-                                // Nothing is measured while the overlay is off.
-                                hud_enabled.load(std::memory_order_relaxed) ? MachineNow() : HudMachine{},
-                                Eden::Display::output_millihertz.load(std::memory_order_relaxed) / 1000.0,
-                                RoomPingMilliseconds(), hud_size.load(std::memory_order_relaxed),
-                                hud_corner.load(std::memory_order_relaxed),
-                                hud_colors.load(std::memory_order_relaxed),
-                                static_cast<uint32_t>(hud_fields.load(std::memory_order_relaxed)));
+            vulkan_hud = {};
         }
 #endif
         ++frame_total;

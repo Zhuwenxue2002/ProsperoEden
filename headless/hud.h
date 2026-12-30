@@ -267,7 +267,6 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
                                                        int ping_ms = -1,
                                                        uint32_t fields = kHudFieldAll) {
     std::array<char, kHudTextMax + 1> text{};
-    char line[192]{};
     char piece[64]{};
     size_t used = 0;
     // Every piece goes in as it is written, up to what the line can hold. A piece opens with a
@@ -275,14 +274,10 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
     const auto put = [&](const char* value) {
         const char* v = used == 0 && *value == ' ' ? value + 1 : value;
         const size_t take = std::min(std::strlen(v), text.size() - 1 - used);
-        std::memcpy(line + used, v, take);
+        std::memcpy(text.data() + used, v, take);
         used += take;
-        line[used] = '\0';
     };
-    if (fields & kHudFieldBackend) {
-        std::snprintf(piece, sizeof(piece), "%s", backend);
-        put(piece);
-    }
+    if (fields & kHudFieldBackend) put(backend);
     // The picture the game renders, next to the renderer that drew it. Nothing is said until the
     // first frame is handed to the display, so a game that is still loading has no piece.
     if ((fields & kHudFieldResolution) != 0) {
@@ -316,10 +311,6 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
         std::snprintf(piece, sizeof(piece), " %.0f%%", speed);
         put(piece);
     }
-    char cpu[8] = "--";
-    char gpu[8] = "--";
-    if (machine.cpu != ~0u) std::snprintf(cpu, sizeof(cpu), "%u", machine.cpu);
-    if (machine.gpu != ~0u) std::snprintf(gpu, sizeof(gpu), "%u", machine.gpu);
     if (fields & kHudFieldCpu) {
         const bool by_core = machine.cores[0] != ~0u || machine.cores[1] != ~0u || machine.cores[2] != ~0u ||
                              machine.cores[3] != ~0u;
@@ -338,26 +329,27 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
                 else std::snprintf(piece, sizeof(piece), " --%%");
                 put(piece);
             }
-        } else {
-            std::snprintf(piece, sizeof(piece), " CPU %s%%", cpu);
+        } else if (machine.cpu != ~0u) {
+            std::snprintf(piece, sizeof(piece), " CPU %u%%", machine.cpu);
             put(piece);
-        }
+        } else put(" CPU --%");
     }
     if (fields & kHudFieldGpu) {
-        std::snprintf(piece, sizeof(piece), " GPU %s%%", gpu);
-        put(piece);
+        if (machine.gpu != ~0u) {
+            std::snprintf(piece, sizeof(piece), " GPU %u%%", machine.gpu);
+            put(piece);
+        } else put(" GPU --%");
     }
     if (fields & kHudFieldMem) {
-        char memory[40] = "--/--";
-        if (machine.memory_total != 0)
+        if (machine.memory_total != 0) {
             // What is taken of the pool, then the pool: the order a player expects ("4.1 of
             // 8.0"), in the binary gigabytes the rest of the app counts the pool in.
-            std::snprintf(memory, sizeof(memory), "%.1f/%.1fG",
+            std::snprintf(piece, sizeof(piece), " MEM %.1f/%.1fG",
                           static_cast<double>(machine.memory_total - std::min(machine.memory_free, machine.memory_total)) /
                               1073741824.0,
                           static_cast<double>(machine.memory_total) / 1073741824.0);
-        std::snprintf(piece, sizeof(piece), " MEM %s", memory);
-        put(piece);
+            put(piece);
+        } else put(" MEM --/--");
         // The graphics' part of it: the one that grows as scenery loads.
         if (machine.graphics != 0) {
             std::snprintf(piece, sizeof(piece), " GFX %.1fG", static_cast<double>(machine.graphics) / 1073741824.0);
@@ -368,7 +360,6 @@ inline std::array<char, kHudTextMax + 1> FormatHudText(const HudClock& clock, co
         std::snprintf(piece, sizeof(piece), " P%d", std::min(ping_ms, 9999));
         put(piece);
     }
-    std::memcpy(text.data(), line, used);
     return text;
 }
 // A snapshot of an arbitrary line, laid out like the overlay's chip. The in-game shortcut and
@@ -397,6 +388,7 @@ inline HudSnapshot MakeHudSnapshot(const HudClock& clock, const HudClock& output
                                    int size = 0, int corner = 0, bool colors = false,
                                    uint32_t fields = kHudFieldAll) {
     const auto text = FormatHudText(clock, output, speed, "VLK", machine, refresh, ping_ms, fields);
+    if (!text[0]) return {};
     return MakeTextSnapshot(std::string_view{text.data()}, size, corner, colors);
 }
 // The OpenGL renderer has no frame generation: what it presents is the guest's own rate, so both
