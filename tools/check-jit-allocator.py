@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 root = Path(__file__).resolve().parents[1]
 scratch = Path((root / '.local/headless-cache').read_text().strip())
 code = (scratch / 'native-local/headless/block_of_code.cpp').read_text()
@@ -191,10 +192,14 @@ with tempfile.TemporaryDirectory() as temp:
     pages = pages.replace('module;\n', '', 1).replace('module common.memory;\n', '', 1)
     (Path(temp)/'memory_pages.cpp').write_text(pages)
     for native_mock in (False, True):
+        start = time.perf_counter()
         subprocess.run(['clang++-18','-std=c++20','-O2','-I'+str(root/'headless'),'-I'+str(root/'src'),
             '-I'+str(scratch/'native-local/headless/include'),
             '-I'+str(scratch/'source/.cache/cpm/xbyak/v7.40.1'),str(cpp),
             *(['-DEDEN_JIT_ALIAS_NATIVE=1','-DPS5_NATIVE=1','-Wl,--wrap=mprotect'] if native_mock else []),
             str(Path(temp)/'memory_pages.cpp'),'-o',str(exe)],check=True)
+        compiled = time.perf_counter()
         subprocess.run([str(exe)],check=True, cwd=temp)
+        print(f"JIT allocator ({'mock PS5' if native_mock else 'host'}): "
+              f"compile {compiled - start:.1f}s, run {time.perf_counter() - compiled:.1f}s")
 print('Production JIT aliases: 512/64/64/16 MiB, overflow, RX write/RW execute faults, live rewrite, a cache that takes its memory as it fills, both-view release and native API partial-failure cleanup PASS (host backend/mocked native APIs)')

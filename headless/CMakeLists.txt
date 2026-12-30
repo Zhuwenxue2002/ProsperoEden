@@ -38,3 +38,7 @@ include("${EDEN_PORT_DIR}/cmake/video.cmake")
 # Create the native or host executable, then attach the frontend and its bridges.
 include("${EDEN_PORT_DIR}/cmake/platform.cmake")
 include("${EDEN_PORT_DIR}/cmake/frontend.cmake")
+
+if(PS5_NATIVE)
+    include("${EDEN_PORT_DIR}/cmake/release_checks.cmake")
+endif()
