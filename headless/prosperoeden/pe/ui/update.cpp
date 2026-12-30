@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <initializer_list>
 #include <string>
@@ -339,9 +340,6 @@ bool UpdateDialog::begin(UpdateService &service)
 {
     status = {};
     fraction.snap(0.0f);
-    rate = 0.0f;
-    rate_done = 0;
-    rate_wait = 0.0f;
     stage_time = 0.0f;
     if (service.start_update())
     {
@@ -358,24 +356,6 @@ void UpdateDialog::cancel(UpdateService &service)
     service.cancel_update();
     stage = UpdateStage::cancelling;
     stage_time = 0.0f;
-}
-
-void UpdateDialog::measure_progress(float dt)
-{
-    if (status.total > 0)
-        fraction.target = static_cast<float>(static_cast<double>(status.done) / static_cast<double>(status.total));
-    else if (status.phase == UpdatePhase::unpacking)
-        fraction.target = 1.0f;
-
-    // Sample twice a second and smooth the speed used for the time remaining.
-    rate_wait += dt;
-    if (status.phase == UpdatePhase::downloading && rate_wait >= 0.5f)
-    {
-        const float now = status.done >= rate_done ? static_cast<float>(status.done - rate_done) / rate_wait : 0.0f;
-        rate = rate <= 0.0f ? now : rate * 0.75f + now * 0.25f;
-        rate_done = status.done;
-        rate_wait = 0.0f;
-    }
 }
 
 UpdateDialog::Event UpdateDialog::advance(UpdateService &service, float dt, bool visible)
@@ -409,9 +389,10 @@ UpdateDialog::Event UpdateDialog::advance(UpdateService &service, float dt, bool
         {
             if (!service.apply_update())
             {
+                status = service.update_status();
                 service.finish_update();
                 fail();
-                status.error = "The update helper did not answer";
+                if (status.error.empty()) status.error = "The update helper did not answer";
                 return Event::failed;
             }
             stage = UpdateStage::closing;
@@ -419,7 +400,10 @@ UpdateDialog::Event UpdateDialog::advance(UpdateService &service, float dt, bool
             fraction.target = 1.0f;
             return Event::applying;
         }
-        measure_progress(dt);
+        if (status.total > 0)
+            fraction.target = static_cast<float>(static_cast<double>(status.done) / static_cast<double>(status.total));
+        else if (status.phase == UpdatePhase::unpacking)
+            fraction.target = 1.0f;
     }
     fraction.update(dt, 9.0f);
     // Give the player time to read the message before the helper takes over.
@@ -850,11 +834,11 @@ void Launcher::draw_update(Canvas &c, float open)
         if (measured)
         {
             std::string line = megabytes(release_.status.done) + "  /  " + megabytes(release_.status.total);
-            if (release_.rate > 1.0f && release_.stage_time > 1.5f && release_.status.total > release_.status.done)
+            if (release_.status.rate > 1.0 && release_.stage_time > 1.5f && release_.status.total > release_.status.done)
             {
-                const float seconds =
-                    static_cast<float>(release_.status.total - release_.status.done) / release_.rate;
-                const int whole = std::max(1, static_cast<int>(std::ceil(seconds)));
+                const auto seconds = static_cast<double>(release_.status.total - release_.status.done) /
+                                     release_.status.rate;
+                const auto whole = std::max<std::uint64_t>(1, static_cast<std::uint64_t>(std::ceil(seconds)));
                 line += "  ·  ";
                 line += whole < 90 ? fill_text(tr("About {0} s left"), std::to_string(whole))
                                    : fill_text(tr("About {0} min left"), std::to_string((whole + 59) / 60));

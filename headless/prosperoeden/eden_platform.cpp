@@ -34,27 +34,12 @@ std::string EdenServices::version() {
 }
 
 bool EdenServices::take_update(pe::ui::UpdateOffer* offer) {
-    Eden::UpdateNotice::Offer found;
-    if (!Eden::UpdateNotice::Take(&found)) return false;
-    offer->version = found.version;
-    offer->size = found.size;
-    offer->installable = found.installable;
-    offer->notes = found.notes;
-    offer->notes_truncated = found.notes_truncated;
-    return true;
+    return Eden::UpdateNotice::Take(offer);
 }
 
 bool EdenServices::start_update() { return Eden::UpdateNotice::Begin(); }
 
-pe::ui::UpdateStatus EdenServices::update_status() {
-    const Eden::UpdateNotice::Progress progress = Eden::UpdateNotice::Poll();
-    pe::ui::UpdateStatus status;
-    status.phase = static_cast<pe::ui::UpdatePhase>(progress.phase);  // the same order
-    status.done = progress.done;
-    status.total = progress.total;
-    status.error = progress.error;
-    return status;
-}
+pe::ui::UpdateStatus EdenServices::update_status() { return Eden::UpdateNotice::Poll(); }
 
 void EdenServices::cancel_update() { Eden::UpdateNotice::Cancel(); }
 

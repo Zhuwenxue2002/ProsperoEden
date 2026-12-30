@@ -53,15 +53,19 @@ c++ -pthread ./*.o ../miniz*.o -lcrypto -o check-launcher
 cd "$work"
 mkdir application
 cd application
-for file in "$root"/headless/update_check/{self_update_sha256,update_check}.c; do
+for file in "$root"/headless/update_check/{self_update,self_update_sha256,update_check}.c; do
     ccache clang-18 -std=c11 -Wall -Wextra -Werror -DUPDATE_CHECK_NO_NETWORK -c "$file"
 done
-printf '%s\0' "$root/tools/ci/check-self-update.cpp" "$root"/headless/self_update_helper/{archive,files,updater}.cpp |
+printf '%s\0' "$root"/tools/ci/check-{self-update,update-job}.cpp "$root"/headless/self_update_helper/{archive,files,updater}.cpp |
     xargs -0 -n 1 -P "$parallel" ccache clang++-18 -c "${flags[@]}" -I"$root/headless/update_check" \
         -fno-exceptions -fno-rtti
-clang++-18 -pthread ./*.o ../miniz*.o -Wl,--wrap=rename -o check-application
+clang++-18 -pthread check-self-update.o archive.o files.o updater.o update_check.o self_update_sha256.o \
+    ../miniz*.o -Wl,--wrap=rename -o check-application
+clang++-18 -pthread check-update-job.o self_update.o self_update_sha256.o update_check.o \
+    -Wl,--wrap=pthread_mutex_unlock -o check-job
 cd "$work"
 ccache --show-stats
 ./check-pe
 ./launcher/check-launcher
 ./application/check-application
+./application/check-job

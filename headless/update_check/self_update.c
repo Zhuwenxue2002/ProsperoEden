@@ -136,23 +136,6 @@ int self_update_url_allowed(const char *url, int redirected)
     return redirected && starts_with(url, "https://release-assets.githubusercontent.com/");
 }
 
-void self_update_time_left(uint64_t done, uint64_t total, double rate, char *out, size_t size)
-{
-    double seconds;
-    if (size == 0)
-        return;
-    out[0] = '\0';
-    if (rate < 1024.0 || total <= done)
-        return;
-    seconds = (double)(total - done) / rate;
-    if (seconds < 8.0)
-        (void)snprintf(out, size, "a few seconds left");
-    else if (seconds < 55.0)
-        (void)snprintf(out, size, "about %d s left", ((int)((seconds + 4.999) / 5.0)) * 5);
-    else if (seconds < 3600.0 * 3.0)
-        (void)snprintf(out, size, "about %d min left", (int)((seconds + 59.999) / 60.0));
-}
-
 /* ---- 1. The check -------------------------------------------------------------------------- */
 
 static void sha256_text(const void *data, size_t size, char text[65])
@@ -343,12 +326,25 @@ self_update_check_result self_update_check(const self_update_platform *platform,
 
 /* ---- 2. The job ---------------------------------------------------------------------------- */
 
-static void set_phase(self_update_job *job, self_update_phase phase)
+/* Publish a stage and its byte counters in one snapshot. A pending cancel
+ * must win over READY: the worker returns at that point and there would be
+ * nobody left to observe the request. */
+static int enter_stage(self_update_job *job, self_update_phase phase, uint64_t total)
 {
+    int proceed;
     pthread_mutex_lock(&job->lock);
-    if (job->phase != SELF_UPDATE_CANCELLED && job->phase != SELF_UPDATE_FAILED)
+    proceed = !job->cancel;
+    if (proceed)
+    {
         job->phase = phase;
+        if (phase != SELF_UPDATE_READY)
+        {
+            job->done = 0;
+            job->total = total;
+        }
+    }
     pthread_mutex_unlock(&job->lock);
+    return proceed;
 }
 
 static void set_progress(self_update_job *job, uint64_t done, uint64_t total)
@@ -493,8 +489,11 @@ static void *run_job(void *argument)
         return NULL;
     }
 
-    set_phase(job, SELF_UPDATE_DOWNLOADING);
-    set_progress(job, 0, offer->size);
+    if (!enter_stage(job, SELF_UPDATE_DOWNLOADING, offer->size))
+    {
+        stop(job, "");
+        return NULL;
+    }
     memset(&state, 0, sizeof(state));
     state.job = job;
     self_update_sha256_start(&state.hash);
@@ -518,8 +517,11 @@ static void *run_job(void *argument)
         return NULL;
     }
 
-    set_phase(job, SELF_UPDATE_UNPACKING);
-    set_progress(job, 0, 0);
+    if (!enter_stage(job, SELF_UPDATE_UNPACKING, 0))
+    {
+        stop(job, "");
+        return NULL;
+    }
     for (;;)
     {
         /* The helper reports five times a second, so a cancel is seen within that. */
@@ -547,12 +549,8 @@ static void *run_job(void *argument)
         stop(job, starts_with(line, "fail ") ? line + 5 : "The update could not be unpacked");
         return NULL;
     }
-    if (cancelled(job))
-    {
+    if (!enter_stage(job, SELF_UPDATE_READY, 0))
         stop(job, "");
-        return NULL;
-    }
-    set_phase(job, SELF_UPDATE_READY);
     return NULL;
 }
 
@@ -608,9 +606,6 @@ void self_update_poll(self_update_job *job, self_update_status *status)
     status->rate = job->rate;
     memcpy(status->error, job->error, sizeof(status->error));
     pthread_mutex_unlock(&job->lock);
-    if (status->phase == SELF_UPDATE_DOWNLOADING || status->phase == SELF_UPDATE_UNPACKING)
-        self_update_time_left(status->done, status->total, status->rate, status->time_left,
-                              sizeof(status->time_left));
 }
 
 void self_update_cancel(self_update_job *job)
@@ -645,18 +640,23 @@ int self_update_apply(self_update_job *job)
     if (job == NULL || !job->started)
         return 0;
     pthread_mutex_lock(&job->lock);
-    ready = job->phase == SELF_UPDATE_READY && job->channel_open;
+    ready = job->phase == SELF_UPDATE_READY && job->channel_open && !job->cancel;
+    if (ready)
+        job->phase = SELF_UPDATE_APPLYING; /* Claim the channel before releasing the lock. */
     pthread_mutex_unlock(&job->lock);
     if (!ready)
         return 0;
-    if (!send_all(job, "apply\n", 6) || !read_line(job, line, sizeof(line)) ||
-        strcmp(line, "applying") != 0)
+    if (!send_all(job, "apply\n", 6) || !read_line(job, line, sizeof(line)))
     {
         stop(job, "The update helper stopped");
         return 0;
     }
+    if (strcmp(line, "applying") != 0)
+    {
+        stop(job, starts_with(line, "fail ") ? line + 5 : "The update helper stopped");
+        return 0;
+    }
     /* The connection stays open: the app closing is what the helper waits for next. */
-    set_phase(job, SELF_UPDATE_APPLYING);
     return 1;
 }
 

@@ -58,6 +58,7 @@ struct UpdateStatus
     std::uint64_t done = 0;
     std::uint64_t total = 0; // 0 while not known
     std::string error;       // why it failed (English, technical)
+    double rate = 0;         // smoothed bytes per second for the native progress display
 };
 
 // A game file in the games folder.

@@ -65,7 +65,6 @@ struct UpdateDialog
     UpdateStatus status;
     tween::Spring fraction;
     float spin = 0.0f;
-    float rate = 0.0f; // smoothed bytes per second
     ReleaseNotes notes;
 
     void accept(const UpdateOffer &next, bool notices);
@@ -81,9 +80,6 @@ struct UpdateDialog
   private:
     void select(int index);
     void fail();
-    void measure_progress(float dt);
-    std::uint64_t rate_done = 0;
-    float rate_wait = 0.0f;
 };
 
 } // namespace pe::ui

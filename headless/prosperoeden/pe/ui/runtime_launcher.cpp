@@ -173,7 +173,7 @@ struct RuntimeLauncher::Impl {
     Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
     LaunchSync launch_sync{services};
     std::string launch_profile;
-    bool first_start{}, picker{}, exit_update{};
+    bool first_start{}, picker{}, exit_update{}, cancelling_update{};
     int picker_row{}, draw_commands{};
     float time{}, poll{}, catalog_poll{};
     gfx::DrawList* drawing{};
@@ -941,10 +941,12 @@ struct RuntimeLauncher::Impl {
             finish_launch();
         } else if (name == "update.start") {
             if (!offer.value("installable", false)) throw std::runtime_error("Update is not installable");
-            ok = services.start_update();
+            ok = !cancelling_update && services.start_update();
         } else if (name == "update.cancel") {
-            services.cancel_update();
-            services.finish_update();
+            if (!exit_update) {
+                services.cancel_update();
+                cancelling_update = true;
+            }
         } else if (name == "update.apply") {
             if (services.update_status().phase != UpdatePhase::ready) throw std::runtime_error("Update is not ready");
             ok = services.apply_update();
@@ -1146,6 +1148,13 @@ struct RuntimeLauncher::Impl {
     }
 
     void update(float dt) {
+        // finish_update joins the worker. Let a cancelled network request
+        // unwind while the launcher keeps drawing and reading input.
+        if (cancelling_update) {
+            const auto phase = services.update_status().phase;
+            if (update_finished(phase)) services.finish_update();
+            if (phase == UpdatePhase::idle || update_finished(phase)) cancelling_update = false;
+        }
         time += dt;
         poll += dt;
         catalog_poll += dt;
@@ -1246,7 +1255,7 @@ int RuntimeLauncher::output()const{return impl_->cached_preferences.output;}
 bool RuntimeLauncher::done()const{
     const auto& h=*impl_;
     const bool finished=h.exit_update || !h.selected.empty() || (h.builtin && h.builtin->done());
-    if(!finished || h.commit_started) return false;
+    if(!finished || h.commit_started || h.cancelling_update) return false;
     if(h.pack_updates->busy()) {
         if(h.pack_updates->status("").value("phase","")!="checking") return false;
         h.pack_updates->cancel();

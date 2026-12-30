@@ -138,7 +138,7 @@ extern "C"
         SELF_UPDATE_DOWNLOADING, /* done/total are bytes of the archive */
         SELF_UPDATE_UNPACKING,   /* done/total are bytes unpacked */
         SELF_UPDATE_READY,       /* staged: call self_update_apply() or self_update_cancel() */
-        SELF_UPDATE_APPLYING,    /* the helper has the go-ahead: close the app now */
+        SELF_UPDATE_APPLYING,    /* apply has claimed the channel, await self_update_apply */
         SELF_UPDATE_CANCELLED,
         SELF_UPDATE_FAILED /* error says why; nothing was changed */
     } self_update_phase;
@@ -149,7 +149,6 @@ extern "C"
         uint64_t done;
         uint64_t total;     /* 0 while it isn't known */
         double rate;        /* bytes per second, smoothed; 0 until it is known */
-        char time_left[32]; /* "about 20 s left"; empty until it is known */
         char error[160];
     } self_update_status;
 
@@ -181,7 +180,7 @@ extern "C"
     /* Where the job is; cheap, for every frame. */
     void self_update_poll(self_update_job *job, self_update_status *status);
 
-    /* Stops the job. Until self_update_apply() has returned 1, this leaves the app untouched. */
+    /* Stops the job unless self_update_apply has already claimed the staged update. */
     void self_update_cancel(self_update_job *job);
 
     /* In phase READY: gives the helper the go-ahead. 1: the helper is waiting for the app to
@@ -191,9 +190,6 @@ extern "C"
 
     /* Waits for the job's thread; call it after cancel or failure before reusing the job. */
     void self_update_finish(self_update_job *job);
-
-    /* "about 20 s left" from bytes left and a speed; empty when it can't be said. */
-    void self_update_time_left(uint64_t done, uint64_t total, double rate, char *out, size_t size);
 
 #ifdef __cplusplus
 }

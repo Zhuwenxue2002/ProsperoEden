@@ -9,6 +9,7 @@
 #include <string>
 
 #include "diagnostics.h"
+#include "prosperoeden/pe/ui/service_models.hpp"
 #include "prosperoeden/version.h"
 #include "storage_paths.h"
 #include "update_check/self_update.h"
@@ -107,7 +108,8 @@ void* Check(void*) {
     return nullptr;
 }
 
-Phase FromKit(self_update_phase phase) {
+pe::ui::UpdatePhase FromKit(self_update_phase phase) {
+    using Phase = pe::ui::UpdatePhase;
     switch (phase) {
     case SELF_UPDATE_STARTING: return Phase::starting;
     case SELF_UPDATE_DOWNLOADING: return Phase::downloading;
@@ -137,14 +139,13 @@ void Start() {
     pthread_attr_destroy(&attributes);
 }
 
-bool Take(Offer* out) {
+bool Take(pe::ui::UpdateOffer* out) {
     const std::lock_guard guard(lock);
     if (!found) return false;
     found = false;
     if (out) {
         out->installable = answer == SELF_UPDATE_AVAILABLE;
         out->version = offer.version[0] != '\0' ? offer.version : offer.available;
-        out->available = offer.available;
         out->size = offer.size;
         out->notes = offer.notes;
         out->notes_truncated = offer.notes_truncated != 0;
@@ -155,14 +156,20 @@ bool Take(Offer* out) {
 bool Begin() {
     const std::lock_guard guard(lock);
     if (answer != SELF_UPDATE_AVAILABLE) return false;
-    if (begun) self_update_finish(&job);
+    if (begun) {
+        self_update_status status{};
+        self_update_poll(&job, &status);
+        if (status.phase != SELF_UPDATE_FAILED && status.phase != SELF_UPDATE_CANCELLED)
+            return false;
+        self_update_finish(&job);
+    }
     begun = self_update_start(&job, self_update_console(), &offer) == 1;
     Report("update", begun ? ("Updating to " + std::string(offer.available)).c_str() : "The update could not begin");
     return begun;
 }
 
-Progress Poll() {
-    Progress progress;
+pe::ui::UpdateStatus Poll() {
+    pe::ui::UpdateStatus progress;
     const std::lock_guard guard(lock);
     if (!begun) return progress;
     self_update_status status{};
@@ -170,7 +177,7 @@ Progress Poll() {
     progress.phase = FromKit(status.phase);
     progress.done = status.done;
     progress.total = status.total;
-    progress.time_left = status.time_left;
+    progress.rate = status.rate;
     progress.error = status.error;
     return progress;
 }
