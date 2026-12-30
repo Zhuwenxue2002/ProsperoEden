@@ -43,10 +43,9 @@ void MultiplayerPage::cancel()
 
 void MultiplayerPage::stop()
 {
-    stop_request_ = true;
+    cancel();
     if (request_.valid())
         request_.wait();
-    stop_edit_ = true;
     if (editing())
         edit_.wait();
 }
@@ -82,30 +81,23 @@ bool MultiplayerPage::refresh()
 void MultiplayerPage::apply_directory(Eden::Multiplayer::RoomDirectory result, bool keep_selection)
 {
     // Rooms move as players come and go. Only the public directory owns the cursor here.
-    const auto key_of = [](const Eden::Multiplayer::PublicRoom &room) {
-        return room.address + ":" + std::to_string(room.port);
-    };
-    std::string selected;
-    if (keep_selection && row > 0 && row <= static_cast<int>(directory.rooms.size()))
-        selected = key_of(directory.rooms[row - 1]);
-    if (result.error.empty())
-        directory = std::move(result);
-    else
-        directory.error = std::move(result.error);
     loaded = true;
-    if (!keep_selection)
-        return;
-
-    const int count = static_cast<int>(directory.rooms.size());
-    row = std::min(row, count);
-    for (int i = 0; !selected.empty() && i < count; ++i)
+    if (!result.error.empty())
     {
-        if (key_of(directory.rooms[i]) == selected)
-        {
-            row = i + 1;
-            break;
-        }
+        directory.error = std::move(result.error);
+        return;
     }
+    if (keep_selection && row > 0 && row <= static_cast<int>(directory.rooms.size()))
+    {
+        const auto& selected = directory.rooms[row - 1];
+        const auto found = std::find_if(result.rooms.begin(), result.rooms.end(), [&](const auto& room) {
+            return room.port == selected.port && room.address == selected.address;
+        });
+        if (found != result.rooms.end()) row = 1 + static_cast<int>(found - result.rooms.begin());
+    }
+    directory = std::move(result);
+    // A refresh can also finish while a modal covers the public list.
+    if (browsing()) row = std::clamp(row, 0, static_cast<int>(directory.rooms.size()));
 }
 
 bool MultiplayerPage::poll_directory(bool active)
@@ -133,7 +125,7 @@ void MultiplayerPage::refresh_status()
         row = 0;
     status = std::move(next);
     if (status.phase == Phase::Connected && page != RoomPage::choice)
-        row = std::min(row, std::max(0, static_cast<int>(status.members.size()) - kVisibleRoomMembers));
+        row = std::min(row, std::max(0, static_cast<int>(status.Members().size()) - kVisibleRoomMembers));
 }
 
 const char *MultiplayerPage::edit(Field field, std::string initial, bool join)
@@ -164,6 +156,11 @@ const char *MultiplayerPage::connect_public()
 
 const char *MultiplayerPage::select_public()
 {
+    if (row < 0 || row > static_cast<int>(directory.rooms.size()))
+    {
+        row = 0;
+        return nullptr;
+    }
     if (row == 0)
         return edit(Field::nickname, connection.nickname);
     const auto &room = directory.rooms[row - 1];
@@ -301,7 +298,7 @@ void Launcher::press_multiplayer(Key key) {
     if (rooms_.status.phase == Phase::Connected) {
         if (key == Key::up || key == Key::down)
             rooms_.row = std::clamp(rooms_.row + (key == Key::down ? 1 : -1), 0,
-                std::max(0, static_cast<int>(rooms_.status.members.size()) - kVisibleRoomMembers));
+                std::max(0, static_cast<int>(rooms_.status.Members().size()) - kVisibleRoomMembers));
         if (key == Key::cross) services_.leave_room();
         return;
     }
@@ -420,10 +417,10 @@ void Launcher::draw_room_panel(Canvas& c, const Rect& pane) {
              t.meta, width);
     if (connected) {
         // The room's members, a few at a time.
-        const int total = static_cast<int>(rooms_.status.members.size());
+        const int total = static_cast<int>(rooms_.status.Members().size());
         const int first = rooms_.page == RoomPage::choice ? 0 : std::clamp(rooms_.row, 0, std::max(0, total - kVisibleRoomMembers));
         for (int row = 0; row < kVisibleRoomMembers && first + row < total; ++row) {
-            const std::string& member = rooms_.status.members[first + row];
+            const std::string& member = rooms_.status.Members()[first + row];
             const float top = pane.y + 188.0f + 66.0f * row;
             c.list.circle(x + 24, top + 28, 24, gfx::mix(t.accent_deep, t.row, 0.5f));
             icon(c, Icon::profile, x + 24, top + 28, 24, t.accent_pale);

@@ -182,11 +182,17 @@ inline Json Load(const std::string& file) {
     return std::move(whole.at(at));
 }
 
-inline bool Update(const std::string& file, auto edit) {
+inline bool UpdateIfChanged(const std::string& file, auto edit) {
     return UpdateWhole(file, [&](Json& whole) {
         const auto key = ProfileKey(whole);
         auto& profile = key.empty() ? whole : whole["profile_settings"][key];
         if (profile.is_null()) profile = Json::object();
+        return edit(profile);
+    });
+}
+
+inline bool Update(const std::string& file, auto edit) {
+    return UpdateIfChanged(file, [&](Json& profile) {
         edit(profile);
         return true;
     });

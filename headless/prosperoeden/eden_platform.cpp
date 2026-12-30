@@ -47,6 +47,7 @@ bool EdenServices::apply_update() { return Eden::UpdateNotice::Apply(); }
 
 void EdenServices::finish_update() { Eden::UpdateNotice::Finish(); }
 
+Eden::Multiplayer::Phase EdenServices::room_phase() { return rooms_.GetPhase(); }
 Eden::Multiplayer::Snapshot EdenServices::room_status() { return rooms_.GetSnapshot(); }
 Eden::Multiplayer::RoomDirectory EdenServices::public_rooms(const std::atomic<bool>& stop) {
     return Eden::Multiplayer::FetchRoomDirectory(Network::network_version, stop);
@@ -61,14 +62,10 @@ bool EdenServices::connect_room(const Eden::Multiplayer::Connection& connection)
     return rooms_.Connect(connection);
 }
 void EdenServices::remember_room(const Eden::Multiplayer::Connection& connection, bool private_room) {
-    if (private_room) {
+    if (private_room)
         (void)Eden::SaveRoomConnection(connection);
-        return;
-    }
-    auto saved = Eden::LoadRoomConnection();
-    if (saved.nickname == connection.nickname) return;
-    saved.nickname = connection.nickname;
-    (void)Eden::SaveRoomConnection(saved);
+    else
+        (void)Eden::SaveRoomNickname(connection.nickname);
 }
 bool EdenServices::connect_public_room(const Eden::Multiplayer::Connection& connection) {
     remember_room(connection, false);
@@ -76,7 +73,7 @@ bool EdenServices::connect_public_room(const Eden::Multiplayer::Connection& conn
 }
 void EdenServices::leave_room() { rooms_.Leave(); }
 bool EdenServices::can_launch_game() {
-    const auto phase = rooms_.GetSnapshot().phase;
+    const auto phase = room_phase();
     return phase == Eden::Multiplayer::Phase::Idle || phase == Eden::Multiplayer::Phase::Connected;
 }
 std::optional<std::string> EdenServices::room_text(int field, const std::string& initial,

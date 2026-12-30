@@ -220,6 +220,7 @@ struct MultiplayerService
     virtual ~MultiplayerService() = default;
 
     virtual Eden::Multiplayer::Snapshot room_status() { return {}; }
+    virtual Eden::Multiplayer::Phase room_phase() { return room_status().phase; }
     virtual Eden::Multiplayer::RoomDirectory public_rooms(const std::atomic<bool>&)
     { return {{}, "Public rooms are unavailable."}; }
     virtual Eden::Multiplayer::Connection room_connection() { return {}; }

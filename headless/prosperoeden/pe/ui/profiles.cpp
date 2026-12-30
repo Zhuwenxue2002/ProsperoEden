@@ -114,7 +114,7 @@ void Launcher::press_profiles(Key key)
             cue(Cue::focus);
             return;
         }
-        if (services_.room_status().phase != Eden::Multiplayer::Phase::Idle) {
+        if (services_.room_phase() != Eden::Multiplayer::Phase::Idle) {
             services_.leave_room();
             say(tr("Leaving the room. Select the profile again when disconnected."));
             return;

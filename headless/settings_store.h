@@ -712,10 +712,28 @@ inline Multiplayer::Connection LoadRoomConnection(const std::string& file = Sett
 
 inline bool SaveRoomConnection(const Multiplayer::Connection& value,
                                const std::string& file = SettingsFile()) {
-    if (value.password.size() > 128) return false;
-    return Settings::Update(file, [&](Settings::Json& document) {
-        document["multiplayer"] = {{"host", value.host}, {"port", value.port},
-                                   {"nickname", value.nickname}, {"password", value.password}};
+    if (value.host.size() > 253 || value.nickname.size() > 20 || value.password.size() > 128 || !value.port)
+        return false;
+    return Settings::UpdateIfChanged(file, [&](Settings::Json& document) {
+        auto& room = document["multiplayer"];
+        if (room["host"] == value.host && room["port"] == value.port &&
+            room["nickname"] == value.nickname && room["password"] == value.password) return false;
+        room["host"] = value.host;
+        room["port"] = value.port;
+        room["nickname"] = value.nickname;
+        room["password"] = value.password;
+        return true;
+    });
+}
+
+// Joining a public room must never rewrite the private address or password.
+inline bool SaveRoomNickname(const std::string& nickname, const std::string& file = SettingsFile()) {
+    if (nickname.size() > 20) return false;
+    return Settings::UpdateIfChanged(file, [&](Settings::Json& document) {
+        auto& saved = document["multiplayer"]["nickname"];
+        if (saved == nickname) return false;
+        saved = nickname;
+        return true;
     });
 }
 

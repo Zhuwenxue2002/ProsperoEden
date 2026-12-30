@@ -519,7 +519,7 @@ struct RuntimeLauncher::Impl {
         const auto room = services.room_status();
         return {{"clock", services.clock()}, {"controllers", services.controllers()}, {"version", services.version()},
                 {"room", {{"phase", static_cast<int>(room.phase)}, {"error", room.error},
-                          {"name", room.room}, {"members", room.members}}},
+                          {"name", room.room}, {"members", room.Members()}}},
                 {"launch", launch}, {"update", offer}, {"update_status", services.update_status()},
                 {"save_sync", services.save_sync()}, {"keyboard", keyboard_status}};
     }
@@ -681,7 +681,7 @@ struct RuntimeLauncher::Impl {
                 if (services.profile_key(i) == args.at("handle").get<std::string>()) index = i;
         }
         if (index < 0 || index >= static_cast<int>(profiles.size())) throw std::runtime_error("Invalid profile");
-        if (services.room_status().phase != Eden::Multiplayer::Phase::Idle) {
+        if (services.room_phase() != Eden::Multiplayer::Phase::Idle) {
             services.leave_room();
             throw std::runtime_error("Leaving the room. Select the profile again when disconnected.");
         }
@@ -709,7 +709,6 @@ struct RuntimeLauncher::Impl {
         }
         connection.nickname = args.value("nickname", "Player");
         connection.password = args.value("password", "");
-        services.remember_room(connection, !from_directory);
         return from_directory ? services.connect_public_room(connection) : services.connect_room(connection);
     }
 

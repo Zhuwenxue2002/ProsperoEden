@@ -48,9 +48,21 @@ bool ValidConnection(const Connection& connection) {
     return true;
 }
 struct Resolution {
-    std::atomic<bool> done{};
+    std::mutex mutex;
+    std::condition_variable_any ready;
+    bool done{};
     int error{};
     std::string address;
+
+    bool Finished() {
+        std::lock_guard lock(mutex);
+        return done;
+    }
+
+    bool Wait(std::stop_token stop) {
+        std::unique_lock lock(mutex);
+        return ready.wait_for(lock, stop, 5s, [this] { return done; });
+    }
 };
 } // namespace
 
@@ -78,7 +90,7 @@ struct RoomClient::Impl {
         if (!joining) snapshot.phase = Phase::Failed;
         snapshot.error = std::move(message);
         snapshot.room.clear();
-        snapshot.members.clear();
+        snapshot.roster.reset();
         changed.notify_all();
     }
 
@@ -88,7 +100,7 @@ struct RoomClient::Impl {
             Debug("Numeric IPv4 address; skipping hostname lookup");
             return host;
         }
-        if (resolution && !resolution->done.load()) {
+        if (resolution && !resolution->Finished()) {
             Fail("A previous address lookup is still running. Retry later or use an IPv4 address.");
             return {};
         }
@@ -108,17 +120,18 @@ struct RoomClient::Impl {
                     result->address = text;
                 freeaddrinfo(addresses);
             }
-            result->done.store(true);
+            {
+                std::lock_guard lock(result->mutex);
+                result->done = true;
+            }
+            result->ready.notify_one();
         }).detach();
         resolution = result;
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        while (!stop.stop_requested() && !resolution->done.load() &&
-               std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(20ms);
+        const bool resolved = result->Wait(stop);
         if (stop.stop_requested()) {
             Debug("Hostname lookup cancelled");
             return {};
         }
-        const bool resolved = resolution->done.load();
         if (resolved) {
             char detail[96];
             std::snprintf(detail, sizeof(detail), "Hostname lookup result=%d usable_ipv4=%d",
@@ -213,19 +226,23 @@ RoomClient::RoomClient() : impl(std::make_unique<Impl>()) {
     });
     p.errors = p.member->BindOnError([&p](const Member::Error& error) { p.Fail(ErrorText(error)); });
     p.information = p.member->BindOnRoomInformationChanged([&p](const Network::RoomInformation& info) {
-        std::lock_guard lock(p.mutex);
-        if (p.snapshot.phase == Phase::Disconnecting) return;
-        p.snapshot.room = info.name;
-        p.snapshot.members.clear();
-        // Copy on the receive thread; the upstream member list is not safe to read from the UI.
-        for (const auto& member : p.member->GetMemberInformation()) {
+        // Read Eden's list only on the receive thread. Format it once per
+        // update outside the UI lock, then publish an immutable roster.
+        const auto& members = p.member->GetMemberInformation();
+        auto roster = std::make_shared<Snapshot::Roster>();
+        roster->reserve(members.size());
+        for (const auto& member : members) {
             std::string label = member.nickname;
             if (!member.game_info.name.empty()) {
                 label += " - " + member.game_info.name;
                 if (!member.game_info.version.empty()) label += " (" + member.game_info.version + ")";
             }
-            p.snapshot.members.push_back(std::move(label));
+            roster->push_back(std::move(label));
         }
+        std::lock_guard lock(p.mutex);
+        if (p.snapshot.phase == Phase::Disconnecting || !p.snapshot.error.empty()) return;
+        p.snapshot.room = info.name;
+        p.snapshot.roster = std::move(roster);
     });
     p.worker = std::jthread([&p](std::stop_token stop) { p.Run(stop); });
 }
@@ -279,6 +296,11 @@ void RoomClient::Leave() {
     p.requested = {};
     p.disconnect = true;
     p.changed.notify_all();
+}
+
+Phase RoomClient::GetPhase() const {
+    std::lock_guard lock(impl->mutex);
+    return impl->snapshot.phase;
 }
 
 Snapshot RoomClient::GetSnapshot() const {

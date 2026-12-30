@@ -395,13 +395,24 @@ void CheckSettings() {
     assert(Eden::LoadGameDocked(1, file));
     assert(Eden::LoadSessionSettings(1, file).docked);
     assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "Second.xci");
+    assert(Eden::SaveRoomConnection({"room.invalid", 24872, "Player", "private"}, file));
+    assert(Eden::Settings::Update(file, [](auto& doc) { doc["multiplayer"]["extra"] = 7; }));
+    assert(Eden::SaveRoomNickname("Public", file));
+    const auto room = Eden::LoadRoomConnection(file);
+    assert(room.nickname == "Public" && room.host == "room.invalid" && room.port == 24872);
+    assert(room.password == "private" && Eden::Settings::Load(file).at("multiplayer").at("extra") == 7);
+    assert(!Eden::SaveRoomNickname(std::string(21, 'x'), file));
     assert(Eden::SaveAssetsDir("/mnt/ext1/games", file));
     assert(Eden::Profiles::Choose(first, 1, file));
+    assert(Eden::LoadRoomConnection(file).nickname.empty());
     assert(Eden::LoadSavedAssetsDir(file) == "/mnt/ext1/games");
     assert(!Eden::LoadGameDocked(1, file));
     assert(!Eden::LoadSessionSettings(1, file).docked);
     assert(Eden::Settings::ReadLastGame(Eden::Settings::Load(file)) == "First.nsp");
 
+    assert(Storage::Replace(file, R"({"multiplayer":false})"));
+    assert(!Eden::SaveRoomNickname("Other", file) && !Eden::SaveRoomConnection(room, file));
+    assert(Storage::ReadOrEmpty(file) == R"({"multiplayer":false})");
     for (const std::string input : {"{", "[]", R"({"library":false})"}) {
         assert(Storage::Replace(file, input));
         assert(!Eden::RecordPlayedGame("Other.nsp", file));

@@ -14,10 +14,16 @@ struct Connection {
 };
 enum class Phase { Idle, Connecting, Connected, Disconnecting, Failed };
 struct Snapshot {
+    using Roster = std::vector<std::string>;
     Phase phase = Phase::Idle;
     std::string error;
     std::string room;
-    std::vector<std::string> members;
+    std::shared_ptr<const Roster> roster;
+
+    const Roster& Members() const {
+        static const Roster empty;
+        return roster ? *roster : empty;
+    }
 };
 
 // One application-lifetime owner, created after logging, before game services, and destroyed after them.
@@ -29,6 +35,7 @@ public:
     RoomClient& operator=(const RoomClient&) = delete;
     bool Connect(Connection connection);
     void Leave();
+    Phase GetPhase() const;
     Snapshot GetSnapshot() const;
     bool BeginGame();
     void EndGame();

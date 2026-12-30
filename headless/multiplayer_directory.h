@@ -28,6 +28,6 @@ inline constexpr std::uint16_t FeaturedRoomFirstPort = 24001, FeaturedRoomLastPo
 inline bool FeaturedRoom(std::string_view name, std::uint16_t port) {
     return name.starts_with(FeaturedRoomName) && port >= FeaturedRoomFirstPort && port <= FeaturedRoomLastPort;
 }
-RoomDirectory ParseRoomDirectory(std::string_view body, unsigned protocol);
+RoomDirectory ParseRoomDirectory(std::string body, unsigned protocol);
 RoomDirectory FetchRoomDirectory(unsigned protocol, const std::atomic<bool>& stop);
 }

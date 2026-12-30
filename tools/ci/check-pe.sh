@@ -64,8 +64,19 @@ clang++-18 -pthread check-self-update.o archive.o files.o updater.o update_check
 clang++-18 -pthread check-update-job.o self_update.o self_update_sha256.o update_check.o \
     -Wl,--wrap=pthread_mutex_unlock -o check-job
 cd "$work"
+
+# Substitute just the Eden module with the fixture's room member. The
+# production resolver, join worker, snapshots and directory parser stay intact.
+mkdir rooms
+cd rooms
+sed '/^import network;$/d' "$root/headless/multiplayer.cpp" > multiplayer.inc
+printf '%s\0' "$root/tools/ci/check-multiplayer.cpp" "$root/headless/multiplayer_directory.cpp" |
+    xargs -0 -n 1 -P "$parallel" ccache clang++-18 -c "${flags[@]}" -I.
+clang++-18 -pthread ./*.o -Wl,--wrap=getaddrinfo -o check-rooms
+cd "$work"
 ccache --show-stats
 ./check-pe
 ./launcher/check-launcher
 ./application/check-application
 ./application/check-job
+./rooms/check-rooms

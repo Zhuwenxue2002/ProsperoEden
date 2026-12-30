@@ -124,6 +124,7 @@ public:
 
     bool load_image(const std::string& path, pe::gfx::Image* image) override;
 
+    Eden::Multiplayer::Phase room_phase() override;
     Eden::Multiplayer::Snapshot room_status() override;
     Eden::Multiplayer::RoomDirectory public_rooms(const std::atomic<bool>& stop) override;
     Eden::Multiplayer::Connection room_connection() override;

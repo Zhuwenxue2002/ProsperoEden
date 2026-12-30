@@ -338,7 +338,7 @@ void Launcher::draw_home(Canvas &c)
             x += text(c, version_, x, line, t.size_small, t.muted);
             if (users_.profiles.size() > 1 && !users_.playing.empty())
                 text_shrink(c, "/  " + users_.playing, x + 16.0f, line, t.size_small, t.accent_pale, 320.0f);
-            if (services_.room_status().phase == Eden::Multiplayer::Phase::Connected)
+            if (services_.room_phase() == Eden::Multiplayer::Phase::Connected)
             {
                 const std::string room = std::string{tr("Multiplayer")} + ": " + tr("Connected");
                 const float clock = text_width(c, clock_, t.size_heading) + 28.0f;

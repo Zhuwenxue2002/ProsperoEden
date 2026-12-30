@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <utility>
 #include <nlohmann/json.hpp>
 
 namespace Eden::Multiplayer {
@@ -30,9 +31,7 @@ bool PublicAddress(const in_addr& address) {
 }
 // The JSON parser refuses the whole document for one malformed byte; a single room's bad name
 // would hide every other room. Malformed UTF-8 becomes '?' before parsing.
-std::string WellFormed(std::string_view text) {
-    std::string result;
-    result.reserve(text.size());
+void RepairUtf8(std::string& text) {
     for (std::size_t i = 0; i < text.size();) {
         const auto byte = [&](std::size_t k) { return static_cast<unsigned char>(text[i + k]); };
         const unsigned char lead = byte(0);
@@ -43,31 +42,32 @@ std::string WellFormed(std::string_view text) {
         // No overlong forms, surrogates or values past U+10FFFF.
         if (valid && length == 3) valid = !(lead == 0xE0 && byte(1) < 0xA0) && !(lead == 0xED && byte(1) > 0x9F);
         if (valid && length == 4) valid = !(lead == 0xF0 && byte(1) < 0x90) && !(lead == 0xF4 && byte(1) > 0x8F);
-        if (valid) result.append(text, i, length);
-        else result += '?';
+        if (!valid) text[i] = '?';
         i += valid ? length : 1;
     }
-    return result;
 }
 unsigned Number(const nlohmann::json& value, unsigned maximum) {
-    if (!value.is_number_unsigned() || value.get<std::uint64_t>() > maximum)
+    const auto* number = value.get_ptr<const nlohmann::json::number_unsigned_t*>();
+    if (!number || *number > maximum)
         throw std::runtime_error("invalid room number");
-    return value.get<unsigned>();
+    return static_cast<unsigned>(*number);
 }
 }
 
-RoomDirectory ParseRoomDirectory(std::string_view body, unsigned protocol) {
+RoomDirectory ParseRoomDirectory(std::string body, unsigned protocol) {
     RoomDirectory result;
     if (body.size() > MaxDirectoryBytes) return {{}, "The public room list is too large."};
     try {
         // Limit nesting before the parser can exhaust the console stack.
-        auto document = nlohmann::json::parse(WellFormed(body), [](int depth, auto, auto&) {
+        RepairUtf8(body);
+        auto document = nlohmann::json::parse(body, [](int depth, auto, auto&) {
             if (depth > 16) throw std::runtime_error("room list nesting limit");
             return true;
         });
         const auto& rows = document.at("rooms");
         if (!rows.is_array()) throw std::runtime_error("invalid room list");
         if (rows.size() > 2048) return {{}, "The public room list is too large."};
+        result.rooms.reserve(rows.size());
         for (const auto& row : rows) {
             try {
                 PublicRoom room;
@@ -142,7 +142,7 @@ RoomDirectory FetchRoomDirectory(unsigned protocol, const std::atomic<bool>& sto
     if (response.status != 200) {
         return {{}, "The public room service returned HTTP " + std::to_string(response.status) + ". Try Refresh later."};
     }
-    auto result = ParseRoomDirectory(download.body, protocol);
+    auto result = ParseRoomDirectory(std::move(download.body), protocol);
     std::snprintf(detail, sizeof(detail), "Public directory: rooms=%zu rejected=%u", result.rooms.size(), result.rejected);
     Debug(detail);
     return result;

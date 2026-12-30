@@ -234,7 +234,7 @@ std::string EdenServices::profile_key(int index) {
 }
 
 bool EdenServices::choose_profile(int index) {
-    if (rooms_.GetSnapshot().phase != Eden::Multiplayer::Phase::Idle) return false;
+    if (room_phase() != Eden::Multiplayer::Phase::Idle) return false;
     const auto who = Eden::Profiles::Resolve(user_);
     if (index < 0 || index >= static_cast<int>(who.profiles.size())) return false;
     const auto& profile = who.profiles[static_cast<std::size_t>(index)];
