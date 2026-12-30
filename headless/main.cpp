@@ -14,6 +14,7 @@
 #include "forwarded_launch.h"
 #include "gpu_failure.h"
 #include "guest_fault.h"
+#include "performance.h"
 #include "jit_list.h"
 #include "boot_trace.h"
 #ifdef PS5_NATIVE
@@ -66,7 +67,6 @@
 #ifdef PS5_NATIVE
 #include "native_directory.h"
 #include "cache_budget.h"
-#include "performance.h"
 #include "guest_clock.h"
 #include "stall_watchdog.h"
 #include "dev_vulkan.h"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "jit_list.h"
 #include "profiles.h"
 #include "remote/download_files.h"
 #include "remote/download_queue.h"
@@ -42,6 +43,29 @@ bool List(const std::string& folder, std::vector<std::string>* names) {
     for (const auto& entry : fs::directory_iterator(folder))
         names->push_back(entry.path().filename().string());
     return true;
+}
+
+void CheckJitList() {
+    using namespace Eden::JitList;
+    constexpr Value base = 0x8000000, mode = Value{1} << 56;
+    const auto entries = Encode({base + 8, base + 8, mode | (base + 4), base - 4,
+                                 kSingleStep | base, base + 16},
+                                base, 16, {8, 0, 20});
+    assert((entries == std::vector<Value>{8, mode | 4, 0}));
+    assert(Decode(entries[1], base + 16) == (mode | (base + 20)));
+
+    BuildId build{1};
+    const std::string path = "game.blocks";
+    assert(Save(path, build, entries));
+    const auto original = Storage::ReadOrEmpty(path);
+    assert(original.starts_with("EJL1") && original.size() == 44 + entries.size() * sizeof(Value));
+    assert(Load(path, build) == entries && Load(path, BuildId{2}).empty());
+    fs::create_directory(path + ".tmp");
+    assert(!Save(path, build, {4}) && Load(path, build) == entries);
+    fs::remove(path + ".tmp");
+    assert(Storage::Replace(path, original.substr(0, original.size() - 1)));
+    assert(Load(path, build).empty());
+    std::puts("JIT list: relocation, deduplication, build ID, truncation and failed replacement PASS");
 }
 
 void CheckBackup() {
@@ -431,6 +455,7 @@ int main() {
     CheckCover();
     CheckTextures();
     CheckRomm();
+    CheckJitList();
     CheckBackup();
     CheckArchive();
     Eden::Remote::CheckCatalog();

@@ -3,7 +3,7 @@
 // the next session starts, so the game finds them ready instead of pausing to compile them at
 // its first use of each (the dips when a game enters new areas).
 //
-// The JIT records the location of every block it publishes (headless/dynarmic/jit_group.h,
+// When enabled, the application's JIT records the locations it publishes (headless/dynarmic/jit_group.h,
 // history). When a game stops, its list is saved in <user>/cache/jit/<program ID>.blocks:
 //
 //   "EJL1", the game's build ID (32 bytes), the number of entries (64-bit), then one 64-bit
@@ -39,21 +39,22 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 #include <sys/stat.h>
+#include "storage_io.h"
 
-#ifndef EDEN_JIT_LIST_FORMAT_ONLY  // a host check includes only the file format
+#ifdef PS5_NATIVE
 #include "performance.h"
+#endif
 #include "storage_paths.h"
 
 extern "C" void* eden_jit_list_open();
-extern "C" void eden_jit_list_close(void* handle);
+extern "C" void eden_jit_list_close(void* handle, std::vector<unsigned long long>* locations);
 extern "C" int eden_jit_precompile(void* handle, unsigned long long location);
-extern "C" std::size_t eden_jit_history(void* handle, unsigned long long* out, std::size_t capacity);
-#endif
 
 namespace Eden::JitList {
 inline std::atomic<bool> enabled{false};
@@ -76,15 +77,19 @@ inline std::vector<Value> Encode(const std::vector<Value>& locations, Value code
     seen.reserve(std::min(kLimit, locations.size() + earlier.size()));
     image = std::min(image, kSpan);
     const auto add = [&](Value entry) {
-        if (entries.size() < kLimit && (entry & kAddressMask) < image && seen.insert(entry).second)
+        if ((entry & kAddressMask) < image && seen.insert(entry).second)
             entries.push_back(entry);
     };
     for (const Value location : locations) {
         const Value address = location & kAddressMask;
         if ((location & kSingleStep) || address < code_start) continue;
         add((location & ~kAddressMask) | (address - code_start));
+        if (entries.size() == kLimit) return entries;
     }
-    for (const Value entry : earlier) add(entry);
+    for (const Value entry : earlier) {
+        add(entry);
+        if (entries.size() == kLimit) break;
+    }
     return entries;
 }
 
@@ -94,26 +99,22 @@ inline Value Decode(Value entry, Value code_start) {
 }
 
 inline bool Save(const std::string& path, const BuildId& build, const std::vector<Value>& entries) {
-    const std::string fresh = path + ".new";
-    std::FILE* file = std::fopen(fresh.c_str(), "wb");
-    if (!file) return false;
-    const std::uint64_t count = entries.size();
-    bool ok = std::fwrite("EJL1", 1, 4, file) == 4 && std::fwrite(build.data(), 1, build.size(), file) == build.size() &&
-              std::fwrite(&count, sizeof(count), 1, file) == 1;
     static_assert(sizeof(Value) == 8);
-    ok = ok && (entries.empty() || std::fwrite(entries.data(), 8, entries.size(), file) == entries.size());
-    ok = std::fclose(file) == 0 && ok;
-    if (!ok || std::rename(fresh.c_str(), path.c_str()) != 0) {
-        std::remove(fresh.c_str());
-        return false;
-    }
-    return true;
+    if (entries.size() > kLimit) return false;
+    const std::uint64_t count = entries.size();
+    return Storage::ReplaceWith(path, [&](std::FILE* file) {
+        return std::fwrite("EJL1", 1, 4, file) == 4 &&
+               std::fwrite(build.data(), 1, build.size(), file) == build.size() &&
+               std::fwrite(&count, sizeof(count), 1, file) == 1 &&
+               (entries.empty() || std::fwrite(entries.data(), sizeof(Value), count, file) == count);
+    });
 }
 
 // Empty when there is no list, it is another build's, or it is damaged.
 inline std::vector<Value> Load(const std::string& path, const BuildId& build) {
     std::vector<Value> entries;
-    std::FILE* file = std::fopen(path.c_str(), "rb");
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> input(std::fopen(path.c_str(), "rb"), std::fclose);
+    auto* file = input.get();
     if (!file) return entries;
     char magic[4]{};
     BuildId saved{};
@@ -122,26 +123,24 @@ inline std::vector<Value> Load(const std::string& path, const BuildId& build) {
         std::fread(saved.data(), 1, saved.size(), file) == saved.size() && saved == build &&
         std::fread(&count, sizeof(count), 1, file) == 1 && count <= kLimit) {
         entries.resize(count);
-        if (count && std::fread(entries.data(), 8, count, file) != count) entries.clear();
+        if (count && std::fread(entries.data(), sizeof(Value), count, file) != count) entries.clear();
     }
-    std::fclose(file);
     return entries;
 }
 
-#ifndef EDEN_JIT_LIST_FORMAT_ONLY
 // One game session: Start once the game is loaded and its JITs exist, Finish before they go.
 // `image` is the size of the game's own modules from code_start.
 class Session {
 public:
     void Start(Value program, const BuildId& build, Value code_start, Value image) {
-        if (!enabled.load(std::memory_order_relaxed)) return;
         handle_ = eden_jit_list_open();
         if (!handle_) {
             std::puts("EDEN_JIT_LIST unavailable (a 32-bit game, or no shared application JIT)");
             return;
         }
-        const std::string folder = Eden::UserDir() + "/cache/jit";
-        (void)mkdir((Eden::UserDir() + "/cache").c_str(), 0777);
+        const std::string cache = Eden::UserDir() + "/cache";
+        const std::string folder = cache + "/jit";
+        (void)mkdir(cache.c_str(), 0777);
         (void)mkdir(folder.c_str(), 0777);
         char name[32];
         std::snprintf(name, sizeof(name), "/%016llX.blocks", program);
@@ -192,9 +191,8 @@ public:
         }
         if (!handle_) return;
         const auto start = std::chrono::steady_clock::now();
-        std::vector<Value> locations(eden_jit_history(handle_, nullptr, 0));
-        locations.resize(std::min(locations.size(), eden_jit_history(handle_, locations.data(), locations.size())));
-        eden_jit_list_close(handle_);
+        std::vector<Value> locations;
+        eden_jit_list_close(handle_, &locations);
         handle_ = nullptr;
         const std::vector<Value> entries = Encode(locations, code_start_, image_, earlier_);
         const bool saved = !entries.empty() && Save(path_, build_, entries);
@@ -215,5 +213,4 @@ private:
     std::vector<Value> earlier_;
     std::jthread worker_;
 };
-#endif
 } // namespace Eden::JitList

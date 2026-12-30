@@ -15,8 +15,8 @@
 //
 // All members are guarded by `mutex` except the clear protocol's atomics (see a64_interface.cpp).
 //
-// Precompilation: `history` lists every location published, in order and across clears: the block
-// list a later session compiles ahead of the game (headless/jit_list.h). A host thread that is no
+// Precompilation: only the application group with an open list records locations in
+// publication order across clears for the next session (headless/jit_list.h). A host thread that is no
 // guest core compiles such a block into a member's region through `precompile` (jit_impl.inc,
 // EdenPrecompile); `precompile_mutex` keeps the members alive while it does.
 #pragma once
@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -135,8 +136,8 @@ public:
         result = it->second;
         if (!inserted)
             return false;
-        if (history.size() < history_limit)
-            history.push_back(location.Value());
+        if (history && history->size() < history_limit)
+            history->push_back(location.Value());
         ranges.AddRange(boost::icl::discrete_interval<u64>::closed(first, last), location);
         for (const PendingSite& pending : own_sites) {
             if (const auto target = blocks.find(pending.target); target != blocks.end())
@@ -181,7 +182,7 @@ public:
     // one happened while it was compiled, because the precompiler reads guest code the game is
     // not about to run and the game may be mapping it at that moment.
     static constexpr std::size_t history_limit = 4'000'000;
-    std::vector<u64> history;
+    std::optional<std::vector<unsigned long long>> history;
     u64 invalidations = 0;
     int (*precompile)(void* member, u64 location) = nullptr;
     std::size_t (*space)(void* member) = nullptr;

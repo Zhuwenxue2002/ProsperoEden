@@ -76,11 +76,25 @@ std::shared_ptr<JitGroup> EdenApplicationGroup() {
 // shared application group (yet). Close it with eden_jit_list_close.
 extern "C" void* eden_jit_list_open() {
     std::shared_ptr<JitGroup> group = EdenApplicationGroup();
-    return group ? new std::shared_ptr<JitGroup>(std::move(group)) : nullptr;
+    if (!group) return nullptr;
+    std::lock_guard lock{group->mutex};
+    if (group->history) return nullptr;
+    auto* handle = new std::shared_ptr<JitGroup>(group);
+    group->history.emplace();
+    return handle;
 }
 
-extern "C" void eden_jit_list_close(void* handle) {
-    delete static_cast<std::shared_ptr<JitGroup>*>(handle);
+// Detach the session's history in constant time under the group lock. The
+// guest cores can still publish blocks while the frontend saves the list.
+extern "C" void eden_jit_list_close(void* handle, std::vector<unsigned long long>* locations) {
+    auto* owner = static_cast<std::shared_ptr<JitGroup>*>(handle);
+    {
+        JitGroup& group = **owner;
+        std::lock_guard lock{group.mutex};
+        locations->swap(*group.history);
+        group.history.reset();
+    }
+    delete owner;
 }
 
 // Compiles the block at `location` (a location descriptor's value) into the member region with
@@ -121,19 +135,6 @@ extern "C" int eden_jit_precompile(void* handle, unsigned long long location) {
         busy |= result == -3;
     }
     return busy ? 2 : -1;
-}
-
-// The application's published locations so far, oldest first: copies up to `capacity` of them and
-// returns how many there are.
-extern "C" std::size_t eden_jit_history(void* handle, unsigned long long* out, std::size_t capacity) {
-    JitGroup* const group = handle ? static_cast<std::shared_ptr<JitGroup>*>(handle)->get() : nullptr;
-    if (!group)
-        return 0;
-    std::lock_guard lock{group->mutex};
-    const std::size_t count = std::min(capacity, group->history.size());
-    for (std::size_t i = 0; i < count; ++i)
-        out[i] = group->history[i];
-    return group->history.size();
 }
 
 extern "C" void eden_jit_path_counters(unsigned core, unsigned long long* out) {
