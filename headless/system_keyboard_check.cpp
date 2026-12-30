@@ -25,7 +25,9 @@ int sceImeDialogTerm() { return 0; }
 int sceImeDialogAbort() { return 0; }
 }
 
+void CheckKeyboardApplet();
 int main() {
+    CheckKeyboardApplet();
     std::atomic<bool> stop{};
     for (bool password : {false, true}) {
         for (bool numbers : {false, true}) {

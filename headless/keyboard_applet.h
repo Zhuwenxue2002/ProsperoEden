@@ -33,15 +33,29 @@ public:
     static constexpr int kAttempts = 3;
 
     explicit SystemKeyboardApplet(Ask ask_) : state{std::make_shared<State>()} { state->ask = std::move(ask_); }
-    ~SystemKeyboardApplet() override { End(); }
+    ~SystemKeyboardApplet() override { Close(); }
 
-    void Close() const override { End(); }
-    void ExitKeyboard() const override { End(); }
-    void HideInlineKeyboard() const override { End(); }
+    void Close() const override {
+        const std::lock_guard lock(state->mutex);
+        state->Cancel();
+        state->submit_normal = {};
+        state->submit_inline = {};
+        state->request = {};
+        state->text.clear();
+    }
+    void ExitKeyboard() const override { Close(); }
+    void HideInlineKeyboard() const override {
+        // The game can show the same inline keyboard again without reinitializing it.
+        const std::lock_guard lock(state->mutex);
+        state->Cancel();
+    }
 
     void InitializeKeyboard(bool is_inline, Core::Frontend::KeyboardInitializeParameters parameters,
                             SubmitNormalCallback normal, SubmitInlineCallback inline_) override {
         const std::lock_guard lock(state->mutex);
+        // Invalidate the old worker before replacing the text and callbacks.
+        // A request may have finished on the console but still be waiting here.
+        state->Cancel();
         state->request = {};
         state->request.title = !parameters.header_text.empty() ? parameters.header_text :
                                !parameters.sub_text.empty() ? parameters.sub_text : parameters.guide_text;
@@ -54,12 +68,14 @@ public:
         state->must_answer = parameters.disable_cancel_button;
         state->text = parameters.initial_text;
         state->refusals = 0;
-        if (is_inline) state->submit_inline = std::move(inline_);
-        else state->submit_normal = std::move(normal);
+        state->submit_inline = is_inline ? std::move(inline_) : SubmitInlineCallback{};
+        state->submit_normal = is_inline ? SubmitNormalCallback{} : std::move(normal);
     }
 
     void ShowNormalKeyboard() const override {
-        Start([](const std::shared_ptr<State>& s, std::uint64_t run, const std::atomic<bool>& stop) {
+        const std::lock_guard start_lock(state->mutex);
+        if (!state->submit_normal) return;
+        Start([](const std::shared_ptr<State>& s, const std::atomic<bool>& stop) {
             Result result = Result::Cancel;
             std::u16string text;
             bool entered = false;
@@ -67,12 +83,13 @@ public:
                 TextRequest request;
                 {
                     const std::lock_guard lock(s->mutex);
+                    if (stop.load() || !s->submit_normal) return;
                     request = s->request;
                     request.initial = s->text;
                 }
                 const TextAnswer answer = s->ask(request, stop);
                 const std::lock_guard lock(s->mutex);
-                if (s->run != run) return;  // closed meanwhile
+                if (stop.load()) return;  // closed meanwhile
                 if (answer.outcome == TextOutcome::unavailable) {
                     result = Result::Ok;
                     text = Fallback(*s);
@@ -91,72 +108,71 @@ public:
                 }
             }
             const std::lock_guard lock(s->mutex);
-            if (s->run != run || !s->submit_normal) return;
+            if (stop.load() || !s->submit_normal) return;
             if (result == Result::Cancel && s->must_answer) {
                 result = Result::Ok;
                 text = Fallback(*s);
             }
             // A text the player entered is the game's to check; anything else is final.
-            s->submit_normal(result, std::move(text), !entered);
+            // Eden can close the keyboard from inside the callback.
+            auto submit = s->submit_normal;
+            submit(result, std::move(text), !entered);
         });
     }
 
     // The game's answer to a text it was given to check: refused (asked for again, a few times)
     // or to be confirmed (taken as confirmed: there is no dialog to ask with).
-    void ShowTextCheckDialog(Check check, std::u16string message) const override {
-        bool again = false;
-        {
-            const std::lock_guard lock(state->mutex);
-            if (check == Check::Failure && ++state->refusals < kAttempts) {
-                again = true;
-            } else if (state->submit_normal) {
-                const bool refused = check == Check::Failure;
-                Report("keyboard", refused ? "The game refused the text several times: the entry is cancelled" :
-                                             "The game asked to confirm the text: confirmed");
-                auto submit = state->submit_normal;
-                submit(refused ? Result::Cancel : Result::Ok, refused ? std::u16string{} : state->text, true);
-            }
-        }
-        if (again) {
+    void ShowTextCheckDialog(Check check, std::u16string) const override {
+        const std::lock_guard lock(state->mutex);
+        if (!state->submit_normal) return;
+        const bool refused = check == Check::Failure;
+        if (refused && ++state->refusals < kAttempts) {
             Report("keyboard", "The game refused the text: asking again");
             ShowNormalKeyboard();
+            return;
         }
+        Report("keyboard", refused ? "The game refused the text several times: the entry is cancelled" :
+                                     "The game asked to confirm the text: confirmed");
+        auto submit = state->submit_normal;
+        submit(refused ? Result::Cancel : Result::Ok, refused ? std::u16string{} : state->text, true);
     }
 
     // A keyboard the game shows inside its own screen: the text is entered on the PS5 keyboard
     // and handed to the game when it closes.
     void ShowInlineKeyboard(Core::Frontend::InlineAppearParameters appear) const override {
-        {
-            const std::lock_guard lock(state->mutex);
-            state->request.max_length = appear.max_text_length;
-            state->request.numbers = appear.type == Service::AM::Frontend::SwkbdType::NumberPad;
-        }
-        Start([](const std::shared_ptr<State>& s, std::uint64_t run, const std::atomic<bool>& stop) {
+        const std::lock_guard start_lock(state->mutex);
+        if (!state->submit_inline) return;
+        state->request.max_length = appear.max_text_length;
+        state->request.numbers = appear.type == Service::AM::Frontend::SwkbdType::NumberPad;
+        Start([](const std::shared_ptr<State>& s, const std::atomic<bool>& stop) {
             TextRequest request;
             {
                 const std::lock_guard lock(s->mutex);
+                if (stop.load()) return;
                 request = s->request;
                 request.initial = s->text;
             }
             const TextAnswer answer = s->ask(request, stop);
             const std::lock_guard lock(s->mutex);
-            if (s->run != run || !s->submit_inline) return;
+            if (stop.load() || !s->submit_inline) return;
+            auto submit = s->submit_inline;
             if (answer.outcome == TextOutcome::cancelled) {
-                s->submit_inline(Reply::DecidedCancel, s->text, static_cast<s32>(s->text.size()));
+                submit(Reply::DecidedCancel, s->text, static_cast<s32>(s->text.size()));
                 return;
             }
             const std::u16string text = answer.outcome == TextOutcome::accepted ? answer.text : Fallback(*s);
             s->text = text;
-            s->submit_inline(Reply::ChangedString, text, static_cast<s32>(text.size()));
-            s->submit_inline(Reply::DecidedEnter, text, static_cast<s32>(text.size()));
+            submit(Reply::ChangedString, text, static_cast<s32>(text.size()));
+            if (!stop.load()) submit(Reply::DecidedEnter, text, static_cast<s32>(text.size()));
         });
     }
 
     void InlineTextChanged(Core::Frontend::InlineTextParameters parameters) const override {
         const std::lock_guard lock(state->mutex);
-        state->text = parameters.input_text;
-        if (state->submit_inline)
-            state->submit_inline(Reply::ChangedString, parameters.input_text, parameters.cursor_position);
+        if (auto submit = state->submit_inline) {
+            state->text = parameters.input_text;
+            submit(Reply::ChangedString, std::move(parameters.input_text), parameters.cursor_position);
+        }
     }
 
 private:
@@ -169,10 +185,15 @@ private:
         std::size_t min_length = 0;
         bool must_answer = false;    // the game shows no cancel button
         int refusals = 0;
-        std::uint64_t run = 0;       // which request is open; a closed one is another number
         std::shared_ptr<std::atomic<bool>> stop;
         SubmitNormalCallback submit_normal;
         SubmitInlineCallback submit_inline;
+
+        // The caller owns mutex. The worker keeps its own token until it returns.
+        void Cancel() {
+            if (stop) stop->store(true);
+            stop.reset();
+        }
     };
 
     // What the game gets without a keyboard: its own starting text when that is long enough,
@@ -180,30 +201,17 @@ private:
     static std::u16string Fallback(const State& s) {
         std::u16string text = s.request.initial.size() >= std::max<std::size_t>(s.min_length, 1) ?
                                   s.request.initial : std::u16string{u"Eden"};
-        if (s.request.max_length > 0 && text.size() > s.request.max_length) text.resize(s.request.max_length);
+        if (s.request.max_length > 0) text.resize(KeyboardTextLength(text, s.request.max_length));
         if (text.size() < s.min_length) text.resize(s.min_length, u'0');
         return text;
     }
 
-    // Closes what is open: its keyboard goes away and its answer, if one still comes, is dropped.
-    void End() const {
-        const std::lock_guard lock(state->mutex);
-        ++state->run;
-        if (state->stop) state->stop->store(true);
-        state->stop.reset();
-    }
-
+    // Called with the request locked, including when the game asks for a retry.
     template <class Work>
     void Start(Work work) const {
-        std::shared_ptr<std::atomic<bool>> stop;
-        std::uint64_t run;
-        {
-            const std::lock_guard lock(state->mutex);
-            run = ++state->run;
-            if (state->stop) state->stop->store(true);
-            stop = state->stop = std::make_shared<std::atomic<bool>>(false);
-        }
-        std::thread([s = state, run, stop, work] { work(s, run, *stop); }).detach();
+        state->Cancel();
+        state->stop = std::make_shared<std::atomic<bool>>(false);
+        std::thread([s = state, stop = state->stop, work] { work(s, *stop); }).detach();
     }
 
     std::shared_ptr<State> state;

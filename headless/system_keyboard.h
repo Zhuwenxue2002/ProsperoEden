@@ -3,11 +3,20 @@
 // text. The system draws it over the app and takes the controller while it is open; a USB or
 // Bluetooth keyboard the PS5 supports types into it too.
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <string>
 
 namespace Eden {
+// The dialog's buffers and the fallback text use UTF-16 code units. Do not
+// leave half of a surrogate pair at a game-specified length boundary.
+inline std::size_t KeyboardTextLength(const std::u16string& text, std::size_t limit) {
+    std::size_t length = std::min(text.size(), limit);
+    if (length && text[length - 1] >= 0xd800 && text[length - 1] <= 0xdbff) --length;
+    return length;
+}
+
 struct TextRequest {
     std::u16string title;        // what is asked for, shown above the text
     std::u16string placeholder;  // shown while the text is empty

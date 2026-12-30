@@ -46,10 +46,7 @@ constexpr std::size_t kUnlimitedText = 500;
 
 std::vector<std::uint16_t> Units(const std::u16string& text, std::size_t limit) {
     std::vector<std::uint16_t> units(limit + 1);
-    std::size_t length = std::min(text.size(), limit);
-    // Not half of a character outside the basic plane.
-    if (length > 0 && text[length - 1] >= 0xd800 && text[length - 1] <= 0xdbff) --length;
-    std::copy_n(text.begin(), length, units.begin());
+    std::copy_n(text.begin(), Eden::KeyboardTextLength(text, limit), units.begin());
     return units;
 }
 
