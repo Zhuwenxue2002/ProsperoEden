@@ -91,33 +91,45 @@ python3 -B "$root/tools/check-derived-headers.py" "$native"
 # Source checks of the release configuration (development builds opt out: EDEN_SKIP_SOURCE_CHECKS=1).
 [[ ${EDEN_SKIP_SOURCE_CHECKS:-0} == 1 ]] && exit 0
 python3 -B "$root/headless/check_audio_shutdown.py" "$native/headless/core.cpp" "$scratch/source/src/core/core.cpp"
-python3 -B "$root/tools/check-load-failure.py"
-python3 -B "$root/tools/check-nso-memory.py"
-python3 -B "$root/tools/check-performance.py"
-python3 -B "$root/tools/check-startup-performance.py"
-python3 -B "$root/tools/check-worker-affinity.py"
-python3 -B "$root/tools/check-tsc-fallback.py"
-python3 -B "$root/tools/check-jit-protection.py"
-python3 -B "$root/tools/check-jit-allocator.py"
-python3 -B "$root/tools/check-jit-patch-lookup.py"
-python3 -B "$root/tools/check-jit-assert.py"
-python3 -B "$root/tools/check-crash-report.py"
-python3 -B "$root/tools/check-system-keyboard.py"
+# These checks read the finished build and compile their fixtures in separate
+# temporary folders. Start the two longest ones first. Keep the same gates
+# for device and GPU-probe builds and fail packaging if any check fails.
+checks=(
+    tools/check-jit-allocator.py
+    tools/check-crash-report.py
+    tools/check-load-failure.py
+    tools/check-nso-memory.py
+    tools/check-performance.py
+    tools/check-startup-performance.py
+    tools/check-worker-affinity.py
+    tools/check-tsc-fallback.py
+    tools/check-jit-protection.py
+    tools/check-jit-patch-lookup.py
+    tools/check-jit-assert.py
+    tools/check-system-keyboard.py
+    tools/check-hud.py
+    tools/check-game-frame-summary.py
+)
 if [[ "$probe" == OFF ]]; then
-    python3 -B "$root/tools/check-exclusive-monitor.py"
+    checks+=(tools/check-exclusive-monitor.py)
 else
     # The graphics-only entry returns before Core construction; its JIT is dead-stripped.
     python3 -B "$root/tools/check-gpu-probe.py" --self-test
-    python3 -B "$root/tools/check-native-queue-probe.py"
+    checks+=(tools/check-native-queue-probe.py)
 fi
 if [[ "$graphics" == ON ]]; then
-    python3 -B "$root/tools/check-native-gpu-thread.py"
-    python3 -B "$root/tools/check-gpu-producer-stop.py"
-    python3 -B "$root/tools/check-gpu-sync-stop.py"
-    python3 -B "$root/tools/check-nvdrv-process-lifetime.py"
-    python3 -B "$root/tools/check-integer-buffer-clear.py"
-    python3 -B "$root/tools/check-game-capture-shutdown.py"
+    checks+=(
+        tools/check-native-gpu-thread.py
+        tools/check-gpu-producer-stop.py
+        tools/check-gpu-sync-stop.py
+        tools/check-nvdrv-process-lifetime.py
+        tools/check-integer-buffer-clear.py
+        tools/check-game-capture-shutdown.py
+    )
 fi
-
-python3 -B tools/check-hud.py
-python3 -B tools/check-game-frame-summary.py
+check_jobs=$((jobs > 4 ? 4 : jobs))
+echo "Running ${#checks[@]} release checks with $check_jobs parallel jobs"
+# Several fixtures intentionally trigger fatal signals. They inspect wait
+# status and PE's own reports, and never need Linux core files.
+ulimit -c 0
+printf '%s\0' "${checks[@]}" | xargs -0 -n 1 -P "$check_jobs" python3 -B
