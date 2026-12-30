@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
+#include "pe/ui/runtime_lua.hpp"
 #include "../../../remote/http.h"
 #include <miniz.h>
 #include <openssl/evp.h>
-extern "C" {
-#include <lua.h>
-#include <lauxlib.h>
-}
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -15,6 +13,8 @@ extern "C" {
 #include <ctime>
 #include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace pe::ui::launcher_updates {
 namespace {
@@ -49,9 +49,8 @@ void move(const std::string& from, const std::string& to) {
 }
 std::string read(const std::string& path, std::size_t limit) {
     fs::Descriptor file(path, fs::Kind::file);
-    struct stat info{};
-    require(fstat(file.get(), &info) == 0 && info.st_size >= 0 && std::uint64_t(info.st_size) <= limit, "File exceeds size limit");
-    std::string result(static_cast<std::size_t>(info.st_size), '\0');
+    require(file.size() >= 0 && std::uint64_t(file.size()) <= limit, "File exceeds size limit");
+    std::string result(static_cast<std::size_t>(file.size()), '\0');
     std::size_t at = 0;
     while (at < result.size()) {
         const auto n = ::read(file.get(), result.data() + at, result.size() - at);
@@ -76,7 +75,10 @@ struct Output {
             require(n > 0, "Cannot write launcher update"); bytes += n; size -= static_cast<std::size_t>(n);
         }
     }
-    void finish() { require(fsync(fd) == 0, "Cannot synchronize launcher update"); }
+    void finish() {
+        require(fsync(fd) == 0, "Cannot synchronize launcher update");
+        require(close(std::exchange(fd, -1)) == 0, "Cannot close launcher update");
+    }
 };
 void write_json(const std::string& path, const Json& value) {
     directories(parent(path)); const auto tmp = path + ".tmp";
@@ -88,9 +90,8 @@ void remove_tree(const std::string& path, unsigned depth = 0, unsigned* count = 
     unsigned local = 0; if (!count) count = &local;
     require(depth <= 24 && ++*count <= 8192, "Launcher tree exceeds cleanup limits");
     if (!exists(path)) return;
-    fs::Descriptor item(path, fs::Kind::resource); struct stat info{};
-    require(fstat(item.get(), &info) == 0, "Cannot inspect updater resource");
-    if (S_ISREG(info.st_mode)) require(unlink(path.c_str()) == 0, "Cannot remove updater file");
+    fs::Descriptor item(path, fs::Kind::resource);
+    if (!item.directory()) require(unlink(path.c_str()) == 0, "Cannot remove updater file");
     else {
         for (const auto& name : fs::entries(path)) {
             require(fs::relative_path(name) && name.find('/') == name.npos, "Invalid updater entry");
@@ -111,9 +112,8 @@ void sync_tree(const std::string& path, unsigned depth = 0) {
     require(depth <= 24, "Directory tree exceeds depth limit");
     for (const auto& name : fs::entries(path)) {
         const auto child = path + "/" + name;
-        fs::Descriptor item(child, fs::Kind::resource); struct stat info{};
-        require(fstat(item.get(), &info) == 0, "Cannot inspect staged resource");
-        if (S_ISDIR(info.st_mode)) sync_tree(child, depth + 1);
+        fs::Descriptor item(child, fs::Kind::resource);
+        if (item.directory()) sync_tree(child, depth + 1);
     }
     sync_directory(path);
 }
@@ -131,9 +131,8 @@ bool supports(const Json& value, const Host& host, int state_schema) {
     if (value.at("host_contract") != host.contract || value.at("api").at("major") != host.api_major) return false;
     const auto minor_value = value.at("api").value("min_minor", Json(0));
     if (!minor_value.is_number_integer() || minor_value < 0 || minor_value > host.api_minor) return false;
-    const int minor = value.at("api").value("min_minor", 0);
     const auto schema = value.value("state_schema", Json(1));
-    if (minor < 0 || minor > host.api_minor || !schema.is_number_integer() || schema < 1 || schema > 2147483647 || schema != state_schema) return false;
+    if (!schema.is_number_integer() || schema < 1 || schema > 2147483647 || schema != state_schema) return false;
     if (value.contains("min_app") && version(host.version) < version(value.at("min_app"))) return false;
     const auto caps = value.value("required_capabilities", Json::array());
     if (!caps.is_array() || caps.size() > 64) return false;
@@ -234,34 +233,40 @@ void unpack(const std::string& path, const std::string& destination, const std::
     // Include implicit parent directories, which ZIP writers commonly omit.
     sync_tree(destination);
 }
+struct BackupCopy {
+    std::uint64_t total{};
+    unsigned count{};
+    std::vector<char> buffer = std::vector<char>(65536);
+};
 void copy_tree(const std::string& from, const std::string& to, const std::atomic<bool>& cancel,
-               std::uint64_t& total, unsigned& count, unsigned depth = 0) {
-    require(depth <= 20 && ++count <= 4096, "Backup exceeds resource limits"); stopped(cancel);
-    fs::Descriptor item(from, fs::Kind::resource); struct stat info{};
-    require(fstat(item.get(), &info) == 0, "Cannot inspect backup");
-    if (S_ISDIR(info.st_mode)) {
+               BackupCopy& copy, unsigned depth = 0) {
+    require(depth <= 20 && ++copy.count <= 4096, "Backup exceeds resource limits"); stopped(cancel);
+    fs::Descriptor item(from, fs::Kind::resource);
+    if (item.directory()) {
         directories(to);
         for (const auto& name : fs::entries(from)) {
             require(fs::relative_path(name) && name.find('/') == name.npos, "Invalid backup path");
-            copy_tree(from + "/" + name, to + "/" + name, cancel, total, count, depth + 1);
+            copy_tree(from + "/" + name, to + "/" + name, cancel, copy, depth + 1);
         }
         sync_directory(to);
     } else {
-        require(info.st_size >= 0 && std::uint64_t(info.st_size) <= file_limit && total <= expanded_limit - info.st_size, "Backup exceeds size limit");
-        total += info.st_size; Output output(to); std::array<char, 65536> bytes{};
+        require(item.size() >= 0 && std::uint64_t(item.size()) <= file_limit &&
+                copy.total <= expanded_limit - std::uint64_t(item.size()), "Backup exceeds size limit");
+        Output output(to);
+        auto& bytes = copy.buffer;
+        std::uint64_t remaining = static_cast<std::uint64_t>(item.size());
         for (;;) {
             stopped(cancel); const auto n = ::read(item.get(), bytes.data(), bytes.size());
             if (n < 0 && errno == EINTR) continue;
-            require(n >= 0, "Cannot read backup"); if (!n) break; output.write(bytes.data(), n);
+            require(n >= 0 && std::uint64_t(n) <= remaining, "Cannot read backup");
+            if (!n) break;
+            output.write(bytes.data(), static_cast<std::size_t>(n));
+            remaining -= static_cast<std::uint64_t>(n);
         }
+        require(remaining == 0, "Incomplete backup file");
+        copy.total += static_cast<std::uint64_t>(item.size());
         output.finish();
     }
-}
-void* lua_memory(void* raw, void* ptr, std::size_t old, std::size_t size) {
-    auto& used = *static_cast<std::size_t*>(raw); if (!ptr) old = 0;
-    if (!size) { std::free(ptr); used -= old; return nullptr; }
-    if (size > 16 * 1024 * 1024 || used - old > 16 * 1024 * 1024 - size) return nullptr;
-    auto* next = std::realloc(ptr, size); if (next) used = used - old + size; return next;
 }
 void validate_pack(const std::string& folder, const Json& expected, const Host& host, const Json& installed) {
     const auto m = json(fs::resource_path(folder, "manifest.json"));
@@ -276,12 +281,14 @@ void validate_pack(const std::string& folder, const Json& expected, const Host& 
     fs::check(fs::resource_path(folder, m.at("font")), fs::Kind::file);
     if (m.contains("loading_scene")) json(fs::resource_path(folder, m.at("loading_scene")));
     if (!m.value("sounds", std::string{}).empty()) fs::check(fs::resource_path(folder, m.at("sounds")), fs::Kind::directory);
-    const auto script = read(fs::resource_path(folder, m.at("entry")), 2 * 1024 * 1024);
-    std::size_t used = 0; lua_State* lua = lua_newstate(lua_memory, &used);
+    const auto script = read(fs::resource_path(folder, m.at("entry")), LuaMemory::script_bytes);
+    LuaMemory memory;
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(lua_newstate(LuaMemory::resize, &memory), lua_close);
     require(lua != nullptr, "Cannot allocate script validator");
-    const int rc = luaL_loadbufferx(lua, script.data(), script.size(), "launcher-update", "t");
-    const std::string error = rc == LUA_OK ? "" : (lua_tostring(lua, -1) ? lua_tostring(lua, -1) : "Invalid Lua script");
-    lua_close(lua); require(rc == LUA_OK, error);
+    if (luaL_loadbufferx(lua.get(), script.data(), script.size(), "launcher-update", "t") != LUA_OK) {
+        const char* error = lua_tostring(lua.get(), -1);
+        throw std::runtime_error(error ? error : "Invalid Lua script");
+    }
 }
 } // namespace
 
@@ -337,20 +344,42 @@ struct Manager::State {
     std::mutex mutex;
     std::atomic<bool> cancel{false}, running{false};
     Json status = {{"phase", "idle"}, {"id", ""}};
+
+    // A cancelled candidate must not become installable in the interval
+    // between validation finishing and the worker clearing running.
+    void ready(const Json& installed, const Json* release = nullptr) {
+        std::lock_guard lock(mutex);
+        stopped(cancel);
+        status["manifest"] = installed;
+        if (release) status["release"] = *release;
+        else status["rollback"] = true;
+        status["phase"] = "ready";
+    }
 };
 Manager::Manager(std::string root, Host host, Fetch fetch) : state_(std::make_shared<State>()), root_(std::move(root)), host_(std::move(host)), fetch_(std::move(fetch)) {
     settings_ = {{"schema", 1}, {"automatic_checks", true}, {"checked", Json::object()}};
-    try { const auto saved = json(root_ + "/config/launcher-updates.json");
-        if (saved.is_object() && saved.value("schema", 0) == 1) {
-            if (saved.contains("automatic_checks") && saved["automatic_checks"].is_boolean()) settings_["automatic_checks"] = saved["automatic_checks"];
-            if (saved.contains("checked") && saved["checked"].is_object() && saved["checked"].size() <= 64) {
+    try {
+        const auto path = root_ + "/config/launcher-updates.json";
+        if (exists(path)) {
+            const auto saved = json(path);
+            require(saved.is_object() && saved.at("schema") == 1 &&
+                    (!saved.contains("automatic_checks") || saved["automatic_checks"].is_boolean()) &&
+                    (!saved.contains("checked") || saved["checked"].is_object()), "Invalid launcher update settings");
+            settings_["automatic_checks"] = saved.value("automatic_checks", true);
+            if (saved.contains("checked") && saved["checked"].size() <= 64) {
                 const auto now = std::time(nullptr);
                 for (auto it = saved["checked"].begin(); it != saved["checked"].end(); ++it)
                     if (valid_id(it.key()) && it.value().is_number_integer() && it.value() >= 0 && it.value() <= now)
                         settings_["checked"][it.key()] = it.value();
             }
         }
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        // Do not enable network checks or overwrite unreadable preferences
+        // with the defaults when recording the next manual check.
+        settings_["automatic_checks"] = false;
+        settings_readable_ = false;
+        std::fprintf(stderr, "PE_LAUNCHER_UPDATE_SETTINGS %s\n", e.what());
+    }
     try { recover(root_); } catch (const std::exception& e) { state_->status = {{"phase", "failed"}, {"id", ""}, {"error", e.what()}}; }
 }
 Manager::~Manager() { cancel(); }
@@ -384,13 +413,25 @@ Json Manager::status(const std::string& id) const {
 bool Manager::busy() const { return state_->running.load(); }
 bool Manager::replacing() const { std::lock_guard lock(state_->mutex); return state_->status.value("phase", "") == "installing" && busy(); }
 bool Manager::automatic() const { return settings_.value("automatic_checks", true); }
-bool Manager::save_settings() { try { write_json(root_ + "/config/launcher-updates.json", settings_); return true; } catch (...) { return false; } }
+bool Manager::save_settings() {
+    if (!settings_readable_) return false;
+    try {
+        write_json(root_ + "/config/launcher-updates.json", settings_);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 bool Manager::set_automatic(bool enabled) { const auto previous = settings_; settings_["automatic_checks"] = enabled; if (save_settings()) return true; settings_ = previous; return false; }
 void Manager::poll() {
     if (busy()) return;
     std::lock_guard lock(state_->mutex);
     if (state_->status.value("record_check", false)) {
-        settings_["checked"][state_->status.at("id").get<std::string>()] = state_->status.at("checked_at");
+        auto& checked = settings_["checked"];
+        const auto id = state_->status.at("id").get<std::string>();
+        if (checked.size() >= 64 && !checked.contains(id))
+            checked.erase(std::min_element(checked.begin(), checked.end()));
+        checked[id] = state_->status.at("checked_at");
         save_settings(); state_->status.erase("record_check");
     }
 }
@@ -408,9 +449,11 @@ bool Manager::check(const std::string& id, bool automatic_check) {
             if (size > feed_limit - text.size()) return false;
             text.append(static_cast<const char*>(bytes), size); return true;
         }, s.cancel);
-        stopped(s.cancel); const auto release = choose_release(Json::parse(text), m, host);
-        std::lock_guard lock(s.mutex); s.status.update({{"phase", release.is_null() ? "current" : "available"}, {"installed_version", m.at("version")},
-            {"release", release}, {"manifest", m}, {"checked_at", now}, {"record_check", true}});
+        const auto release = choose_release(Json::parse(text), m, host);
+        std::lock_guard lock(s.mutex);
+        stopped(s.cancel);
+        s.status.update({{"phase", release.is_null() ? "current" : "available"}, {"installed_version", m.at("version")},
+                         {"release", release}, {"manifest", m}});
     });
 }
 bool Manager::download() {
@@ -442,8 +485,7 @@ bool Manager::download() {
         { std::lock_guard lock(s.mutex); s.status["phase"] = "validating"; }
         unpack(w + "/download.zip", w + "/new", id, s.cancel); validate_pack(w + "/new", release, host, m);
         require(unlink((w + "/download.zip").c_str()) == 0, "Cannot remove staged archive");
-        stopped(s.cancel);
-        std::lock_guard lock(s.mutex); s.status.update({{"phase", "ready"}, {"release", release}, {"manifest", m}});
+        s.ready(m, &release);
         staging.keep = true;
     });
 }
@@ -453,9 +495,10 @@ bool Manager::rollback(const std::string& id) {
         const auto m = manifest(root, id); const auto w = work(root, id);
         require(!exists(journal(root, id)), "Launcher needs recovery before rollback"); remove_tree(w); directories(w);
         StagingGuard staging{w};
-        std::uint64_t total = 0; unsigned count = 0; copy_tree(backup(root, id), w + "/new", s.cancel, total, count);
-        validate_pack(w + "/new", nullptr, host, m); stopped(s.cancel);
-        std::lock_guard lock(s.mutex); s.status.update({{"phase", "ready"}, {"manifest", m}, {"rollback", true}});
+        BackupCopy copy;
+        copy_tree(backup(root, id), w + "/new", s.cancel, copy);
+        validate_pack(w + "/new", nullptr, host, m);
+        s.ready(m);
         staging.keep = true;
     });
 }
@@ -475,8 +518,10 @@ bool Manager::commit() {
     });
 }
 void Manager::cancel() {
-    if (replacing()) return;
+    std::lock_guard lock(state_->mutex);
+    const auto& phase = state_->status.at("phase");
+    if (phase == "installing") return;
     state_->cancel = true;
-    if (!busy()) { std::lock_guard lock(state_->mutex); if (state_->status.value("phase", "") == "ready") state_->status["phase"] = "cancelled"; }
+    if (phase == "ready") state_->status["phase"] = "cancelled";
 }
 } // namespace pe::ui::launcher_updates

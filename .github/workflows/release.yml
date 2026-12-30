@@ -175,7 +175,7 @@ jobs:
             echo "::notice title=ccache::No snapshot to start from; this run compiles everything."
           fi
 
-      - name: Check PE storage, remote services, artwork, settings and haptics
+      - name: Check PE storage, remote services, launcher, audio and haptics
         run: bash tools/ci/check-pe.sh
 
       - name: Build and package

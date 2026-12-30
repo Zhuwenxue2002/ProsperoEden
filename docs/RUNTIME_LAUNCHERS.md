@@ -28,9 +28,11 @@ reason in the launcher picker and emit `PE_LAUNCHER_DISCOVERY` / `PE_LAUNCHER_SK
 diagnostics to stderr. Discovery changes are logged once, without per-frame log spam.
 
 The selection is saved in `/data/prosperoeden/config/launcher.json`. Pack-specific UI
-state is saved in `/data/prosperoeden/config/launcher-state/<id>.json`. The emulator's
-profiles, preferences, game files, saves and remote-source configuration keep their
-existing locations. No games or keys belong in a launcher pack.
+state is saved in `/data/prosperoeden/config/launcher-state/<id>.json`. A successful
+`state.save` updates both the file and the value returned by `host.query("state")`.
+Switching launchers leaves an unreadable state file intact unless the pack explicitly saves new state.
+The emulator's profiles, preferences, game files, saves and remote-source configuration
+keep their existing locations. No games or keys belong in a launcher pack.
 
 To recover without a working pack, create the empty file
 `/data/prosperoeden/config/force-builtin-launcher`. Remove it when recovery is complete.

@@ -27,9 +27,30 @@ sources=(
 # Each source has a distinct basename. Keep the JSON-heavy compilations
 # bounded even on runners with many cores.
 jobs=${JOBS:-$(nproc)}
-printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$((jobs > 4 ? 4 : jobs))" \
-    ccache c++ -c -std=c++20 -pthread -Wall -Wextra -Werror -I"$root/headless" -I"${json%/*}" \
-    -I"$root/headless/prosperoeden" -isystem "$root/third_party" -isystem "$root/third_party/miniz"
+parallel=$((jobs > 4 ? 4 : jobs))
+flags=(-std=c++20 -pthread -Wall -Wextra -Werror -I"$root/headless" -I"${json%/*}"
+       -I"$root/headless/prosperoeden" -isystem "$root/third_party" -isystem "$root/third_party/miniz")
+printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$parallel" ccache c++ -c "${flags[@]}"
 c++ -pthread ./*.o -lcrypto -o check-pe
+
+# The directory check above mocks the console's getdents. Link the updater
+# separately so its recovery tests enumerate real temporary directories.
+mkdir launcher
+cd launcher
+lua="$root/third_party/lua"
+lua_sources=()
+for file in "$lua"/*.c; do
+    case ${file##*/} in
+        lua.c|luac.c|linit.c|liolib.c|loslib.c|loadlib.c|ldblib.c) continue ;;
+    esac
+    lua_sources+=("$file")
+done
+printf '%s\0' "${lua_sources[@]}" | xargs -0 -n 1 -P "$parallel" \
+    ccache c++ -x c++ -std=c++20 -w -include "$lua/runtime_api.hpp" -c
+printf '%s\0' "$root/tools/ci/check-launcher-updates.cpp" "$root/headless/prosperoeden/pe/ui/launcher_updates.cpp" |
+    xargs -0 -n 1 -P "$parallel" ccache c++ -c "${flags[@]}" -I"$lua"
+c++ -pthread ./*.o ../miniz*.o -lcrypto -o check-launcher
+cd "$work"
 ccache --show-stats
 ./check-pe
+./launcher/check-launcher

@@ -16,6 +16,8 @@ The host checks the selected external launcher after five seconds in the fronten
 
 The update screen shows the installed version, offered version, a short release-note preview, download progress and failure messages. After updating an active pack, the host reloads it. If its initialization fails, the previous version is restored and reloaded once. A second failure leaves the built-in interface available rather than entering a retry loop. A pack that fails later during an ordinary callback follows the existing built-in fallback behavior; manual rollback remains available.
 
+If the updater cannot read its existing preferences, it pauses automatic checks and preserves the file. Manual checks remain available. Repair or move the damaged `config/launcher-updates.json` and reopen the launcher to resume saving preferences.
+
 ## Pack manifest
 
 Add a numeric version and an HTTPS feed URL to `manifest.json`:

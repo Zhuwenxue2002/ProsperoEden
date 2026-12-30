@@ -6,20 +6,15 @@
 #include "pe/ui/runtime_catalog.hpp"
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
+#include "pe/ui/runtime_lua.hpp"
 #include "pe/ui/launch_commit.hpp"
 #include "pe/ui/launch_sync.hpp"
 #include "pe/audio/wav.hpp"
 #include "../../../storage_io.h"
 #include "pe/core/log.hpp"
-extern "C" {
-#include "lua.h"
-#include "lauxlib.h"
-#include "lualib.h"
-}
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <future>
@@ -37,9 +32,7 @@ using launcher_updates::kApiMajor;
 using launcher_updates::kApiMinor;
 using launcher_updates::kHostContract;
 constexpr std::size_t kImageBytes = 96 * 1024 * 1024;
-constexpr std::size_t kScriptBytes = 2 * 1024 * 1024;
 constexpr std::size_t kStateBytes = 128 * 1024;
-constexpr std::size_t kVmBytes = 16 * 1024 * 1024;
 constexpr int kInstructions = 300000;
 constexpr int kHookInterval = 1000;
 const std::set<std::string> kCapabilities{"draw.atlas.v1", "actions.launch.v1", "audio.named-events.v1", "loading.scene.v1", "state.v1", "updates.launcher-packs.v1", "updates.launcher-packs.view.v1"};
@@ -129,7 +122,7 @@ struct RuntimeLauncher::Impl {
         Json manifest, state = Json::object();
         lua_State* lua{};
         int module = LUA_NOREF, instructions{};
-        std::size_t memory{};
+        LuaMemory memory;
         bool live{};
         std::map<std::string, std::uint32_t> textures;
         gfx::Font font; std::uint32_t font_texture{};
@@ -238,12 +231,6 @@ struct RuntimeLauncher::Impl {
         const auto report = "PE_LAUNCHER_DISCOVERY root=" + root + " found=" + std::to_string(installed.size()) +
                             " error=" + discovery_error + "\n" + details + "PE_LAUNCHER_INSTALLED " + Json(installed).dump() + "\n";
         if (report != discovery_report) { std::fputs(report.c_str(), stderr); discovery_report = report; }
-    }
-    static void* allocate(void* ud, void* ptr, std::size_t old_size, std::size_t new_size) {
-        auto& p = *static_cast<Pack*>(ud); if (!ptr) old_size = 0;
-        if (!new_size) { std::free(ptr); p.memory -= old_size; return nullptr; }
-        if (new_size > kVmBytes || p.memory - old_size > kVmBytes - new_size) return nullptr;
-        void* result = std::realloc(ptr, new_size); if (result) p.memory = p.memory - old_size + new_size; return result;
     }
     static void hook(lua_State* lua, lua_Debug*) {
         auto* p = *static_cast<Pack**>(lua_getextraspace(lua));
@@ -362,12 +349,12 @@ struct RuntimeLauncher::Impl {
     }
 
     void load_script(Pack& p) {
-        p.lua = lua_newstate(allocate, &p);
+        p.lua = lua_newstate(LuaMemory::resize, &p.memory);
         if (!p.lua) throw std::runtime_error("Cannot create launcher runtime");
         *static_cast<Pack**>(lua_getextraspace(p.lua)) = &p;
         register_api(p);
         std::string script;
-        if (!Eden::Storage::ReadAsset(pack_path(p.folder, p.manifest.at("entry")), script, kScriptBytes))
+        if (!Eden::Storage::ReadAsset(pack_path(p.folder, p.manifest.at("entry")), script, LuaMemory::script_bytes))
             throw std::runtime_error("Cannot read launcher script");
         begin_script(p);
         const int loaded = luaL_loadbufferx(p.lua, script.data(), script.size(), "launcher", "t");

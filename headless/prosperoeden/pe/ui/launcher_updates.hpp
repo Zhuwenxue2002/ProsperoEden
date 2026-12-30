@@ -57,6 +57,7 @@ private:
     Host host_;
     Fetch fetch_;
     Json settings_;
+    bool settings_readable_ = true;
     bool save_settings();
     bool start(const std::string& id, const std::string& phase,
                std::function<void(State&)> work);

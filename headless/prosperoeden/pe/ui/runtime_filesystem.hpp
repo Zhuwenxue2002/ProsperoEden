@@ -37,13 +37,19 @@ public:
             if (error) throw std::system_error(error, std::generic_category(), "Cannot inspect " + path);
             throw std::runtime_error("Unsupported resource type: " + path);
         }
+        directory_ = S_ISDIR(info.st_mode);
+        size_ = info.st_size;
     }
     ~Descriptor() { if (fd_ >= 0) close(fd_); }
     Descriptor(const Descriptor&) = delete;
     Descriptor& operator=(const Descriptor&) = delete;
     int get() const { return fd_; }
+    bool directory() const { return directory_; }
+    off_t size() const { return size_; }
 private:
     int fd_;
+    bool directory_;
+    off_t size_;
 };
 
 inline void check(const std::string& path, Kind kind) { Descriptor resource(path, kind); }
