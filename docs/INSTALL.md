@@ -88,6 +88,17 @@ If the download or the unpacking fails, the dialog says why and offers **Try aga
 
 ## Going back to the previous version
 
+If an update reports that recovery is needed, close ProsperoEden and keep a copy
+of the folder named in the notification. Under `<drive>/self-update/PPSA99008/`,
+`backup/` holds files from the old installation and `staged/` holds replacement
+files. After a failed rollback, the backup may contain only the files that
+could not be restored. Restore those files over the installation, or reinstall
+the matching release from its ZIP. After verifying the installation, move the
+work folder aside. A new update will leave a remaining backup untouched.
+
+If the app updated successfully but could not save the previous version in its
+usual location, use the backup path shown in the notification instead.
+
 When ProsperoEden updates itself, the files of the version it replaces are kept in `/data/prosperoeden/previous-version/PPSA99008-backup`, until the next update replaces them in turn. If a new version misbehaves, you can put the previous one back:
 
 1. Close ProsperoEden.

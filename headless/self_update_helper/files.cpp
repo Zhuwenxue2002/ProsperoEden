@@ -146,7 +146,7 @@ bool read_small(const std::string &path, std::size_t limit, std::string &body)
     return ok;
 }
 
-bool copy_file(const std::string &from, const std::string &to)
+static bool copy_file(const std::string &from, const std::string &to, std::vector<char> &buffer)
 {
     const int source = open(from.c_str(), O_RDONLY | O_NOFOLLOW);
     struct stat info
@@ -162,7 +162,6 @@ bool copy_file(const std::string &from, const std::string &to)
     unlink(temporary.c_str());
     const int target = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
     bool ok = target >= 0;
-    std::vector<char> buffer(256 * 1024);
     while (ok)
     {
         const auto count = read(source, buffer.data(), buffer.size());
@@ -195,6 +194,12 @@ bool copy_file(const std::string &from, const std::string &to)
     return ok;
 }
 
+bool copy_file(const std::string &from, const std::string &to)
+{
+    std::vector<char> buffer(256 * 1024);
+    return copy_file(from, to, buffer);
+}
+
 bool list_files(const std::string &folder, std::size_t limit, std::vector<std::string> &names)
 {
     std::unique_ptr<DIR, decltype(&closedir)> directory(opendir(folder.c_str()), closedir);
@@ -215,14 +220,8 @@ bool list_files(const std::string &folder, std::size_t limit, std::vector<std::s
     }
 }
 
-bool move_tree(const std::string &from, const std::string &to)
+static bool copy_tree(const std::string &from, const std::string &to)
 {
-    if (kind(from) != Kind::directory || kind(to) != Kind::absent)
-        return false;
-    if (rename(from.c_str(), to.c_str()) == 0)
-        return true;
-    if (errno != EXDEV)
-        return false;
     // Another drive: copy. collect() lists a folder after what it holds, so the folders are
     // made in the other order.
     std::vector<std::string> files, folders;
@@ -240,19 +239,51 @@ bool move_tree(const std::string &from, const std::string &to)
         const std::string made = to + folder->substr(from.size());
         ok = mkdir(made.c_str(), 0755) == 0 && chmod(made.c_str(), mode_of(*folder, 0755)) == 0;
     }
+    std::vector<char> buffer(256 * 1024);
     for (std::size_t i = 0; ok && i < files.size(); ++i)
     {
-        if (kind(files[i]) != Kind::file)
+        const Kind type = kind(files[i]);
+        if (type == Kind::other)
             continue; // a link or a special file: not followed, not kept
         const std::string copy = to + files[i].substr(from.size());
-        ok = copy_file(files[i], copy) && chmod(copy.c_str(), mode_of(files[i], 0644)) == 0;
+        ok = type == Kind::file && copy_file(files[i], copy, buffer) &&
+             chmod(copy.c_str(), mode_of(files[i], 0644)) == 0;
     }
-    if (!ok)
+    return ok && sync_directory(to);
+}
+
+bool keep_previous(const std::string &from, const std::string &to)
+{
+    if (kind(from) != Kind::directory)
+        return false;
+    const std::string older = to + ".old";
+    const Kind current = kind(to);
+    if (current == Kind::directory)
     {
-        (void)remove_tree(to);
+        if (!remove_tree(older) || rename(to.c_str(), older.c_str()) != 0)
+            return false;
+    }
+    else if (current != Kind::absent)
+        return false;
+
+    bool saved = rename(from.c_str(), to.c_str()) == 0;
+    if (!saved && errno == EXDEV)
+    {
+        // An external drive needs a copy. Keep the original until the
+        // caller cleans up, and never expose a half-filled backup.
+        const std::string incoming = to + ".copying";
+        saved = remove_tree(incoming) && copy_tree(from, incoming) &&
+                rename(incoming.c_str(), to.c_str()) == 0;
+        if (!saved)
+            (void)remove_tree(incoming);
+    }
+    if (!saved)
+    {
+        if (kind(older) == Kind::directory)
+            (void)rename(older.c_str(), to.c_str());
         return false;
     }
-    (void)remove_tree(from);
+    (void)remove_tree(older);
     return true;
 }
 

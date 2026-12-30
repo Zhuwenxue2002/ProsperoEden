@@ -328,18 +328,22 @@ int update_check_json_uint(const char *json, size_t length, const char *key, uns
     *out = result; return 1;
 }
 
-int update_check_json_array_string(const char *json, size_t length, size_t index, char *out, size_t size)
+int update_check_json_capabilities(const char *json, size_t length,
+                                    void (*visit)(void *, const char *), void *context)
 {
     json_cursor c;
-    size_t at = 0;
-    int found = 0;
-    if (!json || !out || !size) return -1;
-    c.at = json; c.end = json + length; json_skip_space(&c);
+    size_t count = 0;
+    if (!json || !visit) return -1;
+    c.at = json;
+    c.end = json + length;
+    json_skip_space(&c);
     if (c.at == c.end || *c.at++ != '[') return -1;
     json_skip_space(&c);
-    while (c.at < c.end && *c.at != ']') {
-        if (!json_string(&c, at == index ? out : NULL, at == index ? size : 0)) return -1;
-        if (at++ == index) found = 1;
+    while (c.at < c.end && *c.at != ']')
+    {
+        char name[128];
+        if (++count > 64 || !json_string(&c, name, sizeof(name))) return -1;
+        visit(context, name);
         json_skip_space(&c);
         if (c.at < c.end && *c.at == ']') break;
         if (c.at == c.end || *c.at++ != ',') return -1;
@@ -347,7 +351,8 @@ int update_check_json_array_string(const char *json, size_t length, size_t index
         if (c.at == c.end || *c.at == ']') return -1;
     }
     if (c.at == c.end || *c.at++ != ']') return -1;
-    json_skip_space(&c); return c.at == c.end ? found : -1;
+    json_skip_space(&c);
+    return c.at == c.end ? 1 : -1;
 }
 
 int update_check_json_string(const char *json, size_t length, const char *key, char *out,

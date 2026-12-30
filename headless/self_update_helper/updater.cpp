@@ -23,6 +23,8 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <set>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -184,29 +186,6 @@ bool same_filesystem(const std::string &first, const std::string &second)
     return stat(first.c_str(), &a) == 0 && stat(second.c_str(), &b) == 0 && a.st_dev == b.st_dev;
 }
 
-// The console starts an app only if its files can be read and run by everyone, which is how an
-// app copied to the console arrives (mode 0777, owner and group 0). Unpacked files are made
-// the same; with any other mode the console answers "Can't start the game or app" (found on a
-// console: process creation fails with EACCES).
-bool open_permissions(const std::string &path, unsigned depth = 0)
-{
-    const Kind what = kind(path);
-    if ((what != Kind::directory && what != Kind::file) || depth > 32)
-        return false;
-    if (chmod(path.c_str(), 0777) != 0)
-        return false;
-    (void)chown(path.c_str(), 0, 0); // best effort: the mode is what decides
-    if (what == Kind::file)
-        return true;
-    std::vector<std::string> names;
-    if (!list_entries(path, kArchiveEntries, names))
-        return false;
-    for (const auto &name : names)
-        if (!open_permissions(path + "/" + name, depth + 1))
-            return false;
-    return true;
-}
-
 // ShadowMountPlus copies an app's sce_sys once, when it first registers the
 // title. After an update those copies are brought up to date here. Best effort.
 void refresh_registered(const Environment &environment, const std::string &title,
@@ -238,7 +217,7 @@ struct Session
     {
     }
     std::mutex output;
-    std::atomic<bool> cancelled{false}, apply{false}, closed{false}, unpacking{false};
+    std::atomic<bool> cancelled{false}, apply{false}, unpacking{false};
     std::atomic<std::uint64_t> written{0};
     std::uint64_t to_unpack = 0;
 
@@ -314,7 +293,6 @@ void *listen(void *argument)
     // The app closing the connection before "apply" is a cancel; after it, it is the app leaving.
     if (!session.apply.load())
         session.cancelled = true;
-    session.closed = true;
     return nullptr;
 }
 
@@ -455,107 +433,154 @@ int title_running(const std::string &sandboxes, const std::string &title)
     return kind(sandboxes + "/" + title + "_000") == Kind::absent ? -1 : 1;
 }
 
-bool launcher_update_compatible(const std::string& data_root, const std::string& staged, std::string& reason)
+namespace
 {
-    if(data_root.empty()) return true;
-    std::string selection;
-    if(!read_small(data_root+"/config/launcher.json",65536,selection)) return true;
-    char id[64]{};
-    if(update_check_json_string(selection.data(),selection.size(),"selected",id,sizeof(id))!=1 || std::string{id}=="builtin") return true;
-    const std::string selected=id;
-    if(selected.empty() || selected.size()>48 || !std::all_of(selected.begin(),selected.end(),[](char c){return (c>='a' && c<='z') || (c>='0' && c<='9') || c=='-';})) { reason="Invalid selected launcher";return false; }
-    std::string manifest,descriptor;
-    char contract[80]{},supports[512]{};
-    if(!read_small(data_root+"/launchers/"+selected+"/manifest.json",65536,manifest) ||
-       update_check_json_string(manifest.data(),manifest.size(),"host_contract",contract,sizeof(contract))!=1 ||
-       !read_small(staged+"/launcher-runtime.json",65536,descriptor) ||
-       update_check_json_string(descriptor.data(),descriptor.size(),"supports",supports,sizeof(supports))!=1) {
-        reason="This release cannot preserve the selected launcher. Select the built-in launcher before updating.";return false;
-    }
-    // Sharing a contract name does not imply support for every additive API/capability.
-    const auto fail_api=[&] { reason="The selected launcher needs APIs or capabilities missing from this release. Select the built-in launcher before updating.";return false; };
-    const char* api=nullptr; std::size_t api_size=0;
-    const int has_api=update_check_json_value(manifest.data(),manifest.size(),"api",&api,&api_size);
-    if(has_api<0) return fail_api();
-    if(has_api==1) {
-        unsigned major=0,minor=0,host_major=0,host_minor=0;
-        const int has_minor=update_check_json_uint(api,api_size,"min_minor",&minor);
-        if(update_check_json_uint(api,api_size,"major",&major)!=1 || has_minor<0 ||
-           update_check_json_uint(descriptor.data(),descriptor.size(),"api_major",&host_major)!=1 ||
-           update_check_json_uint(descriptor.data(),descriptor.size(),"api_minor",&host_minor)!=1 ||
-           major!=host_major || minor>host_minor) return fail_api();
-    }
-    const char* required=nullptr; std::size_t required_size=0;
-    const int has_required=update_check_json_value(manifest.data(),manifest.size(),"required_capabilities",&required,&required_size);
-    if(has_required<0) return fail_api();
-    if(has_required==1) {
-        const char* available=nullptr; std::size_t available_size=0;
-        const int has_available=update_check_json_value(descriptor.data(),descriptor.size(),"capabilities",&available,&available_size);
-        for(std::size_t index=0;index<=64;++index) {
-            char capability[128]{};
-            const int found=update_check_json_array_string(required,required_size,index,capability,sizeof(capability));
-            if(found==0) break;
-            if(found<0 || index==64 || has_available!=1) return fail_api();
-            bool supported=false;
-            for(std::size_t item=0;item<=64;++item) {
-                char candidate[128]{};
-                const int present=update_check_json_array_string(available,available_size,item,candidate,sizeof(candidate));
-                if(present==0) break;
-                if(present<0 || item==64) return fail_api();
-                if(std::string{candidate}==capability) supported=true;
-            }
-            if(!supported) return fail_api();
-        }
-    }
-    const std::string supported=supports;
-    for(std::size_t at=0;at<=supported.size();) {
-        const auto end=supported.find(',',at);
-        if(supported.substr(at,end==supported.npos?supported.size()-at:end-at)==contract) return true;
-        if(end==supported.npos) break;at=end+1;
-    }
-    reason="The selected launcher needs a different runtime contract. Select the built-in launcher before updating.";return false;
+using Capabilities = std::set<std::string>;
+
+bool read_capabilities(const std::string &json, const char *key, Capabilities &out)
+{
+    const char *array = nullptr;
+    std::size_t size = 0;
+    const int found = update_check_json_value(json.data(), json.size(), key, &array, &size);
+    if (found != 1)
+        return found == 0;
+    const auto add = [](void *context, const char *name)
+    {
+        static_cast<Capabilities *>(context)->emplace(name);
+    };
+    return update_check_json_capabilities(array, size, add, &out) == 1;
 }
 
-bool swap_entries(const std::string &target, const std::string &staged, const std::string &backup)
+bool supports_api(const std::string &manifest, const std::string &descriptor)
 {
-    std::vector<std::string> present, new_names;
-    if (!list_entries(target, kChildren, present) ||
-        !list_entries(staged, kChildren, new_names) || new_names.empty() ||
-        mkdir(backup.c_str(), 0755) != 0)
+    const char *api = nullptr;
+    std::size_t api_size = 0;
+    const int found = update_check_json_value(manifest.data(), manifest.size(), "api", &api, &api_size);
+    if (found < 0)
         return false;
-    // ProsperoEden: only the entries the release replaces are moved aside (and deleted with the
-    // work folder). Whatever else the folder holds is the player's (language.txt, the earlier
-    // versions' assets/ with keys, firmware and games) and stays where it is.
-    std::vector<std::string> old_names;
-    for (const auto &name : present)
-        if (std::find(new_names.begin(), new_names.end(), name) != new_names.end())
-            old_names.push_back(name);
-    std::size_t moved = 0, placed = 0;
-    bool ok = true;
-    for (; ok && moved < old_names.size(); ++moved)
-        ok = rename((target + "/" + old_names[moved]).c_str(),
-                    (backup + "/" + old_names[moved]).c_str()) == 0;
-    if (!ok)
-        --moved; // the one that failed was not moved
-    for (; ok && placed < new_names.size(); ++placed)
-        ok = rename((staged + "/" + new_names[placed]).c_str(),
-                    (target + "/" + new_names[placed]).c_str()) == 0;
-    if (!ok && placed)
-        --placed;
-    if (ok)
+    if (found == 1)
     {
-        (void)sync_directory(target);
-        return true;
+        unsigned major = 0, minor = 0, host_major = 0, host_minor = 0;
+        if (update_check_json_uint(api, api_size, "major", &major) != 1 ||
+            update_check_json_uint(api, api_size, "min_minor", &minor) < 0 ||
+            update_check_json_uint(descriptor.data(), descriptor.size(), "api_major", &host_major) != 1 ||
+            update_check_json_uint(descriptor.data(), descriptor.size(), "api_minor", &host_minor) != 1 ||
+            major != host_major || minor > host_minor)
+            return false;
     }
-    // Back to how it was: the new entries return to staged, the old ones to target.
-    for (std::size_t i = 0; i < placed; ++i)
-        (void)rename((target + "/" + new_names[i]).c_str(), (staged + "/" + new_names[i]).c_str());
-    for (std::size_t i = 0; i < moved; ++i)
-        (void)rename((backup + "/" + old_names[i]).c_str(), (target + "/" + old_names[i]).c_str());
-    (void)rmdir(backup.c_str());
-    (void)sync_directory(target);
+    Capabilities required, available;
+    if (!read_capabilities(manifest, "required_capabilities", required))
+        return false;
+    return required.empty() ||
+           (read_capabilities(descriptor, "capabilities", available) &&
+            std::includes(available.begin(), available.end(), required.begin(), required.end()));
+}
+bool launcher_update_compatible(const std::string &data_root, const std::string &staged,
+                                std::string &reason)
+{
+    if (data_root.empty())
+        return true;
+    const auto config = data_root + "/config/launcher.json";
+    if (kind(config) == Kind::absent)
+        return true;
+    std::string selection;
+    char id[64]{};
+    const char *raw = nullptr;
+    std::size_t size = 0;
+    if (!read_small(config, kParam, selection) ||
+        update_check_json_value(selection.data(), selection.size(), "selected", &raw, &size) != 1 ||
+        update_check_json_string(selection.data(), selection.size(), "selected", id, sizeof(id)) != 1)
+    {
+        reason = "Cannot read the selected launcher. Select a launcher before updating.";
+        return false;
+    }
+    const std::string selected = id;
+    if (selected == "builtin")
+        return true;
+    if (selected.empty() || selected.size() > 48 ||
+        selected.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != selected.npos)
+    {
+        reason = "Invalid selected launcher";
+        return false;
+    }
+    std::string manifest, descriptor;
+    char contract[80]{}, supports[512]{};
+    if (!read_small(data_root + "/launchers/" + selected + "/manifest.json", kParam, manifest) ||
+        update_check_json_string(manifest.data(), manifest.size(), "host_contract", contract, sizeof(contract)) != 1 ||
+        !contract[0] || !read_small(staged + "/launcher-runtime.json", kParam, descriptor) ||
+        update_check_json_string(descriptor.data(), descriptor.size(), "supports", supports, sizeof(supports)) != 1)
+    {
+        reason = "This release cannot preserve the selected launcher. Select the built-in launcher before updating.";
+        return false;
+    }
+    if (!supports_api(manifest, descriptor))
+    {
+        reason = "The selected launcher needs APIs or capabilities missing from this release. "
+                 "Select the built-in launcher before updating.";
+        return false;
+    }
+    std::string_view supported(supports);
+    while (!supported.empty())
+    {
+        const auto end = supported.find(',');
+        if (supported.substr(0, end) == contract)
+            return true;
+        if (end == supported.npos)
+            break;
+        supported.remove_prefix(end + 1);
+    }
+    reason = "The selected launcher needs a different runtime contract. Select the built-in launcher before updating.";
     return false;
 }
+
+enum class SwapResult { installed, unchanged, incomplete };
+
+SwapResult swap_entries(const std::string &target, const std::string &staged, const std::string &backup)
+{
+    std::vector<std::string> new_names;
+    if (kind(target) != Kind::directory || !list_entries(staged, kChildren, new_names) ||
+        new_names.empty())
+        return SwapResult::unchanged;
+    // Only replace release entries. A player's other files, including assets/
+    // from earlier versions, stay in place regardless of directory size.
+    std::vector<std::string> old_names;
+    for (const auto &name : new_names)
+    {
+        const auto existing = kind(target + "/" + name);
+        if (existing == Kind::unknown)
+            return SwapResult::unchanged;
+        if (existing != Kind::absent)
+            old_names.push_back(name);
+    }
+    if (mkdir(backup.c_str(), 0755) != 0)
+        return SwapResult::unchanged;
+    const auto move = [](const std::string &from, const std::string &to, const std::string &name)
+    {
+        return rename((from + "/" + name).c_str(), (to + "/" + name).c_str()) == 0;
+    };
+    std::size_t moved = 0, placed = 0;
+    while (moved < old_names.size() && move(target, backup, old_names[moved]))
+        ++moved;
+    if (moved == old_names.size() && sync_directory(backup))
+    {
+        while (placed < new_names.size() && move(staged, target, new_names[placed]))
+            ++placed;
+        if (placed == new_names.size() && sync_directory(target))
+            return SwapResult::installed;
+    }
+
+    // Try every restore even if one fails. Keep both trees if the rollback
+    // could not finish, including when the drive became unavailable.
+    bool restored = true;
+    while (placed)
+        if (!move(target, staged, new_names[--placed]))
+            restored = false;
+    while (moved)
+        if (!move(backup, target, old_names[--moved]))
+            restored = false;
+    return sync_directory(target) && restored ? SwapResult::unchanged : SwapResult::incomplete;
+}
+} // namespace
 
 int run(const Environment &environment, const Io &io)
 {
@@ -624,14 +649,28 @@ int run(const Environment &environment, const Io &io)
     }
     const std::string base = drive + "/self-update", work = base + "/" + title;
     const std::string archive = work + "/update.zip", staged = work + "/staged";
+    const std::string backup = work + "/backup";
+    // A previous interrupted replacement may have left the only copy of
+    // some installed files here. Never treat that as a partial download.
+    if (!make_directory(base))
+    {
+        session.say("fail The update's work folder couldn't be made\n");
+        return 1;
+    }
+    const auto existing = kind(work);
+    if (existing != Kind::absent &&
+        (existing != Kind::directory || kind(backup) != Kind::absent))
+    {
+        session.say("fail Check the previous update files in " + work + " before updating\n");
+        return 1;
+    }
     const auto clean = [&]
     {
         (void)remove_tree(work);
         (void)rmdir(base.c_str());
     };
     std::uint64_t free_bytes = 0;
-    if (!remove_tree(work) || !make_directory(base) || !make_directory(work) ||
-        !same_filesystem(target, work))
+    if (!remove_tree(work) || !make_directory(work) || !same_filesystem(target, work))
     {
         clean();
         session.say("fail The update's work folder couldn't be made\n");
@@ -680,33 +719,37 @@ int run(const Environment &environment, const Io &io)
         return 1;
     };
 
-    ArchiveInfo info;
-    if (!inspect_archive(archive, title, info, error))
-        return fail(error);
-    if (environment.space && environment.space(work, free_bytes) &&
-        free_bytes < info.unpacked + kUnpackMargin)
-        return fail("There isn't enough free space to unpack the update");
-    session.to_unpack = info.unpacked;
-    session.unpacking = true;
     pthread_t reporter{};
-    const bool reporting = pthread_create(&reporter, nullptr, report, &session) == 0;
-    const bool unpacked =
-        extract_archive(archive, title, staged, session.cancelled, session.written, error);
+    bool reporting = false;
+    const auto prepare = [&](std::uint64_t unpacked)
+    {
+        if (environment.space && environment.space(work, free_bytes) &&
+            (free_bytes < kUnpackMargin || unpacked > free_bytes - kUnpackMargin))
+        {
+            error = "There isn't enough free space to unpack the update";
+            return false;
+        }
+        session.to_unpack = unpacked;
+        session.unpacking = true;
+        reporting = pthread_create(&reporter, nullptr, report, &session) == 0;
+        return true;
+    };
+    const bool unpacked = extract_archive(archive, title, staged, session.cancelled,
+                                          session.written, error, prepare);
     session.unpacking = false;
     if (reporting)
         pthread_join(reporter, nullptr);
     if (!unpacked)
         return fail(error.empty() ? "The update could not be unpacked" : error);
     (void)unlink(archive.c_str());
-    if (!open_permissions(staged))
-        return fail("The update's files could not be prepared");
 
     std::string staged_title, staged_version;
     if (!read_param(staged, staged_title, staged_version) || staged_title != title ||
         staged_version != available)
         return fail("The download isn't the version the catalog lists");
-    if(!launcher_update_compatible(environment.launcher_data,staged,error)) return fail(error);
-    session.say("p " + std::to_string(info.unpacked) + " " + std::to_string(info.unpacked) + "\n");
+    if (!launcher_update_compatible(environment.launcher_data, staged, error))
+        return fail(error);
+    session.say("p " + std::to_string(session.to_unpack) + " " + std::to_string(session.to_unpack) + "\n");
     if (!session.say("staged\n"))
     {
         clean();
@@ -722,7 +765,8 @@ int run(const Environment &environment, const Io &io)
         }
         session.sleep(50);
     }
-    if(!launcher_update_compatible(environment.launcher_data,staged,error)) return fail(error);
+    if (!launcher_update_compatible(environment.launcher_data, staged, error))
+        return fail(error);
     session.say("applying\n");
 
     // Only a closed app is touched. Unknown counts as running.
@@ -742,7 +786,15 @@ int run(const Environment &environment, const Io &io)
     }
     session.sleep(environment.settle_ms);
 
-    if (!swap_entries(target, staged, work + "/backup"))
+    const auto result = swap_entries(target, staged, backup);
+    if (result == SwapResult::incomplete)
+    {
+        session.log("incomplete rollback; recovery files retained in " + work);
+        if (environment.notify)
+            environment.notify(name + " needs recovery. Check the files in " + work + ".");
+        return 1;
+    }
+    if (result == SwapResult::unchanged)
     {
         clean();
         session.log("the files could not be replaced; the app is as it was");
@@ -756,11 +808,15 @@ int run(const Environment &environment, const Io &io)
     if (!environment.previous.empty())
     {
         const std::string kept = environment.previous + "/" + title + "-backup";
-        if (make_directory(environment.previous) && remove_tree(kept) &&
-            move_tree(work + "/backup", kept))
+        if (make_directory(environment.previous) && keep_previous(backup, kept))
             session.log("version " + installed + " is kept in " + kept);
         else
-            session.log("version " + installed + " could not be kept in " + kept);
+        {
+            session.log("version " + installed + " remains in " + backup);
+            if (environment.notify)
+                environment.notify(name + " was updated to " + label + ". Backup retained in " + backup + ".");
+            return 0;
+        }
     }
     clean();
     session.log("updated " + title + " to " + available);

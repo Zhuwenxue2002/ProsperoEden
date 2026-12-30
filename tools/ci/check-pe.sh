@@ -51,6 +51,17 @@ printf '%s\0' "$root/tools/ci/check-launcher-updates.cpp" "$root/headless/prospe
     xargs -0 -n 1 -P "$parallel" ccache c++ -c "${flags[@]}" -I"$lua"
 c++ -pthread ./*.o ../miniz*.o -lcrypto -o check-launcher
 cd "$work"
+mkdir application
+cd application
+for file in "$root"/headless/update_check/{self_update_sha256,update_check}.c; do
+    ccache clang-18 -std=c11 -Wall -Wextra -Werror -DUPDATE_CHECK_NO_NETWORK -c "$file"
+done
+printf '%s\0' "$root/tools/ci/check-self-update.cpp" "$root"/headless/self_update_helper/{archive,files,updater}.cpp |
+    xargs -0 -n 1 -P "$parallel" ccache clang++-18 -c "${flags[@]}" -I"$root/headless/update_check" \
+        -fno-exceptions -fno-rtti
+clang++-18 -pthread ./*.o ../miniz*.o -Wl,--wrap=rename -o check-application
+cd "$work"
 ccache --show-stats
 ./check-pe
 ./launcher/check-launcher
+./application/check-application

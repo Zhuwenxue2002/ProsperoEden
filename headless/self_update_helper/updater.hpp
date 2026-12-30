@@ -57,13 +57,6 @@ std::string drive_root(const std::vector<std::string> &drives, const std::string
 // 1: running, 0: not, -1: unknown.
 int title_running(const std::string &sandboxes, const std::string &title);
 
-// Puts every top-level entry of staged in target's place, moving target's own
-// entries to backup first. On failure target is as it was. Both folders must be
-// on target's filesystem; backup must not exist.
-bool launcher_update_compatible(const std::string& data_root, const std::string& staged, std::string& reason);
-
-bool swap_entries(const std::string &target, const std::string &staged, const std::string &backup);
-
 // One whole conversation (kit/self_update_protocol.h). 0: the app was updated.
 int run(const Environment &environment, const Io &io);
 } // namespace self_update

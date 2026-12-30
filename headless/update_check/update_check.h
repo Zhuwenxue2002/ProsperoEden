@@ -115,8 +115,11 @@ extern "C"
     int update_check_json_value(const char *json, size_t length, const char *key,
                                 const char **value, size_t *value_length);
     int update_check_json_uint(const char *json, size_t length, const char *key, unsigned *out);
-    int update_check_json_array_string(const char *json, size_t length, size_t index,
-                                       char *out, size_t size);
+    /* Visit up to 64 launcher capability names in a single pass. Each name
+     * must fit in 128 bytes with its terminator and lives only during visit.
+     * 1: valid array, -1: malformed or over the limits. */
+    int update_check_json_capabilities(const char *json, size_t length,
+                                        void (*visit)(void *, const char *), void *context);
 
     /* Decides from an app's API file and the installed content version. Never fails: every
      * problem is a result with state UPDATE_CHECK_UNKNOWN and a reason. */

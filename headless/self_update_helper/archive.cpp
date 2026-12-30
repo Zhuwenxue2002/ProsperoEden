@@ -12,7 +12,6 @@
 #include <limits>
 #include <mutex>
 #include <pthread.h>
-#include <time.h>
 #include <set>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -22,13 +21,15 @@ namespace self_update
 {
 namespace
 {
+constexpr std::size_t kArchiveEntries = 100000;
+constexpr std::size_t kArchivePath = 512;
 constexpr std::size_t kMemoryBudget = 64u << 20;
 constexpr std::size_t kBlockHeader = 16;
 
 struct Entry
 {
     mz_uint index = 0;
-    std::string relative; // Below the title's folder; empty for the folder itself.
+    std::string relative; // Below the title's folder.
     bool directory = false;
     std::uint64_t size = 0;
 };
@@ -73,6 +74,14 @@ void budget_free(void *opaque, void *address)
     std::free(block);
 }
 
+// Each miniz reader uses positional reads on the same open file. Keep
+// inspecting and unpacking tied to the very same file even if its name moves.
+struct Input
+{
+    int descriptor;
+    ~Input() { if (descriptor >= 0) close(descriptor); }
+};
+
 class Reader
 {
   public:
@@ -83,12 +92,10 @@ class Reader
     {
         if (open_)
             mz_zip_reader_end(&zip_);
-        if (descriptor_ >= 0)
-            close(descriptor_);
     }
-    bool open(const std::string &path)
+    bool open(int descriptor)
     {
-        descriptor_ = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+        descriptor_ = descriptor;
         struct stat info
         {
         };
@@ -134,6 +141,8 @@ class Reader
 
 bool clean_relative(std::string_view path)
 {
+    if (path.ends_with('/'))
+        return false;
     while (!path.empty())
     {
         const auto slash = path.find('/');
@@ -147,7 +156,7 @@ bool clean_relative(std::string_view path)
     return true;
 }
 
-bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, ArchiveInfo &info,
+bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, std::uint64_t &unpacked,
           std::string &error)
 {
     auto *zip = reader.zip();
@@ -203,11 +212,12 @@ bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, A
         error = "The archive holds more than one app, or an unsafe path";
         return false;
     }
+    entries.reserve(count);
     std::set<std::string> seen;
     bool program = false;
     for (mz_uint index = 0; index < count; ++index)
     {
-        std::string name = names[index];
+        std::string name = std::move(names[index]);
         if (!name.starts_with(prefix))
             continue; // Not part of the app: never unpacked.
         mz_zip_archive_file_stat stat{};
@@ -231,7 +241,9 @@ bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, A
                 return false;
             continue; // The app's folder itself.
         }
-        if (!clean_relative(entry.relative) || !seen.insert(entry.relative).second)
+        if (!clean_relative(entry.relative) ||
+            std::count(entry.relative.begin(), entry.relative.end(), '/') >= 32 ||
+            !seen.insert(entry.relative).second)
             return false;
         // Entries written on Unix carry a file type: only files and folders pass.
         if ((stat.m_version_made_by >> 8) == 3)
@@ -251,11 +263,10 @@ bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, A
         else
         {
             entry.size = stat.m_uncomp_size;
-            if (entry.size > std::numeric_limits<std::uint64_t>::max() - info.unpacked)
+            if (entry.size > std::numeric_limits<std::uint64_t>::max() - unpacked)
                 return false;
-            info.unpacked += entry.size;
-            ++info.files;
-            program |= entry.relative == "eboot.bin";
+            unpacked += entry.size;
+            program |= entry.relative == "eboot.bin" && entry.size != 0;
         }
         entries.push_back(std::move(entry));
     }
@@ -273,6 +284,7 @@ bool list(Reader &reader, std::string_view title, std::vector<Entry> &entries, A
 // or app" (CE-107750-0), so what the helper unpacks is opened to all.
 bool open_to_all(const std::string &path)
 {
+    (void)chown(path.c_str(), 0, 0); // Best effort. The mode is required.
     return chmod(path.c_str(), 0777) == 0;
 }
 
@@ -307,14 +319,6 @@ bool make_parents(const std::string &base, std::string_view relative, bool last_
     }
 }
 
-std::uint64_t now_ms()
-{
-    timespec time{};
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return static_cast<std::uint64_t>(time.tv_sec) * 1000u +
-           static_cast<std::uint64_t>(time.tv_nsec) / 1000000u;
-}
-
 // The inflater hands over 32 KB at a time. Small writes are slow on the
 // console's storage, so they are gathered and written a few megabytes at once.
 struct Output
@@ -325,10 +329,8 @@ struct Output
     std::atomic<std::uint64_t> &total;
     std::vector<char> &buffer;
     std::size_t held = 0;
-    std::uint64_t write_ms = 0;
     bool flush()
     {
-        const auto started = now_ms();
         std::size_t done = 0;
         while (done < held)
         {
@@ -340,7 +342,6 @@ struct Output
             done += static_cast<std::size_t>(result);
         }
         held = 0;
-        write_ms += now_ms() - started;
         return true;
     }
 };
@@ -409,46 +410,25 @@ bool sync_files(const std::vector<std::string> &paths, const std::atomic<bool> &
         pthread_join(workers[i], nullptr);
     return !work.failed.load() && !cancelled.load();
 }
-} // namespace
-
-bool inspect_archive(const std::string &path, std::string_view title, ArchiveInfo &out,
-                     std::string &error)
-{
-    Reader reader;
-    if (!reader.open(path))
-    {
-        error = "The archive isn't a valid app";
-        return false;
-    }
-    std::vector<Entry> entries;
-    ArchiveInfo info;
-    if (!list(reader, title, entries, info, error))
-        return false;
-    out = info;
-    return true;
-}
-
-namespace
-{
 // Creating a file costs about a tenth of a second on the console's storage,
 // whatever its size, so an app of thousands of small files spent minutes in a
 // single queue. Workers take the entries in turn, each with its own reader of
 // the archive, and the storage serves them side by side.
 struct ExtractWork
 {
-    const std::string &path, &destination;
+    int descriptor;
+    const std::string &destination;
     const std::vector<Entry> &entries;
     const std::atomic<bool> &cancelled;
     std::atomic<std::uint64_t> &written;
     std::atomic<std::size_t> next{0};
     std::atomic<bool> failed{false};
-    std::atomic<std::uint64_t> write_ms{0};
     std::mutex guard;
     std::set<std::string> made;
-    ExtractWork(const std::string &archive, const std::string &folder,
+    ExtractWork(int archive, const std::string &folder,
                 const std::vector<Entry> &list, const std::atomic<bool> &stop,
                 std::atomic<std::uint64_t> &count)
-        : path(archive), destination(folder), entries(list), cancelled(stop), written(count)
+        : descriptor(archive), destination(folder), entries(list), cancelled(stop), written(count)
     {
     }
 };
@@ -457,7 +437,7 @@ void *extract_worker(void *opaque)
     auto &work = *static_cast<ExtractWork *>(opaque);
     Reader reader;
     std::vector<char> buffer(1u << 20);
-    if (!reader.open(work.path))
+    if (!reader.open(work.descriptor))
     {
         work.failed = true;
         return nullptr;
@@ -468,8 +448,6 @@ void *extract_worker(void *opaque)
         if (index >= work.entries.size() || work.failed.load() || work.cancelled.load())
             return nullptr;
         const Entry &entry = work.entries[index];
-        if (entry.relative.empty())
-            continue;
         if (!make_parents(work.destination, entry.relative, entry.directory, work.made, work.guard))
         {
             work.failed = true;
@@ -484,6 +462,8 @@ void *extract_worker(void *opaque)
                       work.cancelled,
                       work.written,
                       buffer};
+        if (output.descriptor >= 0)
+            (void)chown(target.c_str(), 0, 0);
         // The reader checks the stored CRC-32; the callback enforces the declared size.
         bool ok = output.descriptor >= 0 && fchmod(output.descriptor, 0777) == 0 &&
                   mz_zip_reader_extract_to_callback(reader.zip(), entry.index, write_output,
@@ -491,7 +471,6 @@ void *extract_worker(void *opaque)
                   output.written == output.expected && output.flush();
         if (output.descriptor >= 0)
             ok = close(output.descriptor) == 0 && ok;
-        work.write_ms.fetch_add(output.write_ms);
         if (!ok)
         {
             work.failed = true;
@@ -503,30 +482,33 @@ void *extract_worker(void *opaque)
 
 bool extract_archive(const std::string &path, std::string_view title,
                      const std::string &destination, const std::atomic<bool> &cancelled,
-                     std::atomic<std::uint64_t> &written, std::string &error, ExtractTimes *times)
+                     std::atomic<std::uint64_t> &written, std::string &error,
+                     const std::function<bool(std::uint64_t)> &prepare)
 {
-    const auto started = now_ms();
+    Input input{open(path.c_str(), O_RDONLY | O_NOFOLLOW)};
     std::vector<Entry> entries;
-    ArchiveInfo info;
+    std::uint64_t unpacked = 0;
     {
         Reader reader;
-        if (!reader.open(path))
+        if (!reader.open(input.descriptor))
         {
             error = "The archive isn't a valid app";
             return false;
         }
-        if (!list(reader, title, entries, info, error))
+        if (!list(reader, title, entries, unpacked, error))
             return false;
     }
+    if (cancelled.load() || !prepare(unpacked))
+        return false;
     error = "The app could not be unpacked";
     if (mkdir(destination.c_str(), 0755) != 0 || !open_to_all(destination))
         return false;
-    ExtractWork work{path, destination, entries, cancelled, written};
+    ExtractWork work{input.descriptor, destination, entries, cancelled, written};
     pthread_t workers[8];
     std::size_t running = 0;
-    for (auto &worker : workers)
-        if (pthread_create(&worker, nullptr, extract_worker, &work) == 0)
-            workers[running++] = worker;
+    for (std::size_t i = 0; i < std::min(entries.size(), std::size_t{8}); ++i)
+        if (pthread_create(&workers[running], nullptr, extract_worker, &work) == 0)
+            ++running;
     if (running == 0)
         extract_worker(&work);
     for (std::size_t i = 0; i < running; ++i)
@@ -540,22 +522,19 @@ bool extract_archive(const std::string &path, std::string_view title,
         return false;
     // Files and folders alike are made durable together, before the app is put in place.
     std::vector<std::string> paths;
+    paths.reserve(entries.size() + work.made.size() + 1);
     for (const auto &entry : entries)
-        if (!entry.directory && !entry.relative.empty())
+        if (!entry.directory)
             paths.push_back(destination + "/" + entry.relative);
-    const std::size_t files = paths.size();
     for (const auto &directory : work.made)
         paths.push_back(destination + "/" + directory);
     paths.push_back(destination);
-    const auto syncing = now_ms();
     if (!sync_files(paths, cancelled))
     {
         if (cancelled.load())
             error = "Cancelled";
         return false;
     }
-    if (times)
-        *times = {work.write_ms.load(), now_ms() - syncing, now_ms() - started, files};
     error.clear();
     return true;
 }

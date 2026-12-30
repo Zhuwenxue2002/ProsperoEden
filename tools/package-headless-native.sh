@@ -59,7 +59,8 @@ rm -f "$app/sandbox-elevator.elf" "$app/lapy.elf" "$app/lapy-manifest.json" "$ap
 # The self-update helper (headless/self_update_helper, the boilerplate's) is an ordinary payload:
 # the app sends it to the console's payload loader to replace the app's files once it has closed.
 # It does file work with the rights every payload has and never touches the kernel.
-make -s -C "$root/headless/self_update_helper" PS5_PAYLOAD_SDK="$template/.deps/native/ps5-payload-sdk" \
+make -s -j"${JOBS:-$(nproc)}" -C "$root/headless/self_update_helper" \
+    PS5_PAYLOAD_SDK="$template/.deps/native/ps5-payload-sdk" \
     OUTPUT="$root/build/self-update/self-updater.elf"
 python3 "$root/tools/validate-loader-elf.py" "$root/build/self-update/self-updater.elf"
 cp "$root/build/self-update/self-updater.elf" "$app/self-updater.elf"
