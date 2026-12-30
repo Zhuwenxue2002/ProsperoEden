@@ -2,6 +2,7 @@
 // A real update transaction in a temporary data root. Only transport is simulated.
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_lua.hpp"
+#include "pe/ui/runtime_keyboard.hpp"
 #include "remote/http.h"
 #include "storage_io.h"
 
@@ -60,6 +61,51 @@ void Wait(Manager& manager, const std::string& phase) {
     assert(status.at("phase") == phase);
 }
 
+void CheckRuntimeKeyboard() {
+    using Keyboard = pe::ui::RuntimeKeyboard;
+    using Answer = std::optional<std::string>;
+    Keyboard keyboard;
+    Keyboard::State first, second;
+    const auto drain = [&](Keyboard::State& active) {
+        const auto end = std::chrono::steady_clock::now() + 5s;
+        while (keyboard.busy()) {
+            keyboard.poll(&active);
+            assert(std::chrono::steady_clock::now() < end);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    const auto answer = [](const std::atomic<bool>&) { return Answer{"first pack"}; };
+    keyboard.open(first, answer);
+    drain(first);
+    assert(first.status.at("text") == "first pack" && second.status == Json({{"ready",false}}));
+    keyboard.retire(first);
+    assert(!first.status.contains("text"));
+
+    std::promise<void> entered, release;
+    keyboard.open(first, [&](const std::atomic<bool>& stop) {
+        entered.set_value();
+        assert(release.get_future().wait_for(5s) == std::future_status::ready);
+        assert(stop);
+        return Answer{"late answer"};
+    });
+    assert(entered.get_future().wait_for(5s) == std::future_status::ready);
+    keyboard.retire(first);
+    release.set_value();
+    drain(second);
+    assert(!first.status.contains("text") && !second.status.contains("text"));
+    keyboard.open(second, answer);
+    keyboard.cancel();
+    drain(second);
+    assert(second.status.at("cancelled") == true && second.status.at("text") == "");
+    keyboard.open(second, [](const std::atomic<bool>& stop) {
+        assert(!stop);
+        return Answer{"next answer"};
+    });
+    drain(second);
+    assert(second.status.at("text") == "next answer");
+    std::puts("Runtime keyboard: pack isolation, cancellation, late replies and reopen PASS");
+}
+
 struct Server {
     std::string archive, feed;
     std::promise<void> started, resume;
@@ -107,6 +153,7 @@ struct Server {
 } // namespace
 
 int main() {
+    CheckRuntimeKeyboard();
     fs::create_directories(live);
     assert(Replace(live + "/manifest.json", Manifest("1.0.0").dump()));
     assert(Replace(live + "/main.lua", "return {}"));

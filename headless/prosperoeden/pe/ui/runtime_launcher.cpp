@@ -7,6 +7,7 @@
 #include "pe/ui/launcher_updates.hpp"
 #include "pe/ui/runtime_filesystem.hpp"
 #include "pe/ui/runtime_lua.hpp"
+#include "pe/ui/runtime_keyboard.hpp"
 #include "pe/ui/launch_commit.hpp"
 #include "pe/ui/launch_sync.hpp"
 #include "pe/audio/wav.hpp"
@@ -120,6 +121,7 @@ struct RuntimeLauncher::Impl {
         Impl* host{};
         std::string id, folder;
         Json manifest, state = Json::object();
+        RuntimeKeyboard::State keyboard_state;
         lua_State* lua{};
         int module = LUA_NOREF, instructions{};
         LuaMemory memory;
@@ -168,9 +170,11 @@ struct RuntimeLauncher::Impl {
     std::vector<std::unique_ptr<Pack>> retired;
     std::vector<Json> installed;
     RuntimeCatalog catalog;
-    std::future<Eden::Multiplayer::RoomDirectory> directory; Eden::Multiplayer::RoomDirectory room_directory;
-    std::atomic<bool> stop{false}; std::future<std::optional<std::string>> keyboard;
-    Json keyboard_status = { {"ready",false} }, launch = {{"stage","idle"}}, offer;
+    std::atomic<bool> stop_directory{false};
+    std::future<Eden::Multiplayer::RoomDirectory> directory;
+    Eden::Multiplayer::RoomDirectory room_directory;
+    RuntimeKeyboard keyboard;
+    Json launch = {{"stage","idle"}}, offer;
     LaunchSync launch_sync{services};
     std::string launch_profile;
     bool first_start{}, picker{}, exit_update{}, cancelling_update{};
@@ -188,7 +192,12 @@ struct RuntimeLauncher::Impl {
         const auto recovery=pack_updates->status("");
         if(recovery.value("phase","")=="failed") last_error="Launcher recovery: "+recovery.value("error","");
     }
-    ~Impl() { stop = true; if (directory.valid()) directory.wait(); if (keyboard.valid()) keyboard.wait(); release_textures(); }
+    ~Impl() {
+        stop_directory = true;
+        keyboard.cancel();
+        if (directory.valid()) directory.wait();
+        release_textures();
+    }
     std::string state_path(const std::string& id) const {
         return data_root + "/config/launcher-state/" + id + ".json";
     }
@@ -452,6 +461,7 @@ struct RuntimeLauncher::Impl {
 
             if (pack) {
                 call(*pack, "shutdown");
+                keyboard.retire(pack->keyboard_state);
                 release_textures();
                 pack->audio_fence = mixer ? mixer->stop_all_fenced() : 0;
                 retired.push_back(std::move(pack));
@@ -484,7 +494,8 @@ struct RuntimeLauncher::Impl {
 
     void fallback() {
         // Preserve the saved selection for later repair; do not repeatedly reload it this session.
-        stop=true;
+        stop_directory = true;
+        keyboard.cancel();
         if(launch.value("stage","idle")=="syncing") services.stop_save_sync();
         services.cancel_pairing();
         launch = {{"stage","idle"}}; next_id.clear(); select("builtin",false);
@@ -515,13 +526,13 @@ struct RuntimeLauncher::Impl {
                 {"slow_speed", numbers(kSlowSpeedPercents)}, {"turbo_speed", numbers(kTurboSpeedPercents)}};
     }
 
-    Json runtime_status() {
+    Json runtime_status(const Pack& p) {
         const auto room = services.room_status();
         return {{"clock", services.clock()}, {"controllers", services.controllers()}, {"version", services.version()},
                 {"room", {{"phase", static_cast<int>(room.phase)}, {"error", room.error},
                           {"name", room.room}, {"members", room.Members()}}},
                 {"launch", launch}, {"update", offer}, {"update_status", services.update_status()},
-                {"save_sync", services.save_sync()}, {"keyboard", keyboard_status}};
+                {"save_sync", services.save_sync()}, {"keyboard", p.keyboard_state.status}};
     }
 
     Json game_files(const Json& args) {
@@ -561,7 +572,7 @@ struct RuntimeLauncher::Impl {
             result["docked"] = services.docked(g.title_id);
             return result;
         }
-        if (name == "status") return runtime_status();
+        if (name == "status") return runtime_status(p);
         if (name == "game_files") return game_files(args);
         if (name == "mods") {
             const auto& g = game(args);
@@ -712,18 +723,13 @@ struct RuntimeLauncher::Impl {
         return from_directory ? services.connect_public_room(connection) : services.connect_room(connection);
     }
 
-    void open_keyboard(const Json& args, bool seed) {
-        if (keyboard.valid()) throw std::runtime_error("Keyboard is already open");
-        const auto start = [this](auto read) {
-            keyboard_status = {{"ready", false}};
-            stop = false;
-            keyboard = std::async(std::launch::async, std::move(read));
-        };
+    void open_keyboard(Pack& p, const Json& args, bool seed) {
         if (seed) {
             const auto& g = game(args);
             const auto initial = services.game_settings(g.title_id).rng_seed;
-            start([this, initial]() -> std::optional<std::string> {
-                const auto answer = services.ask_seed(initial, stop);
+            keyboard.open(p.keyboard_state, [&service = services, initial](const std::atomic<bool>& stop)
+                          -> std::optional<std::string> {
+                const auto answer = service.ask_seed(initial, stop);
                 if (!answer) return std::nullopt;
                 return std::to_string(*answer);
             });
@@ -731,7 +737,9 @@ struct RuntimeLauncher::Impl {
             const int field = args.value("field", 0);
             if (field < 0 || field > 3) throw std::runtime_error("Invalid keyboard field");
             const auto initial = args.value("text", "");
-            start([this, field, initial] { return services.room_text(field, initial, stop); });
+            keyboard.open(p.keyboard_state, [&service = services, field, initial](const std::atomic<bool>& stop) {
+                return service.room_text(field, initial, stop);
+            });
         }
     }
 
@@ -855,6 +863,7 @@ struct RuntimeLauncher::Impl {
             refresh();
         } else if (name == "profile.choose") {
             ok = choose_profile(args);
+            if (ok) keyboard.retire(p.keyboard_state);
         } else if (name == "profile.add") {
             return {{"ok", true}, {"index", services.add_profile()}};
         } else if (name == "profile.rename" || name == "profile.remove") {
@@ -906,17 +915,17 @@ struct RuntimeLauncher::Impl {
             refresh();
         } else if (name == "room.refresh") {
             if (!directory.valid()) {
-                stop = false;
-                directory = std::async(std::launch::async, [this] { return services.public_rooms(stop); });
+                stop_directory = false;
+                directory = std::async(std::launch::async, [this] { return services.public_rooms(stop_directory); });
             }
         } else if (name == "room.leave") {
             services.leave_room();
         } else if (name == "room.join_public" || name == "room.join") {
             ok = join_room(args, name == "room.join_public");
         } else if (name == "keyboard.cancel") {
-            stop = true;
+            keyboard.cancel();
         } else if (name == "keyboard.seed" || name == "keyboard.open") {
-            open_keyboard(args, name == "keyboard.seed");
+            open_keyboard(p, args, name == "keyboard.seed");
         } else if (name == "sync.finish") {
             services.end_save_sync();
         } else if (name == "sync.cancel") {
@@ -1124,14 +1133,7 @@ struct RuntimeLauncher::Impl {
                 room_directory.error = error.what();
             }
         }
-        if (ready(keyboard)) {
-            try {
-                const auto text = keyboard.get();
-                keyboard_status = {{"ready", true}, {"cancelled", !text}, {"text", text.value_or("")}};
-            } catch (const std::exception& error) {
-                keyboard_status = {{"ready", true}, {"error", error.what()}};
-            }
-        }
+        keyboard.poll(pack ? &pack->keyboard_state : nullptr);
     }
 
     void collect_retired() {
