@@ -2,6 +2,17 @@
 
 What changed in each release of ProsperoEden, newest first. A release's notes on GitHub are its section here.
 
+## v1.005.012
+
+Beta 11 focuses on the PS5 launcher, save recovery and input. It keeps the Eden and Mesa versions from Beta 10. PS5 hardware testing is in progress.
+
+- The home screen uses a smaller title for games with Chinese, Japanese or Korean characters. English titles keep their original size.
+- The library shares scans across launcher switches and limits cover loading while scrolling. Loading screens reuse artwork, and exiting during loading skips pending warmups.
+- Save sync checks downloaded files before replacing a save and can recover an interrupted replacement. It retains three automatic backups. Give manual copies a distinct name such as `before-update` to keep them out of rotation.
+- Downloads check all files before installation. App and launcher updates handle cancellation and rollback more reliably.
+- Improved controller remapping, vibration, keyboard cancellation, menu audio and multiplayer room handling.
+- Please report the game, renderer, steps and any crash log if you encounter a regression.
+
 ## v1.005.011
 
 Beta 10 improves **LSFG 4 (PE)** frame generation on PS5.

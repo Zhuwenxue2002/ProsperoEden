@@ -37,7 +37,7 @@
 
 **ProsperoEden is an unofficial PlayStation 5 port of [Eden](https://github.com/eden-emulator/mirror)** - an accurate, high-performance emulator. All credit for the emulator core belongs to the Eden project and its contributors. ProsperoEden is not affiliated with or endorsed by the Eden team or Sony.
 
-当前测试版为 **v1.005.011（Beta 10）**，改进了 LSFG 4 (PE) 的插帧时序和过场画面稳定性。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005011)。
+当前测试版为 **v1.005.012（Beta 11）**，优化了游戏库、存档同步和手柄输入，并缩小了首页中日韩游戏名的字号。当前稳定版为 **v1.005.001**。游戏兼容性和性能因游戏而异。详见[更新记录](docs/CHANGELOG.md#v1005012)。
 
 ## Source code
 
