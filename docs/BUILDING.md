@@ -104,14 +104,14 @@ What the PS5's home screen shows for the app is in `sce_sys/`, as it goes into t
 
 ## Host tools
 
-`make toolchain` checks them: `clang-18` and the LLVM 18 tools for FFmpeg, `clang-21`, `lld-21`
-and libc++ 21 for the host tools and the final link, `cmake`, `ninja`,
-`ccache`, `make`, `nasm`, `meson`, `rsync`, `git`, `glslangValidator`, `spirv-val`, `bison`,
-`flex`, `autoconf`, `curl`, `wget`, `unzip`, and Python 3.11 or later with `venv`, `mako` and `yaml`.
-It also compiles and links a small `<print>` program with the host C++ compiler and the same
-libc++ selection the host build uses, so a missing libc++ header or runtime fails the check.
+`make toolchain` checks the LLVM 18 and 21 tools, the `cc`, `c++` and `g++` drivers
+used by the runner checks, and the build and download tools listed in
+[`tools/check-toolchain.sh`](../tools/check-toolchain.sh). The launcher fixtures use
+C++20. The release workflow installs host OpenSSL headers for the save archive checks.
 
-**Nix shell.** With the [Nix](https://nixos.org/download/) package manager, `shell.nix` provides all of these tools (LLVM 18 and 21, Meson, CMake, Ninja and the rest): `nix-shell shell.nix --run "make"`. Its `HOST_CC`/`HOST_CXX` point the host build at nixpkgs' Clang 21 wrapper with libc++, so the build finds libc++'s headers and link path. `HOST_CLANG_SCAN_DEPS` hands CMake's C++20 module scanner the nixpkgs `clang-tools` wrapper for the same toolchain, so scanning finds the libc++ and libc headers too.
+**Nix shell.** [`shell.nix`](../shell.nix) provides both LLVM versions, Meson,
+CMake, Ninja and the other tools. It keeps the wrapped Clang 21 compiler for native
+dependencies and launcher asset tools.
 
 The PS5 target compiles its C++ against the libc++ headers shipped by the Payload SDK
 (`tools/ps5.cmake`: `-isystem $PS5_PAYLOAD_SDK/target/include/c++/v1`); it does not pass
@@ -162,17 +162,25 @@ for RADV, whose build otherwise runs 24).
 
 The workflow caches downloads, ccache, the PS5 FFmpeg installation and RADV with its SDK.
 It also retains Eden's verified time zone data across runners for the same upstream inputs and patches.
-Before cross-compilation, [the runner checks](../tools/ci/check-pe.sh) exercise PE file
-operations, settings, remote services, artwork, menu audio, library scans, launcher pack updates
-and haptics with temporary data and simulated devices. Their objects use a separate ccache
-namespace. The release step resets the statistics so the reported hit rate covers only the
-release build. After linking, independent checks run in up to four parallel processes.
+Before cross-compilation, [the runner checks](../tools/ci/check-pe.sh) exercise file
+operations, saves, settings, remote services, multiplayer, artwork, menu audio, library
+scans, updates and controllers with temporary data and simulated devices. Their objects
+use a separate ccache namespace. The release step resets the statistics so the reported
+hit rate covers only the release build.
+
+Ninja runs [checks that read source and configured files](../headless/cmake/release_checks.cmake)
+alongside compilation. Up to four checks can run at once within the build's overall job
+limit. The standard release includes 20 such checks. Checks that need Ninja's recorded
+dependencies or linked machine code run after the build.
+
 The FFmpeg key includes the source and boilerplate pins, build script, compiler wrapper,
 Clang and NASM versions. Preparation checks the completion marker, static libraries
 and codec header. On a miss it builds directly from the pinned source in `.deps`.
-The RADV key covers
-the dependency manifest, build tools, isolation script and all patch inputs in PE.
+The RADV key covers the PS5 Vulkan tools, Mesa, Payload SDK fork, native zlib, tool
+versions, runner setup, driver build and isolation scripts, and PE patch inputs.
+An update to an unrelated pin such as Eden leaves the driver key unchanged.
 After restore, `make prepare` still checks Mesa and the patch receipts.
+
 When the build step reaches its 315-minute limit, the workflow still tries to save
 ccache for the next run. If no ccache is restored, it looks for `ccache-u24.tar` on the
 `build-cache` release. A manual run on `main` with “snapshot” selected supplies the

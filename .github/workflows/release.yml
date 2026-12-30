@@ -102,17 +102,43 @@ jobs:
           scratch=$(bash tools/prepare-cache.sh)
           echo "FFMPEG_INSTALL=$scratch/ffmpeg-native/install" >> "$GITHUB_ENV"
           echo "TZDB_CACHE=$scratch/source/.cache/cpm/nx_tzdb" >> "$GITHUB_ENV"
-          # Hash the actual compiler and assembler versions as well as the pinned sources.
-          ffmpeg_inputs=$(
-            {
-              clang-18 --version
-              nasm -v
-              python3 -B tools/deps.py pin ffmpeg sha512
-              python3 -B tools/deps.py pin boilerplate
-              sha256sum tools/build-headless-ffmpeg.sh tools/ffmpeg-ps5-cc.sh
-            } | sha256sum
-          )
+
+      # The setup step exports the installed LLVM and translator paths via
+      # GITHUB_ENV. Read them here, after that step has completed.
+      - name: Identify FFmpeg and RADV build inputs
+        run: |
+          set -euo pipefail
+          {
+            clang-18 --version
+            nasm -v
+            python3 -B tools/deps.py pin ffmpeg sha512
+            python3 -B tools/deps.py pin boilerplate
+            sha256sum tools/build-headless-ffmpeg.sh tools/ffmpeg-ps5-cc.sh
+          } > "$RUNNER_TEMP/ffmpeg-inputs"
+          ffmpeg_inputs=$(sha256sum "$RUNNER_TEMP/ffmpeg-inputs")
           echo "FFMPEG_KEY=ffmpeg-ps5-u24-${ffmpeg_inputs%% *}" >> "$GITHUB_ENV"
+
+          # Only the driver sources, SDK and shared zlib archive come from
+          # deps.json. Eden, FFmpeg and theme updates can reuse this driver.
+          {
+            for name in ps5-vulkan-tools ps5-mesa ps5-payload-sdk-fork; do
+              python3 -B tools/deps.py pin "$name"
+            done
+            python3 -B tools/deps.py pin native_zlib sha256
+            # The zlib recipe prefers unversioned clang when available.
+            clang --version || clang-18 --version
+            clang-21 --version
+            ld.lld-21 --version
+            "$LLVM_CONFIG" --version
+            pkg-config --modversion LLVMSPIRVLib
+            meson --version
+            objcopy --version
+            sha256sum tools/patch-radv-*.py tools/radv_patches.py tools/radv-*.inc \
+              tools/vulkan_port/__init__.py tools/build-radv-dependencies.sh tools/isolate-radv.py \
+              tools/ci/ubuntu-24.04-packages.txt tools/ci/setup-ubuntu-24.04.sh
+          } > "$RUNNER_TEMP/radv-inputs"
+          radv_inputs=$(sha256sum "$RUNNER_TEMP/radv-inputs")
+          echo "RADV_KEY=radv-5-${radv_inputs%% *}" >> "$GITHUB_ENV"
 
       - name: Restore the PS5 FFmpeg installation
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -150,7 +176,7 @@ jobs:
             ${{ env.RADV_NATIVE }}/ps5-payload-sdk
             ${{ env.RADV_NATIVE }}/zlib
             build/radv-isolated
-          key: radv-4-${{ hashFiles('tools/deps.json', 'tools/patch-radv-*.py', 'tools/radv_patches.py', 'tools/radv-*.inc', 'tools/vulkan_port/__init__.py', 'tools/build-radv-dependencies.sh', 'tools/isolate-radv.py', 'tools/ci/ubuntu-24.04-packages.txt', 'tools/ci/setup-ubuntu-24.04.sh') }}
+          key: ${{ env.RADV_KEY }}
 
       - name: Restore ccache
         id: ccache

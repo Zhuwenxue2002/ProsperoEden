@@ -65,7 +65,9 @@ def eden_commit(item):
 
 
 def pin(name, key='commit'):
-    item, = items([name])
+    # Both native SDK checkouts use this shared archive, which has no
+    # standalone install location in the checkout.
+    item = MANIFEST['native_zlib'] if name == 'native_zlib' else items([name])[0]
     if not isinstance(item.get(key), str):
         fail(f'{name}: no string pin named {key}')
     return item[key]
