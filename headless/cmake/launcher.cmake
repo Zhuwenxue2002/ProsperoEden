@@ -17,7 +17,6 @@ if(EDEN_PS5_OPENGL)
         "${launcher_dir}/pe/gfx/draw_list.cpp"
         "${launcher_dir}/pe/gfx/font.cpp"
         "${launcher_dir}/pe/gfx/gl_batch.cpp"
-        "${launcher_dir}/pe/gfx/gl_program.cpp"
         "${launcher_dir}/pe/gfx/harfbuzz.cpp"
         "${launcher_dir}/pe/gfx/image.cpp"
         "${launcher_dir}/pe/gfx/system_fonts.cpp"

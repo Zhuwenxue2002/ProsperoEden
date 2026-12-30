@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "performance.h"
+#include "pe/gfx/gl_program.hpp"
 #include <glad/glad.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -126,9 +127,17 @@ void Check(bool success, const char* operation) {
         throw std::runtime_error(operation);
     }
 }
+GLuint ScreenProgram(const char* label, const char* fragment) {
+    static constexpr char vertex[] =
+        "void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
+        "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+    return pe::gfx::build_program(label, vertex, fragment, "#version 330 core\n");
+}
 void CheckDirectFormats() {
     // Run before creating the renderer: these draws qualify its two formerly staged formats.
-    GLuint program = glCreateProgram(), vao{}, texture{}, framebuffer{}, queries[3]{};
+    const GLuint program = ScreenProgram("direct format", "out vec4 color;void main(){color=vec4(0.25,0.5,0.75,0.5);}");
+    Check(program != 0, "direct-format shader program");
+    GLuint vao{}, texture{}, framebuffer{}, queries[3]{};
     const GLenum query_targets[]{GL_SAMPLES_PASSED, GL_PRIMITIVES_GENERATED,
                                   GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN};
     glGenVertexArrays(1, &vao);
@@ -146,24 +155,6 @@ void CheckDirectFormats() {
         glDeleteFramebuffers(1, &framebuffer);
         glDeleteQueries(3, queries);
     };
-    const char* sources[]{
-        "#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
-        "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
-        "#version 330 core\nout vec4 color;void main(){color=vec4(0.25,0.5,0.75,0.5);}"};
-    for (unsigned i = 0; i < 2; ++i) {
-        GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader, 1, &sources[i], nullptr);
-        glCompileShader(shader);
-        GLint ok{};
-        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-        glAttachShader(program, shader);
-        glDeleteShader(shader);
-        Check(ok, "direct-format shader compilation");
-    }
-    glLinkProgram(program);
-    GLint linked{};
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    Check(linked, "direct-format program link");
     glUseProgram(program);
     glBindVertexArray(vao);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
@@ -414,43 +405,20 @@ private:
         Check(eglMakeCurrent(display, surface, surface, hud_context), "loading current");
         SCOPE_EXIT { Cleanup(eglMakeCurrent(display, surface, surface, context), "loading restore"); };
         if (!loading_program) {
-            const std::string fragment = std::string("#version 330 core\nuniform sampler2D loading_art;\n") +
+            const std::string fragment = std::string("uniform sampler2D loading_art;\n") +
                 kLoadingSceneGlsl +
                 "uniform vec2 size; uniform float seconds; uniform uint state[24]; out vec4 color;\n"
                 "void main(){ color = vec4(loading_scene(gl_FragCoord.xy, size, seconds, state), 1.0); }\n";
-            const char* sources[]{
-                "#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
-                "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
-                fragment.c_str()};
-            const GLuint program = glCreateProgram();
-            bool built = true;
-            for (unsigned i = 0; i < 2; ++i) {
-                GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-                glShaderSource(shader, 1, &sources[i], nullptr);
-                glCompileShader(shader);
-                GLint ok{};
-                glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-                if (!ok) {
-                    char log[512]{};
-                    glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-                    Report("loading screen", log);
-                }
-                glAttachShader(program, shader);
-                glDeleteShader(shader);
-                built = built && ok;
-            }
-            GLint linked{};
-            if (built) {
-                glLinkProgram(program);
-                glGetProgramiv(program, GL_LINK_STATUS, &linked);
-            }
-            if (!linked) {
+            loading_program = ScreenProgram("loading screen", fragment.c_str());
+            if (!loading_program) {
                 Report("loading screen", "The loading scene's shader did not build; showing text instead");
-                glDeleteProgram(program);
                 loading_failed = true;
                 return false;
             }
-            loading_program = program;
+            loading_uniforms.size = glGetUniformLocation(loading_program, "size");
+            loading_uniforms.seconds = glGetUniformLocation(loading_program, "seconds");
+            loading_uniforms.art = glGetUniformLocation(loading_program, "loading_art");
+            loading_uniforms.state = glGetUniformLocation(loading_program, "state[0]");
             glGenVertexArrays(1, &loading_vao);
             // Its picture (loading_art.h): the game's cover and its blurred copy, or one clear
             // texel for a game without a cover.
@@ -474,14 +442,14 @@ private:
         glUseProgram(loading_program);
         glBindVertexArray(loading_vao);
         glViewport(0, 0, width, height);
-        glUniform2f(glGetUniformLocation(loading_program, "size"), float(width), float(height));
-        glUniform1f(glGetUniformLocation(loading_program, "seconds"), float(seconds));
+        glUniform2f(loading_uniforms.size, float(width), float(height));
+        glUniform1f(loading_uniforms.seconds, float(seconds));
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, loading_texture);
-        glUniform1i(glGetUniformLocation(loading_program, "loading_art"), 0);
+        glUniform1i(loading_uniforms.art, 0);
         // What the start is doing (hud.h).
         const auto state = Loading::State();
-        glUniform1uiv(glGetUniformLocation(loading_program, "state[0]"), state.size(), state.data());
+        glUniform1uiv(loading_uniforms.state, state.size(), state.data());
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glFlush();
         return true;
@@ -497,7 +465,7 @@ private:
             // The line's own ink is picked by hud_pick, which reads the characters around each
             // one; this picture only asks the palette for its colour and lays the chip out.
             const std::string fragment =
-                std::string("#version 330 core\nuniform uint glyphs[28]; uniform vec2 at;"
+                std::string("uniform uint glyphs[28]; uniform vec2 at;"
                             " uniform vec2 box; uniform vec2 box_at;"
                             " uniform float cap; uniform int startup; uniform bool colors;"
                             " out vec4 color;\n") +
@@ -513,25 +481,15 @@ private:
                 " box_at.y + box.y - gl_FragCoord.y), box);\n"
                 "vec3 ink = colors ? hud_ink(pick.ink) : kHudInk;\n"
                 "color = vec4(mix(panel.rgb, ink, cover), mix(panel.a, 1.0, cover));\n}\n";
-            const char* sources[]{
-                "#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
-                "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
-                fragment.c_str()};
-            hud_program = glCreateProgram();
-            for (unsigned i = 0; i < 2; ++i) {
-                GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-                glShaderSource(shader, 1, &sources[i], nullptr);
-                glCompileShader(shader);
-                GLint ok{};
-                glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-                glAttachShader(hud_program, shader);
-                glDeleteShader(shader);
-                Check(ok, "HUD shader compile");
-            }
-            glLinkProgram(hud_program);
-            GLint ok{};
-            glGetProgramiv(hud_program, GL_LINK_STATUS, &ok);
-            Check(ok, "HUD program link");
+            hud_program = ScreenProgram("HUD", fragment.c_str());
+            Check(hud_program != 0, "HUD shader program");
+            hud_uniforms.at = glGetUniformLocation(hud_program, "at");
+            hud_uniforms.cap = glGetUniformLocation(hud_program, "cap");
+            hud_uniforms.box = glGetUniformLocation(hud_program, "box");
+            hud_uniforms.box_at = glGetUniformLocation(hud_program, "box_at");
+            hud_uniforms.glyphs = glGetUniformLocation(hud_program, "glyphs[0]");
+            hud_uniforms.startup = glGetUniformLocation(hud_program, "startup");
+            hud_uniforms.colors = glGetUniformLocation(hud_program, "colors");
             glGenVertexArrays(1, &hud_vao);
         }
         EGLint width{}, height{};
@@ -562,25 +520,21 @@ private:
         // where the box puts them.
         const float cap_units = startup ? kHudCapUnits * 3.0f : kHudCapUnits * hud_scale;
         const int cap = units(cap_units);
-        const int text_width = units(HudTextWidth(text, cap_units));
-        glUniform2f(glGetUniformLocation(hud_program, "at"),
-                    startup ? (width - text_width) * 0.5f : box_x + units(kHudPadUnits * hud_scale),
+        glUniform2f(hud_uniforms.at,
+                    startup ? (width - units(HudTextWidth(text, cap_units))) * 0.5f : box_x + units(kHudPadUnits * hud_scale),
                     startup ? (height - cap) * 0.5f :
                         height - box_y - units(kHudBaselineUnits * hud_scale));
-        glUniform1f(glGetUniformLocation(hud_program, "cap"), static_cast<float>(cap));
+        glUniform1f(hud_uniforms.cap, static_cast<float>(cap));
         // The chip the line stands in, in the surface's own rows: its size, and its bottom left
         // corner the way OpenGL counts them.
-        glUniform2f(glGetUniformLocation(hud_program, "box"), static_cast<float>(box_w),
-                    static_cast<float>(box_h));
-        glUniform2f(glGetUniformLocation(hud_program, "box_at"), static_cast<float>(box_x),
+        glUniform2f(hud_uniforms.box, static_cast<float>(box_w), static_cast<float>(box_h));
+        glUniform2f(hud_uniforms.box_at, static_cast<float>(box_x),
                     static_cast<float>(height - box_y - box_h));
         HudSnapshot snapshot{};
         PutHudText(snapshot, text);
-        glUniform1uiv(glGetUniformLocation(hud_program, "glyphs[0]"), snapshot.glyphs.size(),
-                      snapshot.glyphs.data());
-        glUniform1i(glGetUniformLocation(hud_program, "startup"), startup ? 1 : 0);
-        glUniform1i(glGetUniformLocation(hud_program, "colors"),
-                    !startup && hud_colors.load(std::memory_order_relaxed) ? 1 : 0);
+        glUniform1uiv(hud_uniforms.glyphs, snapshot.glyphs.size(), snapshot.glyphs.data());
+        glUniform1i(hud_uniforms.startup, startup ? 1 : 0);
+        glUniform1i(hud_uniforms.colors, !startup && hud_colors.load(std::memory_order_relaxed) ? 1 : 0);
         if (startup)
             glDisable(GL_BLEND);
         else {
@@ -595,6 +549,9 @@ private:
     double loading_start{-1};
     LoadingPace loading_pace;
     GLuint loading_program{}, loading_vao{}, loading_texture{};
+    struct {
+        GLint size, seconds, art, state;
+    } loading_uniforms{};
     unsigned startup_guest_frames{};
     StartupGate startup_gate;
     HudClock clock;
@@ -604,6 +561,9 @@ private:
 #endif
     EGLContext hud_context{EGL_NO_CONTEXT};
     GLuint hud_program{}, hud_vao{};
+    struct {
+        GLint at, cap, box, box_at, glyphs, startup, colors;
+    } hud_uniforms{};
     EGLDisplay display;
     EGLSurface surface;
     EGLContext context{EGL_NO_CONTEXT};
