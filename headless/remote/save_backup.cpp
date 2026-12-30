@@ -3,9 +3,11 @@
 #include "storage_io.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,20 +20,33 @@ std::string Note(const SyncPlaces& places, const std::string& title) {
     return places.backups + "/" + title + ".replacing";
 }
 
+// Both current and earlier versions use YYYYMMDD-HHMMSS with a numeric
+// suffix starting at 2 for backups created within the same second.
+bool AutomaticName(std::string_view name) {
+    const auto digits = [](std::string_view value) {
+        return !value.empty() && value.find_first_not_of("0123456789") == std::string_view::npos;
+    };
+    if (name.size() < 15 || name[8] != '-' || !digits(name.substr(0, 8)) || !digits(name.substr(9, 6)))
+        return false;
+    if (name.size() == 15) return true;
+    if (name.size() < 17 || name[15] != '-') return false;
+    const auto suffix = name.substr(16);
+    return digits(suffix) && suffix.front() != '0' && suffix != "1";
+}
+
 // Only prune after the incoming save is live. Always keep this backup even if
 // the clock moved backwards. Do not guess which copy is oldest on stat errors.
 void Prune(const SyncPlaces& places, const std::string& folder, const std::string& newest) {
     std::error_code status;
     fs::last_write_time(newest, fs::file_time_type::clock::now(), status);
+    if (status) return;
     std::vector<std::string> names;
     if (!places.lister || !places.lister(folder, &names)) return;
     std::vector<std::pair<fs::file_time_type, std::string>> older;
     for (const auto& name : names) {
+        if (!AutomaticName(name)) continue;
         const std::string path = folder + "/" + name;
-        if (path == newest) continue;
-        const bool directory = fs::is_directory(path, status);
-        if (status) return;
-        if (!directory) continue;
+        if (path == newest || !Storage::IsDirectoryNoFollow(path)) continue;
         const auto time = fs::last_write_time(path, status);
         if (status) return;
         older.emplace_back(time, path);
@@ -43,6 +58,11 @@ void Prune(const SyncPlaces& places, const std::string& folder, const std::strin
 } // namespace
 
 bool Recover(const SyncPlaces& places, const std::string& title, std::string* error) {
+    if (!Storage::IsDirectoryNoFollow(places.backups)) {
+        if (errno == ENOENT) return true;
+        *error = "Cannot check the save backup folder " + places.backups;
+        return false;
+    }
     const std::string note = Note(places, title);
     std::string backup;
     const auto read = Storage::Read(note, backup, 4096);
@@ -55,7 +75,7 @@ bool Recover(const SyncPlaces& places, const std::string& title, std::string* er
     // In either case a live save takes precedence over the recovery record.
     std::error_code status;
     const bool live = fs::exists(places.save, status);
-    if (status || (live && !fs::is_directory(places.save, status))) {
+    if (status || (live && !Storage::IsDirectoryNoFollow(places.save))) {
         *error = "Cannot check the console's save data at " + places.save;
         return false;
     }
@@ -64,7 +84,8 @@ bool Recover(const SyncPlaces& places, const std::string& title, std::string* er
         const fs::path path(backup);
         if (backup.find('\0') != std::string::npos || path.parent_path() != fs::path(places.backups) / title ||
             !path.has_filename() || path.filename() == "." || path.filename() == ".." ||
-            !fs::is_directory(path, status) || std::rename(backup.c_str(), places.save.c_str()) != 0) {
+            !Storage::IsDirectoryNoFollow(path.parent_path().string()) ||
+            !Storage::IsDirectoryNoFollow(backup) || std::rename(backup.c_str(), places.save.c_str()) != 0) {
             *error = "Cannot restore the console's save data. Recovery record kept at " + note;
             return false;
         }
@@ -80,7 +101,7 @@ bool Install(const std::string& incoming, const SyncPlaces& places, const std::s
              std::string* error) {
     std::error_code status;
     const bool had = fs::exists(places.save, status);
-    if (status || (had && !fs::is_directory(places.save, status))) {
+    if (status || (had && !Storage::IsDirectoryNoFollow(places.save))) {
         *error = "Cannot check the console's save data at " + places.save;
         return false;
     }
@@ -95,8 +116,10 @@ bool Install(const std::string& incoming, const SyncPlaces& places, const std::s
             *error = "Cannot timestamp the save backup";
             return false;
         }
-        fs::create_directories(folder, status);
-        if (status) {
+        fs::create_directories(places.backups, status);
+        const bool profile_ready = !status && Storage::IsDirectoryNoFollow(places.backups);
+        if (profile_ready) fs::create_directory(folder, status);
+        if (!profile_ready || status || !Storage::IsDirectoryNoFollow(folder)) {
             *error = "Cannot create the save backup folder " + folder;
             return false;
         }

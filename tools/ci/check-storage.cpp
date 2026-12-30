@@ -97,6 +97,15 @@ void CheckBackup() {
     // over a record left behind before the final unlink.
     assert(!Backup::Install("absent", places, title, &error));
     assert(Storage::ReadOrEmpty(save) == "old" && !fs::exists(note));
+    // A hand-kept copy and a linked directory do not consume retention
+    // slots. Exercise both the original timestamp and the collision suffix.
+    const auto manual = folder + "/20251231-235959-before-update";
+    const auto linked = folder + "/20251231-235959-2";
+    fs::create_directory(manual);
+    assert(Storage::Replace(manual + "/data", "hand-kept"));
+    fs::create_directory_symlink(fs::absolute(manual), linked);
+    fs::create_directory(folder + "/20250101-000000");
+    fs::create_directory(folder + "/20250101-000000-10");
     for (int n = 0; n < 5; ++n) {
         fs::create_directory("incoming");
         assert(Storage::Replace("incoming/data", std::to_string(n)));
@@ -105,10 +114,30 @@ void CheckBackup() {
     }
     std::vector<std::string> kept;
     List(folder, &kept);
-    assert(kept.size() == 3);
-    assert(Storage::Replace(note, folder + "/" + kept.front() + "\n"));
+    assert(kept.size() == 5);
+    assert(Storage::ReadOrEmpty(manual + "/data") == "hand-kept" && fs::is_symlink(linked));
+    std::string last;
+    for (const auto& name : kept) {
+        const auto path = folder + "/" + name;
+        if (Storage::ReadOrEmpty(path + "/data") == "3") last = path;
+    }
+    assert(!last.empty() && Storage::Replace(note, last + "\n"));
     assert(Backup::Recover(places, title, &error));
     assert(!fs::exists(note) && Storage::ReadOrEmpty(save) == "4");
+    fs::rename(places.save, "parked-save");
+    assert(Storage::Replace(note, linked + "\n"));
+    assert(!Backup::Recover(places, title, &error));
+    assert(fs::exists(note) && fs::is_symlink(linked) && !fs::exists(places.save));
+    fs::rename("parked-save", places.save);
+    assert(Backup::Recover(places, title, &error));
+    fs::rename(places.backups, "original-backups");
+    fs::create_directory_symlink(fs::absolute("original-backups"), places.backups);
+    assert(Storage::Replace(note, last + "\n"));
+    assert(!Backup::Recover(places, title, &error));
+    assert(fs::exists(note) && Storage::ReadOrEmpty(save) == "4");
+    fs::remove(places.backups);
+    fs::rename("original-backups", places.backups);
+    assert(Backup::Recover(places, title, &error));
 }
 
 void CheckArchive() {
@@ -143,6 +172,15 @@ void CheckArchive() {
     assert(Archive::Pack(files, "repeat.zip", &error));
     assert(!Archive::Unpack("repeat.zip", "ambiguous", title, &hashes, &error));
     assert(!fs::exists("ambiguous"));
+
+    // Neither an external file nor a directory link belongs to a save.
+    fs::create_symlink(fs::absolute("save.zip"), "source/linked");
+    assert(!Archive::List("source", title, List, &files, &error));
+    fs::remove("source/linked");
+    fs::create_directory_symlink(fs::absolute("extracted"), "source/linked");
+    assert(!Archive::List("source", title, List, &files, &error));
+    assert(!Archive::List("source/linked", title, List, &files, &error));
+    std::puts("Save storage: manual backup retention, recovery and linked entries PASS");
 }
 
 void CheckTransfers() {

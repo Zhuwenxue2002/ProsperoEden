@@ -9,10 +9,12 @@
 #include "remote/save_backup.h"
 #include "storage_io.h"
 
+#include <cerrno>
 #include <filesystem>
 #include <memory>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace Eden::Remote {
 namespace {
@@ -31,9 +33,17 @@ SyncResult Failed(std::string message, const std::string& user = {}) {
     return Result(SyncOutcome::failed, std::move(message), user);
 }
 
-void Remove(const std::string& path) {
-    std::error_code ignored;
-    fs::remove_all(path, ignored);
+bool RemoveArchive(const std::string& path) {
+    // The work ZIP is always a file. Never recursively delete a directory
+    // at that path or proceed to overwrite an archive we could not clear.
+    return ::unlink(path.c_str()) == 0 || errno == ENOENT;
+}
+
+bool RemoveIncoming(const std::string& path) {
+    if (!Storage::IsDirectoryNoFollow(path)) return errno == ENOENT;
+    std::error_code status;
+    fs::remove_all(path, status);
+    return !status;
 }
 
 // What each game's save data was when the console last had it in step with the store: the
@@ -87,7 +97,10 @@ bool KeepSynced(const std::string& path, nlohmann::json& synced, const std::stri
 bool Replace(const std::string& zip, const SyncPlaces& places, const std::string& title,
              const std::string& expected, const Stopped& stopped, InStep* now, std::string* error) {
     const std::string incoming = places.save + ".incoming";
-    Remove(incoming);
+    if (!RemoveIncoming(incoming)) {
+        *error = "Cannot prepare the save staging folder " + incoming;
+        return false;
+    }
     SaveArchive::Unpacked hashes;
     if (SaveArchive::Unpack(zip, incoming, title, &hashes, error)) {
         if (stopped && stopped()) {
@@ -100,7 +113,7 @@ bool Replace(const std::string& zip, const SyncPlaces& places, const std::string
             return true;
         }
     }
-    Remove(incoming);
+    RemoveIncoming(incoming);
     return false;
 }
 
@@ -143,8 +156,8 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
     if (made) return Failed("Cannot create " + places.work, user);
     const std::string packed = places.work + "/" + title + ".zip";
     const std::string fetched = places.work + "/" + title + "-store.zip";
-    Remove(packed);
-    Remove(fetched);
+    if (!Storage::IsDirectoryNoFollow(places.work) || !RemoveArchive(packed) || !RemoveArchive(fetched))
+        return Failed("Cannot prepare save sync archives in " + places.work, user);
     LocalSave local;
     local.file_name = title + ".zip";
     if (!folder.files.empty()) {
@@ -249,8 +262,8 @@ SyncResult SyncSaveData(const std::string& type, const nlohmann::json& settings,
         done = KeepSynced(state_path, state, title, now);
         if (!done) error = "Cannot write " + state_path;
     }
-    Remove(packed);
-    Remove(fetched);
+    RemoveArchive(packed);
+    RemoveArchive(fetched);
     if (!done) return Failed(error, user);
     return result;
 }

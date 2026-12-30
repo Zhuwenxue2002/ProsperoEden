@@ -1,37 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote/download_files.h"
+#include "storage_io.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
-#include <fcntl.h>
 #include <filesystem>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace Eden::Remote::DownloadFiles {
-// PS5 titles cannot use lstat. Open each component in order since O_NOFOLLOW
-// only applies to the last component of a path.
-bool IsDirectory(const std::string& path) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) return false;
-    ::close(fd);
-    return true;
-}
-
 Staging::Staging(const Paths& paths, const std::string& source, const std::string& id)
     : root(paths.downloads), server(root + "/" + Catalog::PathComponent(source)),
       game(server + "/" + Catalog::PathComponent(id)) {}
 
 bool Staging::Prepare() const {
     for (const auto* path : {&root, &server, &game}) {
-        if (::mkdir(path->c_str(), 0777) != 0 && (errno != EEXIST || !IsDirectory(*path))) return false;
+        if (::mkdir(path->c_str(), 0777) != 0 && (errno != EEXIST || !Storage::IsDirectoryNoFollow(*path))) return false;
     }
     return true;
 }
 
 bool Staging::Ready() const {
-    return IsDirectory(root) && IsDirectory(server) && IsDirectory(game);
+    return Storage::IsDirectoryNoFollow(root) && Storage::IsDirectoryNoFollow(server) &&
+           Storage::IsDirectoryNoFollow(game);
 }
 
 void Staging::Remove(const std::vector<std::string>& names) const {
@@ -45,15 +37,11 @@ void Staging::Remove(const std::vector<std::string>& names) const {
 
 std::int64_t Size(const std::string& path, std::error_code& error) {
     error.clear();
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) {
+    struct stat info {};
+    if (!Storage::StatNoFollow(path, info)) {
         if (errno != ENOENT) error = {errno, std::generic_category()};
         return -1;
     }
-    struct stat info {};
-    if (::fstat(fd, &info) != 0) error = {errno, std::generic_category()};
-    ::close(fd);
-    if (error) return -1;
     if (!S_ISREG(info.st_mode)) {
         error = std::make_error_code(std::errc::invalid_argument);
         return -1;
@@ -121,7 +109,7 @@ bool Batch::Publish(std::string* error) const {
         }
         if (!ec && !ready) {
             std::filesystem::create_directories(folder, ec);
-            ready = !ec && IsDirectory(folder);
+            ready = !ec && Storage::IsDirectoryNoFollow(folder);
         }
         if (ec || !ready || std::rename(file.staged.c_str(), file.target.c_str()) != 0) {
             *error = "Cannot move the download into " + folder;

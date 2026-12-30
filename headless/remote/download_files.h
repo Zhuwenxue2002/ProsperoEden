@@ -11,8 +11,6 @@
 #include <vector>
 
 namespace Eden::Remote::DownloadFiles {
-bool IsDirectory(const std::string& path);
-
 struct Staging {
     Staging(const Paths& paths, const std::string& source, const std::string& id);
     std::string root;

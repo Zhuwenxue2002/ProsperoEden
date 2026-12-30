@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A game's save data as one file; see save_archive.h.
 #include "save_archive.h"
+#include "storage_io.h"
 
 #include "file_names.h"
 
@@ -96,7 +97,7 @@ bool Walk(const std::string& folder, const std::string& name, Lister lister, Fol
     for (const std::string& entry : entries) {
         const std::string path = folder + "/" + entry;
         struct stat info {};
-        if (stat(path.c_str(), &info) != 0) {
+        if (!Storage::StatNoFollow(path, info)) {
             *error = "Cannot read " + path;
             return false;
         }
@@ -184,7 +185,7 @@ size_t Md5Take(void* user, mz_uint64, const void* data, size_t size) {
 bool List(const std::string& folder, const std::string& root, Lister lister, Folder* files, std::string* error) {
     *files = Folder{};
     struct stat info {};
-    if (stat(folder.c_str(), &info) != 0) {
+    if (!Storage::StatNoFollow(folder, info)) {
         if (errno == ENOENT) return true;
         *error = "Cannot read " + folder;
         return false;

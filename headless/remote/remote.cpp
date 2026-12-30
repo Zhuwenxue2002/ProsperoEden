@@ -493,7 +493,7 @@ void RemoveLeftovers(const Shared& s) {
         queued.insert(DownloadFiles::Staging(s.paths, entry.source, entry.id).game);
     const auto names = [&](const std::string& folder) {
         std::vector<std::string> list;
-        if (!DownloadFiles::IsDirectory(folder) || !s.lister(folder, &list)) list.clear();
+        if (!Storage::IsDirectoryNoFollow(folder) || !s.lister(folder, &list)) list.clear();
         std::erase_if(list, [](const std::string& name) {
             return name.empty() || name == "." || name == ".." || name.find('/') != name.npos;
         });

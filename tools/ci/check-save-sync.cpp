@@ -93,6 +93,14 @@ void CheckSaveSync() {
     assert(SaveArchive::Hash(remote, &expected, &error));
     assert(SaveArchive::Pack(remote, "server.zip", &error));
 
+    const auto collision = places.work + "/" + title + "-store.zip";
+    fs::create_directories(collision);
+    assert(Storage::Replace(collision + "/keep", "user data"));
+    const auto blocked = SyncSaveData("test", {}, game, places, {}, [] { return false; });
+    assert(blocked.outcome == SyncOutcome::failed && Storage::ReadOrEmpty(collision + "/keep") == "user data");
+    assert(Storage::ReadOrEmpty(live) == "before" && !fs::exists(state));
+    fs::remove_all(collision);
+
     const auto run = [&](SyncChoice choice = SyncChoice::server) {
         server.finished = server.uploaded = false;
         server.confirmed_hash.clear();
@@ -109,6 +117,15 @@ void CheckSaveSync() {
     assert(run().outcome == SyncOutcome::failed);
     assert(!server.finished && !fs::exists(state) && Storage::ReadOrEmpty(live) == "before");
     server.plan.remote_hash = expected;
+    const auto incoming = places.save + ".incoming";
+    assert(Storage::Replace(incoming, "keep this file"));
+    const auto conflict = SyncSaveData("test", {}, game, places,
+        [](const SavePlan&, const LocalSave&) { return SyncChoice::server; }, [] { return false; });
+    assert(conflict.outcome == SyncOutcome::failed && Storage::ReadOrEmpty(incoming) == "keep this file");
+    assert(!server.finished && !fs::exists(state) && Storage::ReadOrEmpty(live) == "before");
+    fs::remove(incoming);
+    fs::create_directory(incoming);
+    assert(Storage::Replace(incoming + "/leftover", "interrupted"));
     server.cancel = true;
     assert(run().outcome == SyncOutcome::failed);
     assert(!server.finished && !fs::exists(state) && Storage::ReadOrEmpty(live) == "before");

@@ -10,10 +10,30 @@
 #include <string>
 #include <string_view>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace Eden::Storage {
 enum class ReadResult { Ok, Missing, Error };
+
+// PS5 titles cannot use lstat. O_NOFOLLOW protects the last component,
+// so callers walking a tree must inspect each directory as they go.
+inline bool IsDirectoryNoFollow(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    ::close(fd);
+    return true;
+}
+
+inline bool StatNoFollow(const std::string& path, struct stat& info) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    const bool ok = ::fstat(fd, &info) == 0;
+    const int error = errno;
+    ::close(fd);
+    if (!ok) errno = error;
+    return ok;
+}
 
 // A streaming reader also closes on early returns and allocation failures.
 inline auto OpenRead(const std::string& path) {
