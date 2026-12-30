@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Apply the port's fixes to an unpacked Eden tree. Both the PS5 prepare step and the Linux host
-# build use this, so a clean host build cannot skip the patches that the PS5 build gets.
+# Apply the port's patches to the Eden tree unpacked by make prepare.
 # Usage: tools/apply-eden-patches.sh <eden-source-dir> <eden-archive-name>
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

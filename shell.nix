@@ -214,15 +214,10 @@ pkgs.mkShell {
   env = {
     # sourced by every non-interactive bash; restores our PATH after scripts reset it
     BASH_ENV = "${bashEnv}";
-    # Host builds use nixpkgs' Clang wrapper with libc++: its headers and link path go with the
-    # compiler, which the unwrapped driver alone does not provide (`<print>` needs libc++).
-    HOST_CC = "${llvm21.libcxxClang}/bin/clang";
+    # Keep the wrapped compiler for the launcher asset tools and native dependencies.
     HOST_CXX = "${llvm21.libcxxClang}/bin/clang++";
     CC = "${llvm21.libcxxClang}/bin/clang";
     CXX = "${llvm21.libcxxClang}/bin/clang++";
-    # CMake finds llvm21.clang's unwrapped scanner before PATH; hand it the wrapper that
-    # carries the same libc++/libc search paths as HOST_CXX for the host module scan.
-    HOST_CLANG_SCAN_DEPS = "${clangTools}/bin/clang-scan-deps";
     # Payload SDK wrappers select the LLVM install; the shim reports our bindir/libdir
     LLVM_CONFIG = "${shimBin}/bin/llvm-config";
     # shimLib/llvmspirv for LLVM 21 host tools; libc++/OpenSSL for the built host binaries,
