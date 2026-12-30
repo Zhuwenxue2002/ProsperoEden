@@ -208,8 +208,16 @@ jobs:
         id: build
         timeout-minutes: 315
         run: |
+          # Use the same build date in Eden's CMake metadata and PE's boot
+          # trace when the same commit is built again on another runner.
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+          export SOURCE_DATE_EPOCH TZ=UTC
+          date -u -d "@$SOURCE_DATE_EPOCH" '+Release source time: %Y-%m-%dT%H:%M:%SZ'
           ccache --zero-stats
           make release
+          # Keep the symbols and the intermediate executable identifiable
+          # separately from the final eboot.bin and the Actions wrappers.
+          sha256sum build/symbols/*.elf build/headless-native/eboot.elf build/release/PPSA99008/self-updater.elf
 
       - name: Report disk, ccache and the linker
         if: always()

@@ -189,6 +189,12 @@ artifact for [build-cache.yml](../.github/workflows/build-cache.yml).
 Only a manual dispatch starts Release build. A push, pull request or new tag alone does
 not start it. A newer run on the same branch cancels the previous run.
 
+The release step sets `SOURCE_DATE_EPOCH` to the checked-out commit's timestamp.
+The build date in the boot trace and Eden version metadata is therefore in UTC and
+identifies the source revision's time. Use the Actions run for the actual build time.
+When comparing runs of one commit, compare the inner ZIP digest in `SHA256SUMS` and
+the ELF hashes in the build log. GitHub wraps each artifact in its own archive.
+
 - The build checks ZIP integrity, the presence of `eboot.bin`, entry modes (0777), the
   version from `param.json` and the checksum. It keeps `dist/` as the `ProsperoEden`
   artifact for 7 days and `build/symbols/` as `ProsperoEden-symbols` for 7 days on a
