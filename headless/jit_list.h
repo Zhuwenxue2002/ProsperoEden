@@ -39,7 +39,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <memory>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -113,7 +112,7 @@ inline bool Save(const std::string& path, const BuildId& build, const std::vecto
 // Empty when there is no list, it is another build's, or it is damaged.
 inline std::vector<Value> Load(const std::string& path, const BuildId& build) {
     std::vector<Value> entries;
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> input(std::fopen(path.c_str(), "rb"), std::fclose);
+    auto input = Storage::OpenRead(path);
     auto* file = input.get();
     if (!file) return entries;
     char magic[4]{};

@@ -15,16 +15,20 @@
 namespace Eden::Storage {
 enum class ReadResult { Ok, Missing, Error };
 
+// A streaming reader also closes on early returns and allocation failures.
+inline auto OpenRead(const std::string& path) {
+    const auto close = [](std::FILE* file) { std::fclose(file); };
+    return std::unique_ptr<std::FILE, decltype(close)>(std::fopen(path.c_str(), "rb"), close);
+}
+
 // A missing file can be initialized. A failed or partial read must never be
 // interpreted as a new profile, an empty save configuration or an empty queue.
 inline ReadResult Read(const std::string& path, std::string& contents,
                        std::size_t limit = std::string::npos) {
     contents.clear();
-    const auto close = [](std::FILE* file) { std::fclose(file); };
-    auto* input = std::fopen(path.c_str(), "rb");
-    if (!input) return errno == ENOENT ? ReadResult::Missing : ReadResult::Error;
+    auto file = OpenRead(path);
+    if (!file) return errno == ENOENT ? ReadResult::Missing : ReadResult::Error;
 
-    std::unique_ptr<std::FILE, decltype(close)> file(input, close);
     char buffer[4096];
     while (const auto count = std::fread(buffer, 1, sizeof(buffer), file.get())) {
         if (count > limit - contents.size()) {

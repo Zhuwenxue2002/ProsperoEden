@@ -34,7 +34,8 @@ namespace pe::gfx
 bool load_dds_bc7(const std::string &path, Blocks *blocks)
 {
     *blocks = Blocks{};
-    std::FILE *file = std::fopen(path.c_str(), "rb");
+    auto input = Eden::Storage::OpenRead(path);
+    std::FILE *file = input.get();
     if (file == nullptr)
         return false;
     // "DDS ", a header of 124 bytes, then the newer header of 20 that names the format.
@@ -55,7 +56,6 @@ bool load_dds_bc7(const std::string &path, Blocks *blocks)
         blocks->bc7.resize(static_cast<std::size_t>((width + 3) / 4) * static_cast<std::size_t>((height + 3) / 4) * 16);
         ok = std::fread(blocks->bc7.data(), 1, blocks->bc7.size(), file) == blocks->bc7.size();
     }
-    std::fclose(file);
     if (!ok)
     {
         *blocks = Blocks{};
@@ -69,7 +69,8 @@ bool load_dds_bc7(const std::string &path, Blocks *blocks)
 bool load_tga(const std::string &path, Image *image, ImageLimits limits)
 {
     *image = Image{};
-    std::FILE *file = std::fopen(path.c_str(), "rb");
+    auto input = Eden::Storage::OpenRead(path);
+    std::FILE *file = input.get();
     if (file == nullptr)
         return false;
     unsigned char header[18]{};
@@ -83,10 +84,7 @@ bool load_tga(const std::string &path, Image *image, ImageLimits limits)
          static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4 <= limits.bytes;
     ok = ok && std::fseek(file, header[0], SEEK_CUR) == 0; // image ID field
     if (!ok)
-    {
-        std::fclose(file);
         return false;
-    }
 
     const bool top_first = (header[17] & 0x20) != 0;
     image->width = width;
@@ -97,7 +95,6 @@ bool load_tga(const std::string &path, Image *image, ImageLimits limits)
     {
         if (std::fread(row.data(), 1, row.size(), file) != row.size())
         {
-            std::fclose(file);
             *image = Image{};
             return false;
         }
@@ -113,7 +110,6 @@ bool load_tga(const std::string &path, Image *image, ImageLimits limits)
             out[3] = bytes == 4 ? in[3] : 255;
         }
     }
-    std::fclose(file);
     return true;
 }
 
