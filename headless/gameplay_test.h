@@ -15,7 +15,7 @@
 // a session down to the states that actually changed, and the game this was written for does not read it. A replayed
 // pad therefore reports itself at rest rather than the room it was recorded in. The touchpad is
 // worth leaving alone while recording too: its tap and its hold are counted in calls into
-// Pad::Consume rather than in time (pad.cpp, kSelectTapPolls), and a replay reaches Consume once
+// Pad::Consume rather than in time (pad_buttons.cpp, kSelectTapPolls), and a replay reaches Consume once
 // per recorded state rather than once per poll. Every other button, the sticks and the triggers
 // are pure state and replay exactly.
 //
@@ -162,7 +162,7 @@ inline bool Take(ps5::pad::Data& sample) {
     sample.triggers.r2 = replay.state.r2;
     sample.connected = replay.state.connected ? 1 : 0;
     // timestamp_us stays 0: motion is not recorded, and a stand-in timestamp would only make
-    // Pad::Consume compute a delta for vectors that are all zero (pad.cpp:375).
+    // Pad::Consume compute a delta for vectors that are all zero.
     replay.have = false;
     delivered_frame = replay.frame;
     ++delivered;

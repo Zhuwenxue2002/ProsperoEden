@@ -15,8 +15,8 @@ for file in "$root"/third_party/miniz/{miniz,miniz_tdef,miniz_tinfl,miniz_zip}.c
 done
 sources=(
     "$root"/tools/ci/check-{storage,save-sync,catalog,directory,cover,romm,remote}.cpp
-    "$root"/tools/ci/check-{haptics,menu-audio,library-scan,textures}.cpp
-    "$root/headless/pad_haptics.cpp"
+    "$root"/tools/ci/check-{pad-buttons,haptics,menu-audio,library-scan,textures}.cpp
+    "$root"/headless/pad_{buttons,haptics}.cpp
     "$root"/headless/prosperoeden/pe/audio/{mixer,sounds,wav}.cpp
     "$root"/headless/remote/{save_backup,save_archive,catalog,catalog_cache,save_sync,download_files}.cpp
     "$root"/headless/remote/{remote,ftp,stream_check}.cpp

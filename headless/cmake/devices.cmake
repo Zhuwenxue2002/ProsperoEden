@@ -53,7 +53,8 @@ eden_patch(npad_source "${npad_entry}"
     "Pinned NPad::ControllerUpdate changed")
 write_derived("${PORT_BUILD_DIR}/npad.cpp" "${npad_source}")
 eden_source_override(core hle/service/hid/resources/npad/npad.cpp "${PORT_BUILD_DIR}/npad.cpp")
-add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp" "${EDEN_PORT_DIR}/pad_haptics.cpp"
+add_library(eden-pad STATIC "${EDEN_PORT_DIR}/pad.cpp"
+    "${EDEN_PORT_DIR}/pad_buttons.cpp" "${EDEN_PORT_DIR}/pad_haptics.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/input_engine.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/input_poller.cpp"
     "${PROJECT_SOURCE_DIR}/src/input_common/drivers/virtual_gamepad.cpp")
@@ -61,7 +62,8 @@ target_include_directories(eden-pad PUBLIC "${EDEN_PORT_DIR}" "${device_contract
 target_link_libraries(eden-pad PUBLIC common)
 target_compile_options(eden-pad PRIVATE -fno-rtti -fwrapv $<$<BOOL:${PS5_NATIVE}>:-femulated-tls> -mcx16)
 set_property(TARGET eden-pad PROPERTY CXX_SCAN_FOR_MODULES ON)
-set_source_files_properties("${EDEN_PORT_DIR}/pad_haptics.cpp" PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+set_source_files_properties("${EDEN_PORT_DIR}/pad_buttons.cpp" "${EDEN_PORT_DIR}/pad_haptics.cpp"
+    PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_sources(audio_core PRIVATE "${EDEN_PORT_DIR}/audio.cpp")
 # audio.cpp defines the global classes declared by audio_devices.h. Eden's
 # included headers still import common modules.

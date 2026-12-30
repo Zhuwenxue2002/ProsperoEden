@@ -21,6 +21,7 @@ void CheckDirectory();
 void CheckCover();
 void CheckTextures();
 void CheckRomm();
+void CheckPadButtons();
 void CheckHaptics();
 void CheckMenuAudio();
 void CheckLibraryScan();
@@ -422,6 +423,7 @@ void CheckSettings() {
 } // namespace
 
 int main() {
+    CheckPadButtons();
     CheckHaptics();
     CheckMenuAudio();
     CheckLibraryScan();

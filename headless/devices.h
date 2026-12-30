@@ -10,7 +10,7 @@
 #include <vector>
 #include "input_common/drivers/virtual_gamepad.h"
 #include "input_common/input_engine.h"
-#include "button_mapping.h"
+#include "pad_buttons.h"
 #include "pad_haptics.h"
 #include "ps5_pad.hpp"
 
@@ -75,8 +75,8 @@ public:
     bool TouchpadSplitUnknown() const { return touch_split_unknown.load(); }
     // The speed mode a shortcut asks for (Touchpad with a D-pad direction while a game runs):
     // turbo, slow, or the standard mode the session started in.
-    enum class SpeedShortcut : unsigned { none, standard, slow, turbo };
-    SpeedShortcut TakeSpeedShortcut() { return static_cast<SpeedShortcut>(speed_shortcut.exchange(0)); }
+    using SpeedShortcut = PadButtons::SpeedShortcut;
+    SpeedShortcut TakeSpeedShortcut() { return speed_shortcut.exchange(SpeedShortcut::none); }
     // Players with a controller (bit per player), and those whose controller came or went.
     unsigned ConnectedPlayers() const { return connected_players.load(); }
     unsigned TakeConnectionChanges() { return connection_changes.exchange(0); }
@@ -91,7 +91,7 @@ public:
     // Held sideways (the game says so), the
     // DualSense is still held as usual, and Consume also turns what it sends by a quarter
     // (stick, button places, motion).
-    enum class Grip : u8 { usual, sideways_left, sideways_right, upright_left, upright_right };
+    using Grip = PadButtons::Grip;
     void SetGrip(std::size_t player, Grip grip) {
         if (player < kMaxPlayers) grips[player].store(grip);
     }
@@ -105,24 +105,9 @@ private:
         // Present whenever the handle is.
         std::unique_ptr<HapticStream> haptics;
         HapticStream::Stats last_haptic_stats;
-        u32 last_buttons = 0;
         u64 last_motion_us = 0;
-        // The touchpad as a game button (the guest's Minus unless mapped otherwise), see Consume.
-        bool touch_chord = false;  // this press was part of a shortcut
-        bool select_held = false;  // a long press: its button stays down until the release
-        unsigned touch_polls = 0;  // polls the touchpad has been down
-        unsigned select_pulse = 0; // polls left of a tap's press
         unsigned touch_width = 0; // no coordinates: retain the configured touchpad mapping
-        bool touch_right = false; // latched when clicked, until the release pulse ends
-        // Touchpad + L1 is held for a moment before it leaves the game; a release cancels it.
-        // Measured on the samples' own timestamps, counted when a controller sends none.
-        u64 menu_started_us = 0;
-        unsigned menu_samples = 0;
-        bool menu_tracking = false;
-        // Touchpad + R1 toggles the overlay when it is let go: by then the exit chord is known,
-        // and a three-key press that leaves the game must not also rewrite the setting.
-        bool hud_held = false;
-        bool hud_blocked = false;  // the exit chord owns this touchpad press
+        PadButtons buttons;
     };
     void Rescan();
     void OpenSlot(std::size_t player, int user);
@@ -138,7 +123,7 @@ private:
     std::atomic<bool> exit_hold_started = false;
     std::atomic<bool> hud_toggle = false;
     std::atomic<bool> touch_split_unknown = false;
-    std::atomic<unsigned> speed_shortcut = 0; // Pad::SpeedShortcut, once per chord
+    std::atomic<SpeedShortcut> speed_shortcut = SpeedShortcut::none;
     std::atomic<unsigned> connected_players = 0;
     std::atomic<unsigned> connection_changes = 0;
     unsigned polls_since_scan = 0;

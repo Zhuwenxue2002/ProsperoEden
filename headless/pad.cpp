@@ -22,16 +22,6 @@ extern "C" int sceUserServiceGetLoginUserIdList(LoginUserIdList* list);
 namespace Eden {
 // Look for newly signed-in (or signed-out) users about once a second at the 4 ms poll interval.
 constexpr unsigned kPollsPerScan = 250;
-// The touchpad is a game button (the guest's Minus unless the mapping says otherwise) as well as
-// the shortcut key. So that a shortcut never reaches the game as a press, a tap presses the button
-// when the touchpad is released (for about 100 ms), and a press held this long (about a quarter of
-// a second) holds it.
-constexpr unsigned kSelectTapPolls = 25;
-constexpr unsigned kSelectHoldPolls = 60;
-// Touchpad + L1 leaves only after this hold; a short press is a game input combination or a miss.
-constexpr u64 kExitHoldUs = 1'000'000;
-// A controller that sends no sample timestamps is counted instead: about a second of samples.
-constexpr unsigned kExitHoldSamples = 250;
 // Eden's virtual gamepad numbers the right Joy-Con's SL and SR after its named buttons
 // (hid_core, emulated_controller.cpp: virtual_button_params).
 constexpr int kRightSL = 20;
@@ -320,202 +310,51 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         Button::ButtonA, Button::ButtonB, Button::ButtonX, Button::ButtonY, Button::TriggerL,
         Button::TriggerR, Button::TriggerZL, Button::TriggerZR, Button::ButtonPlus, Button::ButtonMinus,
         Button::StickL, Button::StickR};
-    static constexpr ButtonMask kPad[kPadButtons] = {
-        kButtonCross, kButtonCircle, kButtonSquare, kButtonTriangle, kButtonL1, kButtonR1, kButtonL2,
-        kButtonR2, kButtonL3, kButtonR3, kButtonOptions, kButtonCreate, kButtonTouchPad};
-    static constexpr std::pair<ButtonMask, Button> fixed[] = {
-        {kButtonLeft, Button::ButtonLeft}, {kButtonUp, Button::ButtonUp},
-        {kButtonRight, Button::ButtonRight}, {kButtonDown, Button::ButtonDown},
-        // SL and SR, the shoulder buttons of a single Joy-Con held sideways: L1 and R1 press them
-        // too. A game that takes single Joy-Cons asks for SL + SR on its controller screen, and
-        // nothing pressed them before. Eden passes them to the game only for that controller
-        // style (left Joy-Con: virtual buttons 16 and 17, right Joy-Con: kRightSL and kRightSR).
-        {kButtonL1, Button::ButtonSL}, {kButtonR1, Button::ButtonSR},
-        {kButtonL1, static_cast<Button>(kRightSL)}, {kButtonR1, static_cast<Button>(kRightSR)},
-    };
     auto& slot = slots[player];
     const Grip grip = grips[player].load();
-    // The game button the touchpad presses (tap or hold, see kSelectTapPolls); the Create button
-    // presses it too while it has no game button of its own.
-    const int touch_button = MappedTo(mapping, pad_touchpad);
-    const bool create_free = MappedTo(mapping, pad_create) < 0;
-    const auto down = [&](int game, u32 buttons, bool left, bool right) {
-        const int pad = mapping[game];
-        const int clicked = slot.touch_right ? game_plus : touch_button;
-        const bool touch_down = game == clicked && (slot.select_held || slot.select_pulse > 0);
-        const bool create_down = game == touch_button && create_free && (buttons & kButtonCreate) != 0;
-        return touch_down || create_down || (pad != pad_touchpad &&
-            ((buttons & kPad[pad]) != 0 || (pad == pad_l2 && left) || (pad == pad_r2 && right)));
+    const auto& buttons = slot.buttons;
+    // SetButton notifies callbacks on every write. Publish each final button
+    // once, after all mapping, shortcut and single Joy-Con substitutions.
+    const auto emit_buttons = [&] {
+        const auto state = buttons.Resolve(mapping, grip);
+        engine->SetButtonState(player, Button::ButtonLeft, state.left);
+        engine->SetButtonState(player, Button::ButtonUp, state.up);
+        engine->SetButtonState(player, Button::ButtonRight, state.right);
+        engine->SetButtonState(player, Button::ButtonDown, state.down);
+        // SL and SR are used only by single Joy-Cons. Map both pairs so the
+        // game can also use L1 + R1 on its controller selection screen.
+        const bool sl = buttons.Held(kButtonL1), sr = buttons.Held(kButtonR1);
+        engine->SetButtonState(player, Button::ButtonSL, sl);
+        engine->SetButtonState(player, Button::ButtonSR, sr);
+        engine->SetButtonState(player, kRightSL, sl);
+        engine->SetButtonState(player, kRightSR, sr);
+        for (int i = 0; i < kGameButtons; ++i)
+            engine->SetButtonState(player, kGame[i], state.game[i]);
     };
-    const auto set_touch = [&](u32 pressed, bool left, bool right) {
-        if (touch_button >= 0)
-            engine->SetButtonState(player, kGame[touch_button], down(touch_button, pressed, left, right));
-        engine->SetButtonState(player, kGame[game_plus], down(game_plus, pressed, left, right));
-    };
-    // A single Joy-Con held upright has Minus or Plus, not both: what presses either presses
-    // the one it has. Applied after every set_touch, which also updates the right-click Plus.
-    const auto set_menu = [&](u32 buttons, bool left, bool right) {
-        if (grip != Grip::upright_left && grip != Grip::upright_right) return;
-        engine->SetButtonState(player, grip == Grip::upright_left ? Button::ButtonMinus : Button::ButtonPlus,
-                               down(game_minus, buttons, left, right) || down(game_plus, buttons, left, right));
-    };
-    bool last_left = false, last_right = false;  // the triggers of the poll's last sample
     const auto axis = [this](u8 raw) {
         const float x = (static_cast<int>(raw) - 128) / (raw < 128 ? 128.0f : 127.0f);
         return std::abs(x) <= deadzone ? 0.0f :
             std::copysign((std::abs(x) - deadzone) / (1.0f - deadzone), x);
     };
-    auto& last_buttons = slots[player].last_buttons;
     // Player 1's states go to the recording before the substitutions below take them for usable
     // or not (gameplay_test.h): replaying puts them back through the same substitutions.
     const bool recording = player == 0 && GameplayTest::Recording();
     for (const auto& raw : samples) {
         if (recording) GameplayTest::Record(raw);
         const bool usable = is_usable(raw);
-        auto sample = usable ? raw : neutral_data(raw.timestamp_us);
-        const auto pressed = sample.buttons;
-        // Latch the click side before checking shortcuts, including simultaneous presses.
-        const bool touch = (pressed & kButtonTouchPad) != 0;
-        const bool touched = (last_buttons & kButtonTouchPad) != 0;
-        if (touch && !touched) {
-            slot.touch_chord = false;
-            slot.touch_polls = 0;
-            slot.select_pulse = 0;
-            slot.hud_blocked = false;  // a new press may toggle the overlay again
-            slot.touch_right = slot.touch_width > 0 && sample.touch.count == 1 &&
-                sample.touch.points[0].x < slot.touch_width &&
-                sample.touch.points[0].x >= slot.touch_width / 2;
-        }
-        // Only the Select (left) side owns shortcuts; the right side remains game input.
-        constexpr ButtonMask menu_chord = kButtonTouchPad | kButtonL1;
-        constexpr ButtonMask hud_chord = kButtonTouchPad | kButtonR1;
-        // Speed modes: D-pad up is faster, down slower, left back to the standard speed. The same
-        // touchpad press keeps them out of the game's input.
-        constexpr ButtonMask turbo_chord = kButtonTouchPad | kButtonUp;
-        constexpr ButtonMask slow_chord = kButtonTouchPad | kButtonDown;
-        constexpr ButtonMask standard_chord = kButtonTouchPad | kButtonLeft;
-        const bool menu = !slot.touch_right && (pressed & menu_chord) == menu_chord;
-        // The overlay's chord is acted on when it is let go (below), not when it goes down.
-        const bool hud_held = !slot.touch_right && (pressed & hud_chord) == hud_chord;
-        // A speed chord is read only when no other shortcut chord matched: with R1 held for the
-        // HUD, a D-pad press is not also a Turbo request. One speed chord at a time, too.
-        const bool turbo = !menu && !hud_held && !slot.touch_right && (pressed & turbo_chord) == turbo_chord;
-        const bool slow = !menu && !hud_held && !turbo && !slot.touch_right && (pressed & slow_chord) == slow_chord;
-        const bool standard = !menu && !hud_held && !turbo && !slow && !slot.touch_right &&
-                              (pressed & standard_chord) == standard_chord;
-        // Exit: the chord must be held for a second, so a game's own L1 + touchpad input does not
-        // end the session by accident. A release before then cancels it. The hold is measured on
-        // the samples' own clock: a poll hands over a batch of samples taken earlier, so the time
-        // the batch is processed would overstate it and a press let go at 950 ms could leave.
-        const bool menu_edge = menu && (last_buttons & menu_chord) != menu_chord;
-        if (menu_edge) {
-            slot.menu_started_us = raw.timestamp_us;
-            slot.menu_samples = 0;
-            slot.menu_tracking = true;
-            // This press leaves the game; it is not also the overlay's.
-            slot.hud_blocked = true;
-            exit_hold_started = true;
-        }
-        if (menu && slot.menu_tracking) {
-            bool held = false;
-            if (raw.timestamp_us != 0 && slot.menu_started_us != 0 &&
-                raw.timestamp_us >= slot.menu_started_us) {
-                held = raw.timestamp_us - slot.menu_started_us >= kExitHoldUs;
-            } else {
-                // A controller that sends no timestamps (the development input) is counted instead.
-                held = ++slot.menu_samples >= kExitHoldSamples;
-            }
-            if (held) {
-                return_to_menu = true;
-                slot.menu_tracking = false;
-            }
-        }
-        if (!menu) {
-            // Let go before the second: the press does not leave the game, so the overlay may
-            // still have it. A completed exit keeps it blocked until the next press.
-            if (slot.menu_tracking) slot.hud_blocked = false;
-            slot.menu_tracking = false;
-        }
-        // One chord has one meaning, and the release is the last word: a three-key press that ends
-        // the game has blocked the overlay by then, instead of also rewriting its setting.
-        if (usable && slot.hud_held && !hud_held && !slot.hud_blocked) hud_toggle = true;
-        slot.hud_held = hud_held;
-        if (turbo && (last_buttons & turbo_chord) != turbo_chord)
-            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::turbo));
-        if (slow && (last_buttons & slow_chord) != slow_chord)
-            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::slow));
-        if (standard && (last_buttons & standard_chord) != standard_chord)
-            speed_shortcut.store(static_cast<unsigned>(SpeedShortcut::standard));
-        // Only the buttons of the chord that matched are taken from the game: a HUD press must not
-        // also swallow a D-pad press the game is using.
-        ButtonMask shortcut_buttons = 0;
-        if (menu) shortcut_buttons |= menu_chord;
-        if (hud_held) shortcut_buttons |= hud_chord;
-        if (turbo) shortcut_buttons |= turbo_chord;
-        if (slow) shortcut_buttons |= slow_chord;
-        if (standard) shortcut_buttons |= standard_chord;
-        if (shortcut_buttons) sample.buttons &= ~shortcut_buttons;
-        if (shortcut_buttons) {
-            slot.touch_chord = true;
-            slot.select_held = false;
-        }
-        if (!touch && touched) {
-            if (!slot.touch_chord && !slot.select_held) slot.select_pulse = kSelectTapPolls + 1;
-            slot.select_held = false;
-        }
-        if (!usable) {
-            // A controller that went away neither tapped nor holds anything.
-            slot.select_pulse = 0;
-            slot.select_held = false;
-            slot.menu_tracking = false;
-            slot.hud_blocked = false;
-        }
-        last_buttons = pressed;
-        // Do not emit a D-pad edge before remapping it: callbacks can observe transient presses.
-        for (const auto [mask, button] : fixed) {
-            if (grip == Grip::upright_left &&
-                (mask & (kButtonLeft | kButtonUp | kButtonRight | kButtonDown))) continue;
-            engine->SetButtonState(player, button, (sample.buttons & mask) != 0);
-        }
-        // The game's buttons are digital: the analog triggers count from the threshold.
-        const bool left = sample.triggers.l2 / 255.0f >= trigger_threshold;
-        const bool right = sample.triggers.r2 / 255.0f >= trigger_threshold;
-        for (int game = 0; game < kGameButtons; ++game) {
-            const int pad = mapping[game];
-            if (pad == pad_touchpad) continue;  // set_touch
-            engine->SetButtonState(player, kGame[game], down(game, sample.buttons, left, right));
-        }
-        set_touch(sample.buttons, left, right);
-        last_left = left;
-        last_right = right;
+        const auto sample = usable ? raw : neutral_data(raw.timestamp_us);
+        const auto actions = slot.buttons.Apply(sample, slot.touch_width, trigger_threshold);
+        if (actions.exit_hold_started) exit_hold_started = true;
+        if (actions.return_to_menu) return_to_menu = true;
+        if (actions.hud_toggle) hud_toggle = true;
+        if (actions.speed != SpeedShortcut::none) speed_shortcut = actions.speed;
+        emit_buttons();
         float left_x = axis(sample.left_stick.x), left_y = -axis(sample.left_stick.y);
         float right_x = axis(sample.right_stick.x), right_y = -axis(sample.right_stick.y);
         if (grip == Grip::upright_left || grip == Grip::upright_right) {
-            // A single Joy-Con held upright. The game reads only what that Joy-Con has: one
-            // stick, four buttons (a left Joy-Con's arrows, where Right is the game's A, Down
-            // its B, Up its X and Left its Y; a right Joy-Con's A, B, X and Y), two shoulder
-            // buttons, Minus or Plus (set_menu), and the stick's click. On the DualSense the
-            // buttons mapped to A, B, X and Y are those four, and the arrows move the stick as
-            // either stick does: a Joy-Con has no arrows besides its four buttons. L and R,
-            // ZL and ZR, Plus and Minus, L3 and R3 each press the one the Joy-Con has.
-            const auto held = [&](int game) { return down(game, sample.buttons, left, right); };
-            const auto arrow = [&](ButtonMask mask) { return (sample.buttons & mask) != 0; };
-            const bool upright_left = grip == Grip::upright_left;
-            if (upright_left) {
-                engine->SetButtonState(player, Button::ButtonUp, held(game_x));
-                engine->SetButtonState(player, Button::ButtonRight, held(game_a));
-                engine->SetButtonState(player, Button::ButtonDown, held(game_b));
-                engine->SetButtonState(player, Button::ButtonLeft, held(game_y));
-            }
-            engine->SetButtonState(player, upright_left ? Button::TriggerL : Button::TriggerR,
-                                   held(game_l) || held(game_r));
-            engine->SetButtonState(player, upright_left ? Button::TriggerZL : Button::TriggerZR,
-                                   held(game_zl) || held(game_zr));
-            set_menu(sample.buttons, left, right);
-            engine->SetButtonState(player, upright_left ? Button::StickL : Button::StickR,
-                                   held(game_left_stick) || held(game_right_stick));
-            const float arrows_x = static_cast<float>(arrow(kButtonRight)) - static_cast<float>(arrow(kButtonLeft));
-            const float arrows_y = static_cast<float>(arrow(kButtonUp)) - static_cast<float>(arrow(kButtonDown));
+            // A physical arrow moves the upright Joy-Con's only stick.
+            const float arrows_x = static_cast<float>(buttons.Held(kButtonRight)) - buttons.Held(kButtonLeft);
+            const float arrows_y = static_cast<float>(buttons.Held(kButtonUp)) - buttons.Held(kButtonDown);
             if (arrows_x != 0.0f || arrows_y != 0.0f) {
                 // Full tilt, also on a diagonal.
                 const float tilt = arrows_x != 0.0f && arrows_y != 0.0f ? std::numbers::sqrt2_v<float> / 2.0f : 1.0f;
@@ -529,21 +368,8 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
                 right_y = left_y;
             }
         } else if (grip != Grip::usual) {
-            // A single Joy-Con held sideways: its game reads the stick and the four buttons by
-            // where they are in that grip. The left one lies with its top to the left, the right
-            // one with its top to the right; the DualSense is held as usual, so what it sends is
-            // turned by a quarter the other way. A place (top, right, bottom, left) is pressed by
-            // the arrow or the shape there, and either stick is the Joy-Con's.
-            const auto at = [&](ButtonMask arrow, ButtonMask shape) {
-                return (sample.buttons & (arrow | shape)) != 0;
-            };
-            const bool top = at(kButtonUp, kButtonTriangle), east = at(kButtonRight, kButtonCircle);
-            const bool bottom = at(kButtonDown, kButtonCross), west = at(kButtonLeft, kButtonSquare);
+            // Rotate the stronger stick in the same direction as the buttons.
             const bool sideways_left = grip == Grip::sideways_left;
-            engine->SetButtonState(player, sideways_left ? Button::ButtonRight : Button::ButtonY, top);
-            engine->SetButtonState(player, sideways_left ? Button::ButtonDown : Button::ButtonX, east);
-            engine->SetButtonState(player, sideways_left ? Button::ButtonLeft : Button::ButtonA, bottom);
-            engine->SetButtonState(player, sideways_left ? Button::ButtonUp : Button::ButtonB, west);
             const bool use_right = right_x * right_x + right_y * right_y > left_x * left_x + left_y * left_y;
             const float x = use_right ? right_x : left_x, y = use_right ? right_y : left_y;
             left_x = right_x = sideways_left ? y : -y;
@@ -579,12 +405,6 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             }
         }
     }
-    // Once per poll: a touchpad held long enough becomes a held press, and a tap's press runs out.
-    if ((last_buttons & kButtonTouchPad) != 0 && !slot.touch_chord && !slot.select_held &&
-        ++slot.touch_polls >= kSelectHoldPolls)
-        slot.select_held = true;
-    if (slot.select_pulse > 0) --slot.select_pulse;
-    set_touch(last_buttons, last_left, last_right);
-    set_menu(last_buttons, last_left, last_right);
+    if (slot.buttons.FinishPoll()) emit_buttons();
 }
 }
