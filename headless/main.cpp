@@ -186,10 +186,34 @@ public:
     };
     const std::size_t count = std::size_t{1} << (table.GetAddressSpaceBits() - 12);
     std::size_t pages = 0, mismatches = 0;
+#ifdef EDEN_DEV_PROFILE
+    // A nonzero direct entry is a bias added to the guest address. Count
+    // complete, naturally aligned segments sharing one bias. This is a layout
+    // sample only: pages may change while scanning, and no aliases are made.
+    std::size_t direct_pages = 0, run = 0, previous_page = 0;
+    std::size_t uniform16 = 0, aligned16 = 0, uniform64 = 0, uniform2m = 0;
+    std::uint64_t previous_bias = 0;
+#endif
     for (std::size_t page = 0; page < count; ++page) {
         if (raw[page] == 0 && raw[mirror + page] == 0) continue;
         ++pages;
-        if (expected(raw[page]) == raw[mirror + page]) continue;
+        const auto packed = raw[page];
+        const auto bias = raw[mirror + page];
+#ifdef EDEN_DEV_PROFILE
+        if (bias != 0) {
+            ++direct_pages;
+            run = page == previous_page + 1 && bias == previous_bias ? run + 1 : 1;
+            previous_page = page;
+            previous_bias = bias;
+            if ((page & 3) == 3 && run >= 4) {
+                uniform16 += 4;
+                if ((bias & 0x3fff) == 0) aligned16 += 4;
+            }
+            if ((page & 15) == 15 && run >= 16) uniform64 += 16;
+            if ((page & 511) == 511 && run >= 512) uniform2m += 512;
+        }
+#endif
+        if (expected(packed) == bias) continue;
         std::this_thread::yield(); // an update may be between its two stores
         const std::uint64_t entry = raw[page], direct = raw[mirror + page];
         if (expected(entry) == direct) continue;
@@ -198,6 +222,12 @@ public:
                         static_cast<unsigned long long>(entry), static_cast<unsigned long long>(direct));
     }
     std::printf("EDEN_JIT_TABLE check pages=%zu mismatches=%zu\n", pages, mismatches);
+#ifdef EDEN_DEV_PROFILE
+    std::printf("EDEN_JIT_SEGMENTS bits=%zu direct_pages=%zu uniform16k_pages=%zu aligned16k_pages=%zu "
+                "uniform64k_pages=%zu uniform2m_pages=%zu\n",
+                static_cast<std::size_t>(table.GetAddressSpaceBits()), direct_pages,
+                uniform16, aligned16, uniform64, uniform2m);
+#endif
 }
 
 // First start with filesystem access: copy what the sandbox kept (settings, covers, Eden's saves
