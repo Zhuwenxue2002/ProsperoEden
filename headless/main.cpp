@@ -120,8 +120,9 @@ import common.memory;
 #include "core/memory.h"
 extern "C" bool eden_jit_shared;  // headless/dynarmic/jit_group_support.inc
 extern "C" bool eden_page_reuse;  // headless/dynarmic/page_reuse_pass.inc
+#ifdef PS5_NATIVE
 extern "C" bool eden_reuse_first_address;
-extern "C" unsigned long long eden_page_first_candidates;
+#endif
 extern "C" unsigned long long eden_page_reuse_groups, eden_page_reuse_accesses;
 extern "C" bool eden_free_moves;  // headless/dynarmic/reg_alloc.cmake
 extern "C" bool eden_alloc_r13;  // headless/dynarmic/reg_alloc.cmake
@@ -186,34 +187,10 @@ public:
     };
     const std::size_t count = std::size_t{1} << (table.GetAddressSpaceBits() - 12);
     std::size_t pages = 0, mismatches = 0;
-#ifdef EDEN_DEV_PROFILE
-    // A nonzero direct entry is a bias added to the guest address. Count
-    // complete, naturally aligned segments sharing one bias. This is a layout
-    // sample only: pages may change while scanning, and no aliases are made.
-    std::size_t direct_pages = 0, run = 0, previous_page = 0;
-    std::size_t uniform16 = 0, aligned16 = 0, uniform64 = 0, uniform2m = 0;
-    std::uint64_t previous_bias = 0;
-#endif
     for (std::size_t page = 0; page < count; ++page) {
         if (raw[page] == 0 && raw[mirror + page] == 0) continue;
         ++pages;
-        const auto packed = raw[page];
-        const auto bias = raw[mirror + page];
-#ifdef EDEN_DEV_PROFILE
-        if (bias != 0) {
-            ++direct_pages;
-            run = page == previous_page + 1 && bias == previous_bias ? run + 1 : 1;
-            previous_page = page;
-            previous_bias = bias;
-            if ((page & 3) == 3 && run >= 4) {
-                uniform16 += 4;
-                if ((bias & 0x3fff) == 0) aligned16 += 4;
-            }
-            if ((page & 15) == 15 && run >= 16) uniform64 += 16;
-            if ((page & 511) == 511 && run >= 512) uniform2m += 512;
-        }
-#endif
-        if (expected(packed) == bias) continue;
+        if (expected(raw[page]) == raw[mirror + page]) continue;
         std::this_thread::yield(); // an update may be between its two stores
         const std::uint64_t entry = raw[page], direct = raw[mirror + page];
         if (expected(entry) == direct) continue;
@@ -222,12 +199,6 @@ public:
                         static_cast<unsigned long long>(entry), static_cast<unsigned long long>(direct));
     }
     std::printf("EDEN_JIT_TABLE check pages=%zu mismatches=%zu\n", pages, mismatches);
-#ifdef EDEN_DEV_PROFILE
-    std::printf("EDEN_JIT_SEGMENTS bits=%zu direct_pages=%zu uniform16k_pages=%zu aligned16k_pages=%zu "
-                "uniform64k_pages=%zu uniform2m_pages=%zu\n",
-                static_cast<std::size_t>(table.GetAddressSpaceBits()), direct_pages,
-                uniform16, aligned16, uniform64, uniform2m);
-#endif
 }
 
 // First start with filesystem access: copy what the sandbox kept (settings, covers, Eden's saves
@@ -753,8 +724,9 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
         {"jit_table_check=on", jit_table_check, true},
         // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
         {"jit_page_reuse=off", eden_page_reuse, false},
-        // Keep grouping but rebuild the low address for the baseline.
-        {"jit_first_address=off", eden_reuse_first_address, false},
+#ifdef PS5_NATIVE
+        {"jit_first_address=on", eden_reuse_first_address, true},
+#endif
         // Ordered and exclusive reads are a locked RMW again, as upstream (headless/cmake/dynarmic.cmake).
         {"jit_plain_ordered_reads=off", eden_plain_ordered_reads, false},
         // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).
@@ -2282,11 +2254,9 @@ struct GameRun {
                     lock.unlock();
                     Eden::Crash::DevelopmentRequest(Eden::AppFile("crash-app.txt"));
                     if (poll == 0)
-                        std::printf("EDEN_JIT_PAGE_REUSE enabled=%d groups=%llu accesses=%llu first_address=%d first_candidates=%llu\n", eden_page_reuse ? 1 : 0,
+                        std::printf("EDEN_JIT_PAGE_REUSE enabled=%d groups=%llu accesses=%llu\n", eden_page_reuse ? 1 : 0,
                                     __atomic_load_n(&eden_page_reuse_groups, __ATOMIC_RELAXED),
-                                    __atomic_load_n(&eden_page_reuse_accesses, __ATOMIC_RELAXED),
-                                    eden_reuse_first_address ? 1 : 0,
-                                    __atomic_load_n(&eden_page_first_candidates, __ATOMIC_RELAXED));
+                                    __atomic_load_n(&eden_page_reuse_accesses, __ATOMIC_RELAXED));
                     if (jit_table_check && poll == 0) {
                         if (auto* process = system.ApplicationProcess())
                             CheckDirectTable(process->GetPageTable().GetImpl());

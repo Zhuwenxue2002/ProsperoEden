@@ -7,11 +7,8 @@
 extern "C" {
 // dev-settings jit_page_reuse=off; read when a block is compiled.
 bool eden_page_reuse = true;
-#ifdef EDEN_FIRST_ADDRESS_PROFILE
-bool eden_reuse_first_address = EDEN_FIRST_ADDRESS_DEFAULT;
-unsigned long long eden_page_first_candidates = 0;
-#else
-constexpr bool eden_reuse_first_address = EDEN_FIRST_ADDRESS_DEFAULT;
+#ifdef EDEN_DEV_FIRST_ADDRESS
+bool eden_reuse_first_address = false;
 #endif
 // Groups formed and the accesses they hold, counted while blocks are compiled.
 unsigned long long eden_page_reuse_groups = 0;
@@ -166,25 +163,20 @@ static void EdenPageReusePass(IR::Block& block, const A64::UserConfig& conf) {
     }
     close_all();
     unsigned long long groups = 0, accesses = 0;
-#ifdef EDEN_FIRST_ADDRESS_PROFILE
-    unsigned long long first_candidates = 0;
-#endif
     for (const Group& group : closed) {
         if (group.members.size() < 2) {
             continue;
         }
         const IR::Block::iterator first = group.members.front().at;
         IR::Value low{group.root};
-        // The first access's SSA address already dominates the lookup. When it
-        // starts the span, use it directly instead of rebuilding root + low.
-        // A later member's address may not be defined here yet.
-        const bool first_is_low = group.low != 0 && group.members.front().offset == group.low;
-#ifdef EDEN_FIRST_ADDRESS_PROFILE
-        first_candidates += first_is_low;
-#endif
-        if (first_is_low && eden_reuse_first_address) {
+#ifdef EDEN_DEV_FIRST_ADDRESS
+        // Only the first member's address is guaranteed to be defined here.
+        // Keep the original root when the span starts at offset zero.
+        if (eden_reuse_first_address && group.low != 0 && group.members.front().offset == group.low) {
             low = first->GetArg(1);
-        } else if (group.low != 0) {
+        } else
+#endif
+        if (group.low != 0) {
             low = IR::Value{&*block.PrependNewInst(first, IR::Opcode::Add64,
                 {IR::Value{group.root}, IR::Value{static_cast<u64>(group.low)}, IR::Value{false}})};
         }
@@ -198,9 +190,5 @@ static void EdenPageReusePass(IR::Block& block, const A64::UserConfig& conf) {
     if (groups != 0) {
         __atomic_fetch_add(&eden_page_reuse_groups, groups, __ATOMIC_RELAXED);
         __atomic_fetch_add(&eden_page_reuse_accesses, accesses, __ATOMIC_RELAXED);
-#ifdef EDEN_FIRST_ADDRESS_PROFILE
-        if (first_candidates != 0)
-            __atomic_fetch_add(&eden_page_first_candidates, first_candidates, __ATOMIC_RELAXED);
-#endif
     }
 }
