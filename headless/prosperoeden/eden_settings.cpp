@@ -103,6 +103,7 @@ void CopyPerformanceFlags(const auto& from, auto& to) {
     to.reactive_flushing = from.reactive_flushing;
     to.skip_invalidation = from.skip_invalidation;
     to.compact_memory = from.compact_memory;
+    to.static_compile = from.static_compile;
 }
 
 void CopyPreferences(const auto& from, auto& to) {

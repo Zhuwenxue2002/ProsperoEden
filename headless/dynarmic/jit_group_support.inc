@@ -52,7 +52,7 @@ void EdenLeaveGroup(JitGroup& group, void* member) {
 namespace {
 // The application's group: the shared one with the most member cores (system processes and
 // unshared JITs have groups of their own).
-std::shared_ptr<JitGroup> EdenApplicationGroup() {
+std::shared_ptr<JitGroup> EdenApplicationGroup(const void* table = nullptr) {
     std::lock_guard lock{eden_groups_mutex};
     std::shared_ptr<JitGroup> best;
     std::size_t most = 1;
@@ -60,6 +60,11 @@ std::shared_ptr<JitGroup> EdenApplicationGroup() {
         auto group = weak.lock();
         if (!group)
             continue;
+        // A startup pass knows its process. Do not guess by number of cores.
+        if (table) {
+            if (group->key == table) return group;
+            continue;
+        }
         std::lock_guard members{group->mutex};
         if (group->members.size() > most) {
             most = group->members.size();
@@ -102,14 +107,13 @@ extern "C" void eden_jit_list_close(void* handle, std::vector<unsigned long long
 // their own compilations and never wait. 1: compiled; 0: nothing to do (already compiled, or a
 // clear is under way); 2: every usable region is busy, try this location again; -1: stop (the
 // game's JITs are gone, or every region is at its reserve).
-extern "C" int eden_jit_precompile(void* handle, unsigned long long location) {
-    JitGroup* const group = handle ? static_cast<std::shared_ptr<JitGroup>*>(handle)->get() : nullptr;
+static int EdenCompileBlock(JitGroup* group, u64 location, std::vector<unsigned long long>* successors) {
     if (!group)
         return -1;
     std::lock_guard precompiling{group->precompile_mutex};
     std::array<void*, 8> members{};
     std::size_t count = 0;
-    int (*compile)(void*, u64) = nullptr;
+    int (*compile)(void*, u64, std::vector<unsigned long long>*) = nullptr;
     std::size_t (*space)(void*) = nullptr;
     {
         std::lock_guard lock{group->mutex};
@@ -129,12 +133,35 @@ extern "C" int eden_jit_precompile(void* handle, unsigned long long location) {
               [](const auto& a, const auto& b) { return a.first > b.first; });
     bool busy = false;
     for (std::size_t i = 0; i < count; ++i) {
-        const int result = compile(order[i].second, location);
+        const int result = compile(order[i].second, location, successors);
         if (result >= 0)
             return result;
         busy |= result == -3;
     }
     return busy ? 2 : -1;
+}
+
+extern "C" int eden_jit_precompile(void* handle, unsigned long long location) {
+    auto* owner = static_cast<std::shared_ptr<JitGroup>*>(handle);
+    return EdenCompileBlock(owner ? owner->get() : nullptr, location, nullptr);
+}
+
+// Before Run, the process table identifies the only group we may compile for.
+// This pass never opens history or publishes speculative blocks to the disk list.
+extern "C" void* eden_static_open(const void* table) {
+    if (!table) return nullptr;
+    auto group = EdenApplicationGroup(table);
+    return group ? new std::shared_ptr<JitGroup>(std::move(group)) : nullptr;
+}
+
+extern "C" void eden_static_close(void* handle) {
+    delete static_cast<std::shared_ptr<JitGroup>*>(handle);
+}
+
+extern "C" int eden_static_block(void* handle, unsigned long long location,
+                                 std::vector<unsigned long long>* successors) {
+    auto* owner = static_cast<std::shared_ptr<JitGroup>*>(handle);
+    return EdenCompileBlock(owner->get(), location, successors);
 }
 
 extern "C" void eden_jit_path_counters(unsigned core, unsigned long long* out) {

@@ -318,7 +318,7 @@ private:
     // at its reserve: half of it stays for the core's own compilations, so that a session which
     // goes somewhere the list does not cover is no closer to a clear than it would be with a
     // region half the size. -3: the core is compiling here.
-    int EdenPrecompile(IR::LocationDescriptor descriptor) {
+    int EdenPrecompile(IR::LocationDescriptor descriptor, std::vector<unsigned long long>* successors) {
         const size_t RESERVE = conf.code_cache_size / 2;
         if (group->clearing.load(std::memory_order_seq_cst))
             return 0;
@@ -358,12 +358,20 @@ private:
         if (group->invalidations != invalidations)
             return 0;  // the game changed code meanwhile: this block may be of the old code
         JitGroup::Block registered{};
-        return group->Register(descriptor, {emitted.entrypoint, emitted.size}, emitter.eden_range_first,
-                               emitter.eden_range_last, emitter.eden_pending_sites, registered) ? 1 : 0;
+        if (!group->Register(descriptor, {emitted.entrypoint, emitted.size}, emitter.eden_range_first,
+                             emitter.eden_range_last, emitter.eden_pending_sites, registered))
+            return 0;
+        // The linker already knows both direct branch destinations and constant
+        // return continuations. Keep the complete descriptor (including FPCR).
+        if (successors) {
+            for (const auto& site : emitter.eden_pending_sites)
+                successors->push_back(site.target.Value());
+        }
+        return 1;
     }
 
-    static int EdenPrecompileThunk(void* member, u64 location) {
-        return static_cast<Impl*>(member)->EdenPrecompile(IR::LocationDescriptor{location});
+    static int EdenPrecompileThunk(void* member, u64 location, std::vector<unsigned long long>* successors) {
+        return static_cast<Impl*>(member)->EdenPrecompile(IR::LocationDescriptor{location}, successors);
     }
 
     // Room left in the member's region as of its last compilation (no lock: it is only a hint

@@ -184,7 +184,7 @@ public:
     static constexpr std::size_t history_limit = 4'000'000;
     std::optional<std::vector<unsigned long long>> history;
     u64 invalidations = 0;
-    int (*precompile)(void* member, u64 location) = nullptr;
+    int (*precompile)(void* member, u64 location, std::vector<unsigned long long>* successors) = nullptr;
     std::size_t (*space)(void* member) = nullptr;
     std::mutex precompile_mutex;
 

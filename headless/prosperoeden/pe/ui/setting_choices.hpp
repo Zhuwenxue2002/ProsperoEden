@@ -49,7 +49,7 @@ inline std::string frame_gen_unavailable(int method)
 inline constexpr bool Preferences::*kPerformanceFields[] = {
     &Preferences::block_list, &Preferences::async_shaders, &Preferences::fast_gpu,
     &Preferences::unsafe_cpu, &Preferences::unsafe_dma, &Preferences::reactive_flushing,
-    &Preferences::skip_invalidation, &Preferences::compact_memory};
+    &Preferences::skip_invalidation, &Preferences::compact_memory, &Preferences::static_compile};
 static_assert(std::size(kPerformanceFields) == std::tuple_size_v<decltype(GameSettings::performance)>);
 
 std::string performance_name(int row);

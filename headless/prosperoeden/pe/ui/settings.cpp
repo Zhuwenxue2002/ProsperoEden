@@ -139,6 +139,7 @@ enum PerformanceRow : int
     speed_reactive_flushing,
     speed_skip_invalidation,
     speed_compact_memory,
+    speed_static_compile,
     speed_limit_row,     // how fast a game may run: the row a game's own settings have after the switches
     speed_slow_row,      // what Slow mode runs at
     speed_turbo_row,     // what Turbo mode runs at
@@ -478,7 +479,8 @@ std::string performance_name(int row)
     static constexpr const char *kNames[kPerformanceRows] = {
         TR("Compile ahead"), TR("Asynchronous shaders"), TR("Faster GPU emulation"),
         TR("Faster CPU emulation"), TR("Faster DMA"), TR("Reactive flushing"),
-        TR("Skip CPU invalidation"), TR("Compact memory"), TR("Speed limit"), TR("Slow speed"),
+        TR("Skip CPU invalidation"), TR("Compact memory"), TR("Static recompilation"),
+        TR("Speed limit"), TR("Slow speed"),
         TR("Turbo speed"), TR("Memory")};
     // Asynchronous shaders act with Vulkan only.
     return std::string{tr(kNames[row])} + (row == speed_async_shaders ? " (Vulkan)" : "");
@@ -498,7 +500,8 @@ const char *Launcher::performance_about(int row)
         TR("Skips some checks when a game changes memory the GPU uses: faster, and textures "
            "can be stale."),
         TR("Gives back memory a game left empty, 16 KiB at a time. More free memory; a game that "
-           "writes there again can stutter for a moment.")};
+           "writes there again can stutter for a moment."),
+        TR("Compiles reachable startup code before a 64-bit game runs, even on first launch. May increase loading time.")};
     // The speed limit is the row after the switches here and in a game's own settings
     // (game_options.cpp), so the same line describes it in both.
     if (row == speed_limit_row)
@@ -609,7 +612,7 @@ void OptionList::update(float dt, const DialogState &dialogs, const Preferences 
     }
 }
 
-std::array<bool, 8> OptionList::switch_states(Modal modal, const Preferences &prefs)
+std::array<bool, OptionList::switch_count> OptionList::switch_states(Modal modal, const Preferences &prefs)
 {
     switch (modal)
     {

@@ -68,7 +68,7 @@ store = (root / 'headless/settings_store.h').read_text()
 assert 'bool block_list = false;' in store and 'bool block_list = true;' not in store
 assert 'if (std::filesystem::exists(Eden::AppFile("block-list.txt"))) Eden::JitList::enabled = true;' in release
 
-# Settings > Performance in the launcher: its eight switches are the general values.
+# Settings > Performance in the launcher: its switches are the general values.
 services = (root / 'headless/prosperoeden/eden_settings.cpp').read_text()
 load = services.split('pe::ui::Preferences EdenServices::preferences() {', 1)[1].split('\n}\n', 1)[0]
 save = services.split('bool EdenServices::set_preferences(', 1)[1].split('\n}\n', 1)[0]
@@ -77,9 +77,17 @@ assert 'CopyPerformanceFlags(speed, result);' in load
 assert 'CopyPerformanceFlags(preferences, speed);' in save
 copy_flags = services.split('void CopyPerformanceFlags(', 1)[1].split('\n}\n', 1)[0]
 for name in ('block_list', 'async_shaders', 'fast_gpu', 'unsafe_cpu', 'unsafe_dma', 'reactive_flushing',
-             'skip_invalidation', 'compact_memory'):
+             'skip_invalidation', 'compact_memory', 'static_compile'):
     assert f'to.{name} = from.{name};' in copy_flags, name
     assert f'"{name}", &PerformanceSettings::{name}' in store, name
+# The entry graph is independent of history and must finish before either
+# the history worker or guest execution. Per-game flags append after compact memory.
+assert 'bool static_compile = false;' in store
+assert 'settings.performance.static_compile' in run
+assert 'if (static_compile && !leaving())' in release
+assert release.index('Eden::StaticCompile::Run(') < release.index('StartJitList(jit_list)') < release.index('system.Run();')
+choices = (root / 'headless/prosperoeden/pe/ui/setting_choices.hpp').read_text()
+assert '&Preferences::compact_memory, &Preferences::static_compile' in choices
 # The speed limit (Settings > Performance > Speed limit) is a general value too, and its first step
 # is 100%: the speed every session had before the setting existed.
 assert 'result.speed_limit = speed.speed_limit;' in load

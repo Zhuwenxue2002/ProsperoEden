@@ -16,6 +16,9 @@
 #include "guest_fault.h"
 #include "performance.h"
 #include "jit_list.h"
+#ifdef PS5_NATIVE
+#include "static_compile.h"
+#endif
 #include "boot_trace.h"
 #ifdef PS5_NATIVE
 #include <cerrno>
@@ -108,6 +111,7 @@ import common.frontend;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
 import common.memory;
+#include "core/arm/debug.h"
 #include "core/hle/kernel/k_process.h"  // every build: the game's code address (jit_list.h)
 #ifdef PS5_NATIVE
 #include "core/hle/kernel/k_thread.h"
@@ -116,7 +120,6 @@ import common.memory;
 #ifdef EDEN_DEV_PROFILE
 #include "crash_trigger.h"
 #include "watch.h"
-#include "core/arm/debug.h"
 #include "core/memory.h"
 extern "C" bool eden_jit_shared;  // headless/dynarmic/jit_group_support.inc
 extern "C" bool eden_page_reuse;  // headless/dynarmic/page_reuse_pass.inc
@@ -1686,6 +1689,7 @@ struct GameRun {
     Core::System& system;
     SessionWindow& window;
     Eden::Pad* pad;
+    bool static_compile;
     std::shared_ptr<Completion> completion = std::make_shared<Completion>();
     bool return_to_menu = false;
     double session_seconds = 0.0;
@@ -1745,6 +1749,36 @@ struct GameRun {
 #endif
 #ifdef EDEN_DEV_PROFILE
         PrepareDevelopmentWatch();
+#endif
+#ifdef PS5_NATIVE
+        if (static_compile && !leaving()) {
+            auto* process = system.ApplicationProcess();
+            if (process && process->Is64Bit()) {
+                auto& table = process->GetPageTable();
+                auto& impl = table.GetImpl();
+                const void* key = impl.DirectTable();
+                if (!key) key = impl.entries.data();
+                // The guest has not started. Reuse the last RX range during this
+                // walk only, without taking the kernel map lock for every edge.
+                u64 rx_start = 0, rx_size = 0;
+                const auto executable = [&](u64 pc) {
+                    if (pc - rx_start < rx_size) return true;
+                    Kernel::KMemoryInfo info{};
+                    Kernel::Svc::PageInfo page{};
+                    if (table.QueryInfo(&info, &page, pc).IsError()) return false;
+                    const auto region = info.GetSvcMemoryInfo();
+                    if (region.state != Kernel::Svc::MemoryState::Code ||
+                        region.permission != Kernel::Svc::MemoryPermission::ReadExecute) return false;
+                    rx_start = region.base_address;
+                    rx_size = region.size;
+                    return true;
+                };
+                Eden::StaticCompile::Run(key, GetInteger(process->GetEntryPoint()),
+                                         GetInteger(Core::FindMainModuleEntrypoint(process)), executable, leaving);
+            } else {
+                std::puts("EDEN_STATIC_COMPILE unavailable (requires an A64 application)");
+            }
+        }
 #endif
         // The blocks this game compiled in earlier sessions, compiled ahead on a spare CPU.
         Eden::JitList::Session jit_list;
@@ -2481,7 +2515,7 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
         Passed("core_initialized");
         for (unsigned cycle = 0; guest && cycle < cycles; ++cycle) {
             if (game) LOG_INFO(Frontend, "EDEN_GAME_SESSION_BEGIN {}", cycle + 1);
-            GameRun run{*this, system, window, pad.get()};
+            GameRun run{*this, system, window, pad.get(), settings.performance.static_compile};
             result = run.Execute(cycle, game_contents);
             if (result == SessionResult::failed) return result;
         }

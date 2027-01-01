@@ -17,7 +17,7 @@
 //     "diagnostics": { "detailed_logging": false, "immediate_logs": false },
 //     "performance": { "block_list": false, "async_shaders": false, "fast_gpu": false,
 //                      "unsafe_cpu": false, "unsafe_dma": false, "reactive_flushing": true,
-//                      "skip_invalidation": false, "compact_memory": false, "memory_layout": "4Gb",
+//                      "skip_invalidation": false, "compact_memory": false, "static_compile": false, "memory_layout": "4Gb",
 //                      "speed_limit": "100", "slow_speed": "50", "turbo_speed": "200" },
 //     "game_files": "/mnt/ext1/eden",
 //     "library": { "last_game": "Game [id].nsp", "recent": ["Game [id].nsp"] },

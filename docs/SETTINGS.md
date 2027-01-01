@@ -16,6 +16,9 @@ The settings that take more than a line to explain: the Performance switches and
 | Reactive flushing | `reactive_flushing` | on | Keeps what a game reads back from the GPU exact. Off is faster; some effects break. |
 | Skip CPU invalidation | `skip_invalidation` | off | Skips some checks when a game changes memory the GPU uses. Textures can be stale. |
 | Compact memory | `compact_memory` | off | Gives back memory a game wrote but left mostly empty, 16 KiB at a time instead of 2 MiB (see [Memory](#memory)). More free memory; a game that writes there again waits about 0.3 ms for it, so a game that keeps rewriting such memory can stutter. Measured: 100 to 300 MiB more free in two games, at the same frame rate. |
+| Static recompilation | `static_compile` | off | On PS5, compile part of a 64-bit game's startup code before it runs, including the first launch. This can add loading time. The normal JIT handles any remaining code. |
+
+**Static recompilation** follows direct branches and known return addresses from the process and main module entries. Each launch uses the current game code. The pass visits up to 4,096 candidates and checks a 100 ms budget between blocks. It saves no executable code. **Compile ahead** can still use previous sessions' block lists after this pass. Both options use the same code generator and memory protections.
 
 A game can have its own values: in its settings, **Performance** (see [Settings per game](#settings-per-game)). In the settings file, `"performance"` at the top level is what the switches set, and one inside a game's entry under `"games"` is that game's, whose values go first:
 

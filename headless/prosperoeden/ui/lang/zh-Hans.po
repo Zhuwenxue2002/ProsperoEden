@@ -312,6 +312,12 @@ msgstr "紧凑内存"
 
 #. A switch: the program code a game used in earlier sessions is prepared (compiled) while the game starts. Keep it short.
 #: pe/ui/game_options.cpp, pe/ui/settings.cpp
+msgid "Static recompilation"
+msgstr "静态重编译"
+
+msgid "Compiles reachable startup code before a 64-bit game runs, even on first launch. May increase loading time."
+msgstr "在 64 位游戏运行前编译从入口可达的部分代码，首次启动也生效。可能增加加载时间。"
+
 msgid "Compile ahead"
 msgstr "预先编译"
 

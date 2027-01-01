@@ -8,6 +8,7 @@
 
 #include <array>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace pe::ui
@@ -37,7 +38,8 @@ struct OptionList
     };
 
     static Layout layout_for(Modal modal);
-    static std::array<bool, 8> switch_states(Modal modal, const Preferences &prefs);
+    static constexpr std::size_t switch_count = std::tuple_size_v<decltype(GameSettings::performance)>;
+    static std::array<bool, switch_count> switch_states(Modal modal, const Preferences &prefs);
     float row_top(Modal modal, int index) const;
     void reset(Modal modal, int selected, int count, const Preferences &prefs);
     void update(float dt, const DialogState &dialogs, const Preferences &prefs, float responsiveness);
@@ -45,7 +47,7 @@ struct OptionList
     int row = 0;
     ListView rows;
     tween::Spring cursor;
-    std::array<tween::Spring, 8> switches{};
+    std::array<tween::Spring, switch_count> switches{};
 };
 
 enum class MappingTarget { all_games, game, menu };

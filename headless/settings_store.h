@@ -405,6 +405,7 @@ struct PerformanceSettings {
     bool reactive_flushing = true;   // Eden's reactive flushing: off is faster, some effects break
     bool skip_invalidation = false;  // Eden's skip_cpu_inner_invalidation: fewer cache invalidations
     bool compact_memory = false;     // the guest's memory in 16 KiB pages where it is mostly zeroes
+    bool static_compile = false;     // bounded A64 startup graph, independent of block history
     int memory_layout = 0;           // index into kMemoryLayoutKeys (0 is the Switch's own 4 GiB)
     int speed_limit = 0;             // index into kSpeedLimitKeys (0 is 100%, the console's own pace)
     int slow_speed = kSlowSpeedDefault;   // index into kSlowSpeedKeys: what Slow mode runs at
@@ -426,6 +427,7 @@ inline constexpr PerformanceFlag kPerformanceFlags[] = {
     {"reactive_flushing", &PerformanceSettings::reactive_flushing},
     {"skip_invalidation", &PerformanceSettings::skip_invalidation},
     {"compact_memory", &PerformanceSettings::compact_memory},
+    {"static_compile", &PerformanceSettings::static_compile},
 };
 inline constexpr Choice<PerformanceSettings> kPerformanceChoices[] = {
     {"memory_layout", &PerformanceSettings::memory_layout, kMemoryLayoutKeys},
@@ -464,7 +466,7 @@ struct GameSettings {
     int controller = -1;        // index into kControllerKeys
     bool own_mapping = false;   // the game has a button mapping of its own: mapping
     ButtonMapping mapping = kDefaultMapping;
-    std::array<int, kPerformanceSwitches> performance{-1, -1, -1, -1, -1, -1, -1, -1};  // Settings::kPerformanceFlags
+    std::array<int, kPerformanceSwitches> performance{-1, -1, -1, -1, -1, -1, -1, -1, -1};  // Settings::kPerformanceFlags
     int64_t rng_seed = -1;      // 0 to 4294967295, or -1: no seed (load_address.h)
     int speed_limit = -1;       // index into kSpeedLimitKeys ("performance" / "speed_limit")
     int slow_speed = -1;        // index into kSlowSpeedKeys ("performance" / "slow_speed")
