@@ -318,15 +318,16 @@ private:
     // at its reserve: half of it stays for the core's own compilations, so that a session which
     // goes somewhere the list does not cover is no closer to a clear than it would be with a
     // region half the size. -3: the core is compiling here.
-    int EdenPrecompile(IR::LocationDescriptor descriptor, std::vector<unsigned long long>* successors) {
+    int EdenPrecompile(IR::LocationDescriptor descriptor, std::vector<unsigned long long>* successors, EdenNative::Request* native) {
         const size_t RESERVE = conf.code_cache_size / 2;
         if (group->clearing.load(std::memory_order_seq_cst))
             return 0;
         u64 invalidations = 0;
+        bool already = false;
         {
             std::lock_guard lock{group->mutex};
-            if (group->Find(descriptor))
-                return 0;
+            already = group->Find(descriptor) != nullptr;
+            if (already && !native) return 0;
             invalidations = group->invalidations;
         }
         if (eden_compile_waiters.load(std::memory_order_seq_cst) != 0)
@@ -342,13 +343,32 @@ private:
             eden_pre_state.store(EdenOutside, std::memory_order_seq_cst);
             return 0;
         }
+        const auto start = A64::LocationDescriptor{descriptor};
+        auto arch_descriptor = start;
+        if (native && !start.SingleStepping() && !conf.enable_cycle_counting &&
+            !conf.check_halt_on_memory_access && block_of_code.ABI_JIT_PTR.getIdx() == 15) {
+            EdenNative::Prepare(*native, start.PC(), [&](u64 pc) { return conf.callbacks->MemoryReadCode(pc); });
+            arch_descriptor = start.AdvancePC(static_cast<int>(native->prefix.count * 4));
+        } else if (native) {
+            native->prefix = {};
+        }
+        // Stale records may contribute a newly encoded prefix for next time,
+        // but must never direct translation through an obsolete branch target.
+        if (already || (native && native->loaded && !native->matched)) {
+            eden_pre_state.store(EdenOutside, std::memory_order_seq_cst);
+            return 0;
+        }
         block_of_code.EnsureMemoryCommitted(1 * 1024 * 1024);
-        auto const arch_descriptor = A64::LocationDescriptor{descriptor};
         ir_block.Reset(arch_descriptor);
         A64::Translate(ir_block, arch_descriptor, conf);
         Optimization::Optimize(ir_block, conf, polyfill_options);
         emitter.eden_pending_sites.clear();
+        // Translate the suffix at its actual PC. The prefix has no control
+        // transfers or PC-relative operands. Invalidate the entire original span.
+        emitter.eden_prefix = native && native->prefix.count ? &native->prefix : nullptr;
         const auto emitted = emitter.Emit(ir_block, false);
+        emitter.eden_prefix = nullptr;
+        emitter.eden_range_first = start.PC();
         eden_pre_state.store(EdenOutside, std::memory_order_seq_cst);
         eden_space.store(block_of_code.SpaceRemaining(), std::memory_order_relaxed);
 
@@ -359,8 +379,9 @@ private:
             return 0;  // the game changed code meanwhile: this block may be of the old code
         JitGroup::Block registered{};
         if (!group->Register(descriptor, {emitted.entrypoint, emitted.size}, emitter.eden_range_first,
-                             emitter.eden_range_last, emitter.eden_pending_sites, registered))
+                             emitter.eden_range_last, emitter.eden_pending_sites, registered, native != nullptr))
             return 0;
+        if (native) native->published = true;
         // The linker already knows both direct branch destinations and constant
         // return continuations. Keep the complete descriptor (including FPCR).
         if (successors) {
@@ -370,8 +391,8 @@ private:
         return 1;
     }
 
-    static int EdenPrecompileThunk(void* member, u64 location, std::vector<unsigned long long>* successors) {
-        return static_cast<Impl*>(member)->EdenPrecompile(IR::LocationDescriptor{location}, successors);
+    static int EdenPrecompileThunk(void* member, u64 location, std::vector<unsigned long long>* successors, EdenNative::Request* native) {
+        return static_cast<Impl*>(member)->EdenPrecompile(IR::LocationDescriptor{location}, successors, native);
     }
 
     // Room left in the member's region as of its last compilation (no lock: it is only a hint

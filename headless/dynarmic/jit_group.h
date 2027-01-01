@@ -21,6 +21,7 @@
 // EdenPrecompile); `precompile_mutex` keeps the members alive while it does.
 #pragma once
 
+#include "native_prefix.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -131,13 +132,15 @@ public:
     // Returns false and leaves `result` at the block another core published first (the new
     // block is then never entered, so its sites are dropped).
     bool Register(IR::LocationDescriptor location, Block block, u64 first, u64 last,
-                  const std::vector<PendingSite>& own_sites, Block& result) {
+                  const std::vector<PendingSite>& own_sites, Block& result, bool speculative = false) {
         const auto [it, inserted] = blocks.try_emplace(location, block);
         result = it->second;
         if (!inserted)
             return false;
-        if (history && history->size() < history_limit)
+        if (!speculative && history && history->size() < history_limit)
             history->push_back(location.Value());
+        if (!speculative && observed && observed->size() < EdenNative::candidate_limit)
+            observed->push_back(location.Value());
         ranges.AddRange(boost::icl::discrete_interval<u64>::closed(first, last), location);
         for (const PendingSite& pending : own_sites) {
             if (const auto target = blocks.find(pending.target); target != blocks.end())
@@ -183,8 +186,9 @@ public:
     // not about to run and the game may be mapping it at that moment.
     static constexpr std::size_t history_limit = 4'000'000;
     std::optional<std::vector<unsigned long long>> history;
+    std::optional<std::vector<unsigned long long>> observed;
     u64 invalidations = 0;
-    int (*precompile)(void* member, u64 location, std::vector<unsigned long long>* successors) = nullptr;
+    int (*precompile)(void* member, u64 location, std::vector<unsigned long long>* successors, EdenNative::Request*) = nullptr;
     std::size_t (*space)(void* member) = nullptr;
     std::mutex precompile_mutex;
 

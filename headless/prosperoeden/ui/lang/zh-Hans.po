@@ -315,8 +315,8 @@ msgstr "紧凑内存"
 msgid "Static recompilation"
 msgstr "静态重编译"
 
-msgid "Compiles reachable startup code before a 64-bit game runs, even on first launch. May increase loading time."
-msgstr "在 64 位游戏运行前编译从入口可达的部分代码，首次启动也生效。可能增加加载时间。"
+msgid "Compiles 64-bit game code in the background and saves supported native instructions for later launches."
+msgstr "在后台编译 64 位游戏代码，保存支持的机器码供下次启动复用。"
 
 msgid "Compile ahead"
 msgstr "预先编译"

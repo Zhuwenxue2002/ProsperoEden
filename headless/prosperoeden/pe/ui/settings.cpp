@@ -501,7 +501,7 @@ const char *Launcher::performance_about(int row)
            "can be stale."),
         TR("Gives back memory a game left empty, 16 KiB at a time. More free memory; a game that "
            "writes there again can stutter for a moment."),
-        TR("Compiles reachable startup code before a 64-bit game runs, even on first launch. May increase loading time.")};
+        TR("Compiles 64-bit game code in the background and saves supported native instructions for later launches.")};
     // The speed limit is the row after the switches here and in a game's own settings
     // (game_options.cpp), so the same line describes it in both.
     if (row == speed_limit_row)

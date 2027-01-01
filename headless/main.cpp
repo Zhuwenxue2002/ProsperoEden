@@ -111,7 +111,6 @@ import common.frontend;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
 import common.memory;
-#include "core/arm/debug.h"
 #include "core/hle/kernel/k_process.h"  // every build: the game's code address (jit_list.h)
 #ifdef PS5_NATIVE
 #include "core/hle/kernel/k_thread.h"
@@ -120,6 +119,7 @@ import common.memory;
 #ifdef EDEN_DEV_PROFILE
 #include "crash_trigger.h"
 #include "watch.h"
+#include "core/arm/debug.h"
 #include "core/memory.h"
 extern "C" bool eden_jit_shared;  // headless/dynarmic/jit_group_support.inc
 extern "C" bool eden_page_reuse;  // headless/dynarmic/page_reuse_pass.inc
@@ -616,7 +616,7 @@ static void ApplyVideoSettings(const char* guest, const Eden::Preferences& video
                             " Hz, ASTC textures " + (astc_full ? "decoded" : "as BC3")).c_str());
 }
 
-static void ConfigureModsAndCrashReport(const char* guest, uint64_t title, const Eden::Preferences& video,
+static std::string ConfigureModsAndCrashReport(const char* guest, uint64_t title, const Eden::Preferences& video,
                                         Eden::GraphicsBackend backend) {
     // What a crash report says was running.
     char title_id[20];
@@ -645,6 +645,21 @@ static void ConfigureModsAndCrashReport(const char* guest, uint64_t title, const
                             ", output " + Eden::kOutputKeys[video.output] + ", " +
                             Eden::kRefreshKeys[video.refresh] + " Hz, mods: " + mods,
                             true);
+    // Names and selection distinguish enabled sets. Same-name code changes
+    // are checked against the actual patched instructions by the worker.
+    std::string identity;
+    for (const auto& mod : all_mods) {
+        if (std::find(mods_off.begin(), mods_off.end(), mod.name) == mods_off.end()) {
+            identity += mod.name;
+            identity.push_back('\0');
+        }
+    }
+    identity.push_back('\0');
+    for (const auto& cheat : cheats_on) {
+        identity += cheat;
+        identity.push_back('\0');
+    }
+    return identity;
 }
 #endif
 
@@ -1690,6 +1705,7 @@ struct GameRun {
     SessionWindow& window;
     Eden::Pad* pad;
     bool static_compile;
+    const std::string& static_options;
     std::shared_ptr<Completion> completion = std::make_shared<Completion>();
     bool return_to_menu = false;
     double session_seconds = 0.0;
@@ -1750,6 +1766,7 @@ struct GameRun {
 #ifdef EDEN_DEV_PROFILE
         PrepareDevelopmentWatch();
 #endif
+        std::jthread native_worker;
 #ifdef PS5_NATIVE
         if (static_compile && !leaving()) {
             auto* process = system.ApplicationProcess();
@@ -1758,23 +1775,40 @@ struct GameRun {
                 auto& impl = table.GetImpl();
                 const void* key = impl.DirectTable();
                 if (!key) key = impl.entries.data();
-                // The guest has not started. Reuse the last RX range during this
-                // walk only, without taking the kernel map lock for every edge.
-                u64 rx_start = 0, rx_size = 0;
-                const auto executable = [&](u64 pc) {
-                    if (pc - rx_start < rx_size) return true;
+                Eden::StaticCompile::Image image;
+                image.program = system.GetApplicationProcessProgramID();
+                image.base = GetInteger(process->GetEntryPoint());
+                image.options = static_options;
+                const auto& id = system.GetApplicationProcessBuildID();
+                std::memcpy(image.build.data(), id.data(), std::min(image.build.size(), id.size()));
+                // Snapshot only the initial module layout. Never retain a process
+                // pointer on the worker or walk dynamically loaded plug-ins.
+                for (u64 pc = image.base; pc - image.base < Eden::JitList::kSpan;) {
                     Kernel::KMemoryInfo info{};
                     Kernel::Svc::PageInfo page{};
-                    if (table.QueryInfo(&info, &page, pc).IsError()) return false;
+                    if (table.QueryInfo(&info, &page, pc).IsError()) break;
                     const auto region = info.GetSvcMemoryInfo();
-                    if (region.state != Kernel::Svc::MemoryState::Code ||
-                        region.permission != Kernel::Svc::MemoryPermission::ReadExecute) return false;
-                    rx_start = region.base_address;
-                    rx_size = region.size;
-                    return true;
-                };
-                Eden::StaticCompile::Run(key, GetInteger(process->GetEntryPoint()),
-                                         GetInteger(Core::FindMainModuleEntrypoint(process)), executable, leaving);
+                    if (region.state != Kernel::Svc::MemoryState::Code &&
+                        region.state != Kernel::Svc::MemoryState::CodeData) break;
+                    const u64 end = region.base_address + region.size;
+                    if (end <= pc) break;
+                    if (region.state == Kernel::Svc::MemoryState::Code &&
+                        region.permission == Kernel::Svc::MemoryPermission::ReadExecute)
+                        image.text.emplace_back(pc, end);
+                    pc = end;
+                }
+                if (!image.text.empty()) {
+                    image.main = image.text[image.text.size() > 1 ? 1 : 0].first;
+                    Eden::StaticCompile::Handle owner(eden_static_open(key), eden_static_close);
+                    if (owner) {
+                        try {
+                            native_worker = std::jthread(Eden::StaticCompile::Run, std::move(owner), std::move(image));
+                        } catch (const std::system_error&) {
+                            std::puts("EDEN_STATIC_COMPILE unavailable (worker creation failed)");
+                        }
+                    } else
+                        std::puts("EDEN_STATIC_COMPILE unavailable (no matching application JIT)");
+                }
             } else {
                 std::puts("EDEN_STATIC_COMPILE unavailable (requires an A64 application)");
             }
@@ -1807,7 +1841,9 @@ struct GameRun {
         }
         if (!WaitForExit(cycle, session_start)) return SessionResult::failed;
 
+        native_worker.request_stop();
         StopInput(input_worker);
+        if (native_worker.joinable()) native_worker.join();
         if (!Shutdown(jit_list)) return SessionResult::failed;
         CheckFailures();
 #ifdef EDEN_PS5_OPENGL
@@ -2462,6 +2498,7 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
     ConfigureRenderer();
     SessionTuning tuning;
     tuning.ResetForGame(settings.docked);
+    std::string static_options;
     Eden::session_audio_volume.store(Eden::AudioVolume(preferences), std::memory_order_relaxed);
 #if defined(PS5_NATIVE) && defined(EDEN_PS5_OPENGL)
 #ifdef EDEN_PS5_MIHAWKGEN
@@ -2471,7 +2508,8 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
 #endif
     ApplyVideoSettings(guest, preferences, backend);
     session_speed_percent = tuning.ConfigurePerformance(settings.performance);
-    ConfigureModsAndCrashReport(guest, game_info.title_id, preferences, backend);
+    static_options = ConfigureModsAndCrashReport(guest, game_info.title_id, preferences, backend);
+    static_options.push_back(settings.performance.unsafe_cpu ? 1 : 0);
 #endif
     ConfigureSystem();
     ConfigureLanguage(preferences.language);
@@ -2515,7 +2553,7 @@ SessionResult GameSession::Run(const std::string& user_dir, const Eden::SessionS
         Passed("core_initialized");
         for (unsigned cycle = 0; guest && cycle < cycles; ++cycle) {
             if (game) LOG_INFO(Frontend, "EDEN_GAME_SESSION_BEGIN {}", cycle + 1);
-            GameRun run{*this, system, window, pad.get(), settings.performance.static_compile};
+            GameRun run{*this, system, window, pad.get(), settings.performance.static_compile, static_options};
             result = run.Execute(cycle, game_contents);
             if (result == SessionResult::failed) return result;
         }

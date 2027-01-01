@@ -18,6 +18,7 @@ macro(eden_shared_jit_emitter_header)
     // ProsperoEden: the process's shared blocks (the JIT sets it), and the guest range and
     // unlinked branch sites of the last Emit, registered by the JIT.
     JitGroup* eden_group = nullptr;
+    const EdenNative::Prefix* eden_prefix = nullptr;
     u64 eden_range_first = 0;
     u64 eden_range_last = 0;
     std::vector<JitGroup::PendingSite> eden_pending_sites;]=]
@@ -31,6 +32,13 @@ macro(eden_shared_jit_emitter)
     block_ranges.AddRange(range, descriptor);
 
     auto bdesc = RegisterBlock(descriptor, entrypoint, size);]=])
+    set(native_anchor "    DEBUG_ASSERT(block.GetCondition() == IR::Cond::AL);")
+    eden_patch(emitter "${native_anchor}" [=[    DEBUG_ASSERT(block.GetCondition() == IR::Cond::AL);
+    if (eden_prefix) {
+        static_assert(offsetof(A64JitState, reg) == 0);
+        for (unsigned i = 0; i < eden_prefix->size; ++i)
+            code.db(eden_prefix->bytes[i]);
+    }]=] "Pinned A64 prefix insertion point changed")
     set(eden_dispatch "        code.mov(r8, u64(fast_dispatch_table.data()));")
     set(eden_get_tpidr "        code.mov(result, u64(conf.tpidr_el0));")
     set(eden_get_tpidrro "        code.mov(result, u64(conf.tpidrro_el0));")
@@ -155,6 +163,8 @@ macro(eden_shared_jit_sources)
 "
         "Pinned A64 JIT state changed")
     write_derived("${PORT_BUILD_DIR}/include/${eden_jitstate_relative}" "${eden_jitstate}")
+    file(READ "${EDEN_SHARED_JIT_DIR}/native_prefix.h" native_prefix)
+    write_derived("${PORT_BUILD_DIR}/include/dynarmic/backend/x64/native_prefix.h" "${native_prefix}")
     file(READ "${EDEN_SHARED_JIT_DIR}/jit_group.h" eden_group_header)
     write_derived("${PORT_BUILD_DIR}/include/dynarmic/backend/x64/jit_group.h" "${eden_group_header}")
     file(READ "${PROJECT_SOURCE_DIR}/src/dynarmic/src/dynarmic/backend/x64/callback.cpp" eden_callback)
