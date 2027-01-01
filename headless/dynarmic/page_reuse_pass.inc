@@ -7,9 +7,6 @@
 extern "C" {
 // dev-settings jit_page_reuse=off; read when a block is compiled.
 bool eden_page_reuse = true;
-#ifdef EDEN_DEV_FIRST_ADDRESS
-bool eden_reuse_first_address = false;
-#endif
 // Groups formed and the accesses they hold, counted while blocks are compiled.
 unsigned long long eden_page_reuse_groups = 0;
 unsigned long long eden_page_reuse_accesses = 0;
@@ -169,13 +166,6 @@ static void EdenPageReusePass(IR::Block& block, const A64::UserConfig& conf) {
         }
         const IR::Block::iterator first = group.members.front().at;
         IR::Value low{group.root};
-#ifdef EDEN_DEV_FIRST_ADDRESS
-        // Only the first member's address is guaranteed to be defined here.
-        // Keep the original root when the span starts at offset zero.
-        if (eden_reuse_first_address && group.low != 0 && group.members.front().offset == group.low) {
-            low = first->GetArg(1);
-        } else
-#endif
         if (group.low != 0) {
             low = IR::Value{&*block.PrependNewInst(first, IR::Opcode::Add64,
                 {IR::Value{group.root}, IR::Value{static_cast<u64>(group.low)}, IR::Value{false}})};

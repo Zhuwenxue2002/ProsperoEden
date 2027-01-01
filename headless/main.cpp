@@ -120,9 +120,6 @@ import common.memory;
 #include "core/memory.h"
 extern "C" bool eden_jit_shared;  // headless/dynarmic/jit_group_support.inc
 extern "C" bool eden_page_reuse;  // headless/dynarmic/page_reuse_pass.inc
-#ifdef PS5_NATIVE
-extern "C" bool eden_reuse_first_address;
-#endif
 extern "C" unsigned long long eden_page_reuse_groups, eden_page_reuse_accesses;
 extern "C" bool eden_free_moves;  // headless/dynarmic/reg_alloc.cmake
 extern "C" bool eden_alloc_r13;  // headless/dynarmic/reg_alloc.cmake
@@ -724,9 +721,6 @@ static bool ApplyDevelopmentFlag(std::string_view entry) {
         {"jit_table_check=on", jit_table_check, true},
         // One page-table lookup per A64 access, as upstream (headless/dynarmic/page-reuse.cmake).
         {"jit_page_reuse=off", eden_page_reuse, false},
-#ifdef PS5_NATIVE
-        {"jit_first_address=on", eden_reuse_first_address, true},
-#endif
         // Ordered and exclusive reads are a locked RMW again, as upstream (headless/cmake/dynarmic.cmake).
         {"jit_plain_ordered_reads=off", eden_plain_ordered_reads, false},
         // FCMP turns host flags into NZCV with rcl again, as upstream (headless/dynarmic/fast_paths.cmake).

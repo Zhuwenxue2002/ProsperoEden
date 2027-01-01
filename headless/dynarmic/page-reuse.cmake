@@ -44,9 +44,6 @@ macro(eden_page_reuse_optimizer)
         eden_require(optimizer "${${anchor}}" "Pinned optimizer changed (${anchor})")
     endforeach()
     file(READ "${EDEN_PORT_DIR}/dynarmic/page_reuse_pass.inc" reuse_pass)
-    if(PS5_NATIVE AND EDEN_DEV_PROFILE)
-        string(PREPEND reuse_pass "#define EDEN_DEV_FIRST_ADDRESS 1\n")
-    endif()
     string(REPLACE "${reuse_declarations}" "${reuse_pass}\n${reuse_declarations}" optimizer "${optimizer}")
     string(REPLACE "${reuse_call}" [=[    Optimization::IdentityRemovalPass(block);
     EdenPageReusePass(block, conf);
